@@ -5,7 +5,7 @@
 from PySide6.QtCore import QObject, Property, Signal
 from PySide6.QtQml import QmlElement
 
-from flydigi.application.gpa6_draft import require_trigger_edit
+from flydigi.application.gpa6_draft import edit_vibration, require_trigger_edit, zero_strength
 from flydigi.codecs.gpa6 import feedback, wire
 
 QML_IMPORT_NAME = "OpenFlydigi"
@@ -15,7 +15,7 @@ SCENE_NAMES = ["Normal (no scene)"] + [name.replace("-", " ").capitalize() for n
 
 
 @QmlElement
-class Apex6FeedbackModel(QObject):
+class Gpa6FeedbackModel(QObject):
     changed = Signal()
 
     def __init__(self, owner, target):
@@ -45,7 +45,7 @@ class Apex6FeedbackModel(QObject):
     @enabled.setter
     def enabled(self, value):
         if self.editable:
-            self._owner.edit(lambda c: c.set_vibration(self._target, enabled=value))
+            self._owner.vibration(self._target, enabled=value)
 
     @Property(int, notify=changed)
     def level(self):
@@ -54,13 +54,15 @@ class Apex6FeedbackModel(QObject):
     @level.setter
     def level(self, value):
         if self.editable:
-            self._owner.edit(lambda c: c.set_vibration(self._target, level=value))
+            self._owner.vibration(self._target, level=value)
 
     @Property(bool, notify=changed)
     def strengthZero(self):
-        curve = self._read().get("vibration", {}).get("curve")
-        return bool(curve) and not any(y for _, y in (
-            curve["start"], curve["end"], *curve["points"]))
+        return zero_strength(self._read().get("vibration", {}))
+
+    @Property(bool, notify=changed)
+    def supportsScenes(self):
+        return "scene" in self._read()
 
     @Property("QStringList", constant=True)
     def sceneNames(self):
@@ -75,7 +77,7 @@ class Apex6FeedbackModel(QObject):
 
     @scene.setter
     def scene(self, value):
-        if not self.isGrip and self.editable and value in range(len(SCENE_NAMES)):
+        if self.supportsScenes and self.editable and value in range(len(SCENE_NAMES)):
             self._owner.edit(lambda c: c.set_trigger_scene(
                 self._target, "normal" if value == 0 else SCENES[value - 1]))
 
@@ -120,7 +122,7 @@ class Apex6FeedbackModel(QObject):
 
 
 @QmlElement
-class Apex6HapticsModel(QObject):
+class Gpa6HapticsModel(QObject):
     changed = Signal()
 
     def __init__(self, profile):
@@ -129,7 +131,7 @@ class Apex6HapticsModel(QObject):
         self._error = ""
         self._cache_key = None
         self._cache = {}
-        self._sides = {target: Apex6FeedbackModel(self, target)
+        self._sides = {target: Gpa6FeedbackModel(self, target)
                        for target in ("grips", "left", "right")}
 
     def _config(self):
@@ -147,12 +149,16 @@ class Apex6HapticsModel(QObject):
                     try:
                         state["vibration"] = config.vibration(name)
                         if name != "grips":
-                            state["scene"] = config.trigger_scene(name)
+                            if config.trigger_haptic:
+                                state["scene"] = config.trigger_scene(name)
                             require_trigger_edit(config, name)
                     except (ValueError, wire.ProtocolError) as exc:
                         state["issue"] = str(exc)
             self._cache_key = key
         return self._cache.get(target, {})
+
+    def vibration(self, target, **change):
+        self.edit(lambda c: edit_vibration(c, self._profile.baseline, target, **change))
 
     def edit(self, operation):
         config = self._config()
@@ -180,14 +186,14 @@ class Apex6HapticsModel(QObject):
     def error(self):
         return self._error
 
-    @Property(Apex6FeedbackModel, constant=True)
+    @Property(Gpa6FeedbackModel, constant=True)
     def grips(self):
         return self._sides["grips"]
 
-    @Property(Apex6FeedbackModel, constant=True)
+    @Property(Gpa6FeedbackModel, constant=True)
     def left(self):
         return self._sides["left"]
 
-    @Property(Apex6FeedbackModel, constant=True)
+    @Property(Gpa6FeedbackModel, constant=True)
     def right(self):
         return self._sides["right"]

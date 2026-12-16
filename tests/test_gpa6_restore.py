@@ -27,7 +27,7 @@ from flydigi.cli.common import Context
 from flydigi.codecs.gpa6 import blocks, inspection, rules, wire
 from flydigi.domain.devices import Driver
 from flydigi.domain.gpa6_profile import RestoreScope
-from flydigi.drivers import apex_profiles, bus, restore, vader5
+from flydigi.drivers import apex_profiles, bus, vader5
 from flydigi.mock.apex6 import FakeApex6, FakeVader5, build_pad
 from flydigi.storage import apex6, gpa6_packages, packages, vader5 as recovery, vader5_library
 from flydigi.storage.catalog import Catalog, reviewed_loader
@@ -447,13 +447,13 @@ class RestoreTests(unittest.TestCase):
             wanted.observed_global = bytes(data)
             apex6.export_backup(self.path, wanted)
             self.load = apex6.load_recovery if scope.full else partial(apex6.load_package, allow_backup=True)
-            self.restore = restore.apex
+            self.selected = apex_profiles.Apex6(self.pad, self.pad.uid)
         else:
             wanted.global_data[5] = 23
             recovery.export_config(self.path, wanted)
             self.load = (recovery.load_package if scope is RestoreScope.VADER_FULL
                          else partial(vader5_library.load_package, allow_backup=True))
-            self.restore = restore.vader
+            self.selected = vader5.Gpa6Vader5(self.pad, self.pad.uid)
         self.pad.history = deque()
         self.review = preview(self.load(self.path), self.original.freeze(), save=save)
         self.assertEqual(self.review.package.scope, scope)
@@ -461,8 +461,8 @@ class RestoreTests(unittest.TestCase):
         self.copies = []
 
     def execute(self, *, publish=None):
-        return self.restore(self.pad, self.review, load=self.load,
-                            publish_recovery=publish or self.copies.append)
+        return self.selected.restore(self.review, load=self.load,
+                                     publish_recovery=publish or self.copies.append)
 
     def tearDown(self):
         if self.path.exists():
@@ -507,7 +507,7 @@ class RestoreTests(unittest.TestCase):
                 before = apex_profiles.read_config(pad).freeze()
                 review = preview(apex6.load_package(path), before, save=True)
                 copies = []
-                result = restore.apex(pad, review, load=apex6.load_package, publish_recovery=copies.append)
+                result = apex_profiles.Apex6(pad, pad.uid).restore(review, load=apex6.load_package, publish_recovery=copies.append)
                 self.assertEqual(review.package.contents.source()["device_type"], source)
                 self.assertEqual((result.uid, result.source()["device_type"]), (pad.uid, target))
                 self.assertTrue(copies[0].freeze().same_baseline(before))
@@ -560,9 +560,9 @@ class RestoreTests(unittest.TestCase):
         for scope in RestoreScope:
             with self.subTest(scope=scope):
                 self.prepare(scope)
-                other = restore.vader if self.restore is restore.apex else restore.apex
+                other = vader5.Gpa6Vader5 if isinstance(self.selected, apex_profiles.Apex6) else apex_profiles.Apex6
                 with self.assertRaisesRegex(ValueError, "scope differs"):
-                    other(self.pad, self.review, load=lambda path: self.fail(path), publish_recovery=self.copies.append)
+                    other(self.pad, self.pad.uid).restore(self.review, load=lambda path: self.fail(path), publish_recovery=self.copies.append)
                 self.assertFalse(self.pad.history)
                 self.assertFalse(self.copies)
                 self.path.unlink()
@@ -714,7 +714,7 @@ class RestoreTests(unittest.TestCase):
         def fail(_):
             raise OSError("disk full")
         with self.assertRaisesRegex(OSError, "disk full"):
-            restore.apex(pad, plan, load=apex6.load_package, publish_recovery=fail)
+            apex_profiles.Apex6(pad, pad.uid).restore(plan, load=apex6.load_package, publish_recovery=fail)
         self.assertFalse(any(c == 0xa7 for c, _ in pad.history))
 
     def test_recovery_must_decode_exactly_before_dispatch(self):

@@ -9,7 +9,7 @@ import OpenFlydigi
 
 ColumnLayout {
     id: root
-    required property Apex6HapticsModel editor
+    required property Gpa6HapticsModel editor
     spacing: Kirigami.Units.largeSpacing
     Kirigami.InlineMessage {
         objectName: "gpa6SceneError"

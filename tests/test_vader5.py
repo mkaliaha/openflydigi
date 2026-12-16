@@ -20,7 +20,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from flydigi import blobs, device, factory_config, gpa6, identity, profile_write, registry, settings
-from flydigi.application import vader5_edit
+from flydigi.application import gpa6_edit
 from flydigi.codecs.gpa6 import blocks, inspection, migration, profile as xmul, rules
 from flydigi.domain.devices import Driver
 from flydigi.drivers import apex_profiles, bus, gpa6_capture, vader5
@@ -253,11 +253,11 @@ class SnapshotTests(unittest.TestCase):
             copy = backup.unpack_config(backup.pack_config(stored))
             self.assertEqual(copy.blocks(), stored.blocks())
             edit = {"source": "c", "layer": 1, "activators": actions[:1]}
-            repaired = vader5_edit.edited(copy, {"bindings": [edit, dict(edit, layer=0)]})
+            repaired = gpa6_edit.edited(copy, {"bindings": [edit, dict(edit, layer=0)]})
             self.assertNotIn("playback_warnings", repaired.describe_mapping())
             with self.assertRaisesRegex(ValueError, "only one"):
-                vader5_edit.edited(repaired, {"bindings": [dict(edit, activators=actions)]})
-            cleared = vader5_edit.edited(copy, {"bindings": [dict(edit, activators=None)]})
+                gpa6_edit.edited(repaired, {"bindings": [dict(edit, activators=actions)]})
+            cleared = gpa6_edit.edited(copy, {"bindings": [dict(edit, activators=None)]})
             self.assertIsNone(cleared.mapping.activators("c", layer=1))
 
     def test_held_and_pulse_chords_and_distinct_timed_actions_are_permitted(self):
@@ -265,7 +265,7 @@ class SnapshotTests(unittest.TestCase):
         for kinds in (("simple",) * 2, ("pulse_press",) * 2, ("pulse_release",) * 2,
                       ("toggle", "timing_single", "timing_double", "timing_long")):
             actions = [{"type": kind, "target": key} for kind, key in zip(kinds, "abxy")]
-            edited = vader5_edit.edited(current, {"bindings": [{"source": "c", "activators": actions}]})
+            edited = gpa6_edit.edited(current, {"bindings": [{"source": "c", "activators": actions}]})
             self.assertEqual([a["type"] for a in edited.mapping.activators("c")], list(kinds))
             self.assertNotIn("playback_warnings", edited.describe_mapping())
 
@@ -273,8 +273,8 @@ class SnapshotTests(unittest.TestCase):
         self.pad.configs[0][5] = xmul.timing(self.pad.ram(5), long_ms=725)
         current = vader5.read_config(self.pad, expected_uid=self.pad.uid)
         with self.assertRaisesRegex(ValueError, "300 ms"):
-            vader5_edit.edited(current, {"timing": {"long_ms": 120, "double_ms": 89}})
-        edited = vader5_edit.edited(current, {"timing": {"double_ms": 89}})
+            gpa6_edit.edited(current, {"timing": {"long_ms": 120, "double_ms": 89}})
+        edited = gpa6_edit.edited(current, {"timing": {"double_ms": 89}})
         decoded = edited.describe_mapping()
         self.assertEqual(decoded["long_press_ms"], 725)
         self.assertEqual(decoded["effective_long_press_ms"], 300)
@@ -692,8 +692,8 @@ class ReceiverTests(unittest.TestCase):
             wanted.set_vibration("left", enabled=False)
             result = vader5.write_config(ctrl, wanted, expected_uid=pad.uid, expected_slot=0,
                 expected_config=before, publish_recovery=partial(backup.publish_recovery, Path(directory) / "backup.json"), save=True)
-            selected = vader5.switch_slot(ctrl, 1, expected_uid=pad.uid,
-                expected_config=result, publish_recovery=partial(backup.publish_recovery, Path(directory) / "switch.json"))
+            selected = vader5.Gpa6Vader5(ctrl, pad.uid).switch(
+                1, expected_config=result.freeze(), publish_recovery=partial(backup.publish_recovery, Path(directory) / "switch.json"))
             self.assertEqual(selected.cfg_id, 1)
             self.assertEqual(ctrl.dialect, "gpa6")
             self.assertEqual(result.blocks(), wanted.blocks())

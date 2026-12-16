@@ -23,13 +23,12 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from flydigi.cli import apex6
 from flydigi.cli.common import Context, Effect, resolve
-from tests.apex6_cli import invoke
+from tests.apex6_cli import invoke, set_field, settings_port
 from flydigi import device, gpa6, identity, registry
 from flydigi.codecs.gpa6 import blocks as gpa6_blocks
 from flydigi.drivers import apex_profiles
 from flydigi.codecs.gpa6 import inspection, profile
 from flydigi.application.settings import SettingChange, set_setting
-from flydigi.drivers.settings import ApexSettings
 from flydigi.mock.apex6 import FakeApex6
 from flydigi.mock.pad import FakePad
 
@@ -154,29 +153,29 @@ class EditingTests(unittest.TestCase):
 
     def test_global_setters_preserve_other_fields(self):
         before = bytes(self.pad.global_data)
-        self.assertEqual(apex_profiles.set_setting(self.pad, "sleep_time", 30)["sleep_time"], 30)
+        self.assertEqual(set_field(self.pad, "sleep_time", 30)["sleep_time"], 30)
         self.assertEqual(self.pad.global_data[:5], before[:5])
         self.assertEqual(self.pad.global_data[6:], before[6:])
-        apex_profiles.set_setting(self.pad, "sleep_time", 15)
+        set_field(self.pad, "sleep_time", 15)
         self.assertEqual(bytes(self.pad.global_data), before)
         for name, value in (("stick_resolution", 7), ("local_mapping", 1), ("sleep_time", -1), ("unknown", 1)):
             history = len(self.pad.history)
             with self.assertRaises(ValueError):
-                apex_profiles.set_setting(self.pad, name, value)
+                set_field(self.pad, name, value)
             self.assertEqual(len(self.pad.history), history)
 
     def test_global_lost_ack_rolls_back(self):
         before = bytes(self.pad.global_data)
         self.pad.faults[0xa0] = deque(["drop"])
         with self.assertRaises(gpa6.ReplyTimeout):
-            set_setting(SettingChange(self.pad.uid, "sleep_time", 30), ApexSettings(self.pad))
+            set_setting(SettingChange(self.pad.uid, "sleep_time", 30), settings_port(self.pad))
         self.assertEqual(bytes(self.pad.global_data), before)
         writes = [data for cmd, data in self.pad.history if cmd == 0xa0]
         self.assertEqual(len(writes), 2)
         self.assertNotEqual(writes[0], writes[1])  # One edit, one rollback.
 
     def test_selected_identity_and_field_are_required_before_global_write(self):
-        driver = ApexSettings(self.pad)
+        driver = settings_port(self.pad)
         with self.assertRaises(ValueError):
             set_setting(SettingChange(self.pad.uid, "quick_switch", 1), driver)
         self.assertFalse(self.pad.history)
@@ -192,14 +191,15 @@ class EditingTests(unittest.TestCase):
                   "usb_report_rate_hz": 500, "stick_resolution": 10,
                   "allow_third_party": True, "xinput_home": True}
         for name, value in values.items():
-            self.assertEqual(apex_profiles.set_setting(self.pad, name, value)[name], value)
-            apex_profiles.set_setting(self.pad, name, original[name])
+            self.assertEqual(set_field(self.pad, name, value)[name], value)
+            set_field(self.pad, name, original[name])
             self.assertEqual(bytes(self.pad.global_data), before)
 
     def test_apex5_is_refused_before_configuration_writes(self):
         pad = FakePad()
         with patch.object(pad, "send", wraps=pad.send) as send:
-            for edit in (lambda: apex_profiles.set_setting(pad, "sleep_time", 30),
+            change = SettingChange(self.pad.uid, "sleep_time", 30)
+            for edit in (lambda: set_setting(change, settings_port(pad)),
                          lambda: apex_profiles.edit_ram(pad, 5, lambda raw: raw)):
                 with self.assertRaises(identity.WrongDevice):
                     edit()
@@ -219,7 +219,7 @@ class EditingTests(unittest.TestCase):
         request(acquire, "denied_reply_hex")
         status("acquire_with_permission_off")
         request(release, "release_reply_hex")
-        apex_profiles.set_setting(self.pad, "allow_third_party", True)
+        set_field(self.pad, "allow_third_party", True)
         status("permission_on")
         request(acquire, "granted_reply_hex")
         status("acquire_with_permission_on")
@@ -227,7 +227,7 @@ class EditingTests(unittest.TestCase):
         status("released_with_permission_on")
         request(acquire, "granted_reply_hex")
         status("reacquired_with_permission_on")
-        apex_profiles.set_setting(self.pad, "allow_third_party", False)
+        set_field(self.pad, "allow_third_party", False)
         status("permission_revoked")
         request(acquire, "denied_reply_hex")
         status("final")

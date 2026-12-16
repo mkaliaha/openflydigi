@@ -16,10 +16,12 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from flydigi.application.gpa6_profiles import plan_profile
+from flydigi.domain.gpa6_profile import RestoreScope
 from flydigi import gpa6, identity
 from flydigi.codecs.gpa6 import blocks, inspection, migration, profile as xmul, rules
 from flydigi.domain import vader5 as drafts
-from flydigi.drivers import apex_profiles, vader5
+from flydigi.drivers import apex_profiles, gpa6_write, vader5
 from flydigi.storage import apex6, packages, vader5 as backup
 from flydigi.mock.apex6 import FakeApex6, FakeVader5
 
@@ -39,7 +41,7 @@ class PlanTests(unittest.TestCase):
     def test_plans_cover_all_active_ram_even_for_standalone_save(self):
         for save in (False, True):
             with self.subTest(save=save):
-                proposal = drafts.plan(self.current, self.current, save=save)
+                proposal = plan_profile(RestoreScope.VADER_FULL, self.current.freeze(), self.current.freeze(), save=save)
                 self.assertEqual(proposal.required_reads, (1, 4, 5, 6))
                 self.assertEqual(proposal.steps, ())
                 self.assertEqual(proposal.save, save)
@@ -48,7 +50,7 @@ class PlanTests(unittest.TestCase):
         lighting.lighting = blocks.encode_lighting(
             {"base": {"mode": 5, "config": {"brightness": 30, "speed": 42}}})
         for save in (False, True):
-            proposal = drafts.plan(self.current, lighting, save=save)
+            proposal = plan_profile(RestoreScope.VADER_FULL, self.current.freeze(), lighting.freeze(), save=save)
             self.assertEqual(proposal.touched, (4,))
             self.assertEqual(proposal.steps[0].previous, self.current.lighting)
             self.assertEqual(proposal.steps[0].after, lighting.lighting)
@@ -63,7 +65,7 @@ class PlanTests(unittest.TestCase):
         wanted.upgrade_mapping()
         wanted.mapping.set_activators("m6", [{"type": "simple", "target": "a"}])
         wanted.set_vibration("left", enabled=False)
-        proposal = drafts.plan(self.current, wanted)
+        proposal = plan_profile(RestoreScope.VADER_FULL, self.current.freeze(), wanted.freeze())
         self.assertEqual(proposal.touched, (1, 4, 5, 6))
         self.assertEqual([step.ram for step in proposal.steps], [1, 1, 4, 5, 6])
         self.assertEqual(proposal.steps[-1].selector, "left")
@@ -86,7 +88,7 @@ class PlanTests(unittest.TestCase):
         restored = drafts.Config.thaw(frozen)
         self.assertEqual(restored.freeze(), frozen)
         with self.assertRaisesRegex(ValueError, "require XMUL"):
-            drafts.plan(self.current, restored)
+            plan_profile(RestoreScope.VADER_FULL, self.current.freeze(), restored.freeze())
         restored.cfg_id = 1
         with self.assertRaisesRegex(ValueError, "active slot mismatch"):
             restored.freeze()
@@ -150,8 +152,9 @@ class BackupTests(unittest.TestCase):
         return {ram: self.pad.ram(ram) for ram in blocks.RAM_BLOCKS}
 
     def switch(self, slot=1, **kwargs):
-        return vader5.switch_slot(self.pad, slot, expected_uid=self.current.source["uid"],
-                                  expected_config=self.current, publish_recovery=partial(backup.publish_recovery, self.recovery), **kwargs)
+        return vader5.Gpa6Vader5(self.pad, self.current.source["uid"]).switch(
+            slot, expected_config=self.current.freeze(),
+            publish_recovery=partial(backup.publish_recovery, self.recovery), **kwargs)
 
     def test_only_live_local_self_bindings_suggest_a_shortcut(self):
         self.wanted.set_setting("local_mapping", True)
@@ -221,7 +224,7 @@ class BackupTests(unittest.TestCase):
         stop = Event()
         stop.set()
         with self.assertRaisesRegex(gpa6.ProtocolError, "cancelled"):
-            self.switch(cancelled=stop)
+            self.switch(check_cancelled=gpa6_write.cancellation(None, stop))
         with self.assertRaises(FileExistsError):
             self.switch()
         self.recovery = self.recovery.with_name("second.json")
@@ -431,7 +434,8 @@ class BackupTests(unittest.TestCase):
                     decoded = candidate.describe_mapping()
                     if version == 10:
                         self.assertNotIn("activation_warnings", decoded)
-                        drafts.check_compatible(self.current, backup.unpack_config(backup.pack_config(candidate)))
+                        restored = backup.unpack_config(backup.pack_config(candidate))
+                        plan_profile(RestoreScope.VADER_FULL, self.current.freeze(), restored.freeze())
                         continue
                     self.assertIn("extensions", decoded["activation_warnings"][0])
                     with self.assertRaisesRegex(drafts.MappingRefused, "extensions"):

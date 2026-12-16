@@ -9,7 +9,7 @@ import json
 import unittest
 
 from test_apex6_firmware import pad_for, run_cli
-from flydigi.application import vader5_edit
+from flydigi.application import gpa6_edit
 from flydigi.drivers.vader5 import read_config
 from flydigi.storage import vader5 as vader5_backup
 from flydigi.codecs.gpa6 import actions as gpa6_actions, inspection, layout, migration, playback, profile, rules
@@ -31,7 +31,7 @@ class PlaybackTests(unittest.TestCase):
         self.current.mapping.ensure_layer(1)
 
     def bind(self, actions):
-        return vader5_edit.edited(self.current, {"bindings": [dict(source="m1", activators=actions)]})
+        return gpa6_edit.edited(self.current, {"bindings": [dict(source="m1", activators=actions)]})
 
     def test_loader_occurrences_and_playback_review_survive_text_changes(self):
         config = self.current.mapping
@@ -157,12 +157,12 @@ class PlaybackTests(unittest.TestCase):
                 action = dict(type="simple", target=dict(type=kind, layer_id=target))
                 binding = dict(source="m1", activators=[action], layer=origin)
                 with self.assertRaisesRegex(ValueError, "Base"):
-                    vader5_edit.edited(self.current, dict(bindings=[binding]))
+                    gpa6_edit.edited(self.current, dict(bindings=[binding]))
                 self.current.mapping.set_activators(**binding)
                 copy = vader5_backup.unpack_config(vader5_backup.pack_config(self.current))
                 self.assertEqual(copy.blocks(), self.current.blocks())
                 self.assertIn("Base", describe_vader(copy.mapping.blob)["playback_warnings"][0])
-                self.current = vader5_edit.edited(copy, dict(bindings=[dict(binding, activators=None)]))
+                self.current = gpa6_edit.edited(copy, dict(bindings=[dict(binding, activators=None)]))
         valid = self.bind([dict(type="simple", target=SHIFT)])
         self.assertNotIn("playback_warnings", describe_vader(valid.mapping.blob))
 
@@ -208,7 +208,7 @@ class PlaybackTests(unittest.TestCase):
                 last = dict(target=centre, event=1, delay=20)
                 for bad in ([release, last], [first, release, last]):
                     with self.assertRaisesRegex(ValueError, "Release centres"):
-                        vader5_edit.edited(self.current, dict(macros=[dict(macro_id=7, steps=bad)]))
+                        gpa6_edit.edited(self.current, dict(macros=[dict(macro_id=7, steps=bad)]))
                     stored = self.current.copy()
                     stored.mapping.set_macro(7, bad)
                     copy = vader5_backup.unpack_config(vader5_backup.pack_config(stored))
@@ -220,7 +220,7 @@ class PlaybackTests(unittest.TestCase):
                     copy.mapping.set_macro(7, [dict(first, event=0), release, last], rules=rules.VADER_7228)
                 for event in (0, 1):
                     repaired = dict(macro_id=7, steps=[first, dict(last, event=event)])
-                    self.current = vader5_edit.edited(copy, dict(macros=[repaired]))
+                    self.current = gpa6_edit.edited(copy, dict(macros=[repaired]))
                     self.assertNotIn("playback_warnings", describe_vader(self.current.mapping.blob))
                 warnings = playback.macro_playback_warnings([first, dict(release, delay=0)])
                 self.assertTrue(any("same time" in w for w in warnings))
@@ -500,7 +500,7 @@ class PlaybackTests(unittest.TestCase):
             for press, release in ((0, 0), (0, 255), (127, 255), (255, 0)):
                 steps = [dict(event=event, delay=delay, target=dict(type=f"simulate_linear_{side}", linear_value=v))
                          for event, delay, v in ((1, 0, press), (0, 20, release))]
-                result = vader5_edit.edited(self.current, dict(macros=[dict(macro_id=1, steps=steps)]))
+                result = gpa6_edit.edited(self.current, dict(macros=[dict(macro_id=1, steps=steps)]))
                 copy = vader5_backup.unpack_config(vader5_backup.pack_config(result))
                 self.assertEqual(copy.mapping.macro(1)["steps"], steps)
                 issues = describe_vader(copy.mapping.blob).get("playback_warnings", [])
@@ -536,7 +536,7 @@ class PlaybackTests(unittest.TestCase):
         for end, stop in ((146, 149), (146, 151), (140, 149)):
             zone = dict(start=147, stop=stop, target="a")
             curve = dict(points=[(126, 0), (128, 179)], end=(255, end))
-            changed = vader5_edit.edited(self.current, dict(
+            changed = gpa6_edit.edited(self.current, dict(
                 curves=[dict(control="trigger", side="left", **curve)],
                 zones=[dict(control="trigger", side="left", zones=[zone])]))
             for build in (rules.VADER_7228, rules.APEX_PRO_9086):
@@ -567,10 +567,10 @@ class PlaybackTests(unittest.TestCase):
             self.assertEqual(bool(playback.zone_playback_warnings(candidate.mapping, rules=rules.VADER_7228)), not active)
             edits = dict(curves=[curve], zones=[zones])
             if active:
-                self.assertEqual(vader5_edit.edited(self.current, edits).blocks(), candidate.blocks())
+                self.assertEqual(gpa6_edit.edited(self.current, edits).blocks(), candidate.blocks())
             else:
                 with self.assertRaisesRegex(ValueError, "never activates"):
-                    vader5_edit.edited(self.current, edits)
+                    gpa6_edit.edited(self.current, edits)
             self.assertEqual(vader5_backup.unpack_config(vader5_backup.pack_config(candidate)).blocks(),
                              candidate.blocks())
 

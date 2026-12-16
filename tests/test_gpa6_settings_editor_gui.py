@@ -30,8 +30,8 @@ class Gpa6SettingsTests(MockBusTests):
             self.app.start()
             owner = self.app.vader5
             until(lambda: owner.available)
-            owner.gpa6Controller.reload(owner.revision)
-            until(lambda: owner.loaded and not owner.busy)
+            owner.gpa6Controller.reload(owner.gpa6Controller.revision)
+            until(lambda: owner.gpa6Controller.loaded and not owner.busy)
         self.pad = mock.instance("mock:pad0")
         self.controller = self.app.navigation.currentGpa6
         self.sent = []

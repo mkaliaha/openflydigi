@@ -16,7 +16,7 @@ from ..codecs.gpa6 import rules
 from ..codecs.gpa6.profiles import Gpa6Config
 from ..domain.devices import Driver, Operation
 from ..domain.gpa6_profile import Package, Plan, RestoreScope, Snapshot
-from . import gpa6_write
+from . import gpa6_capture, gpa6_write
 from .gpa6_capture import Capture, ReadOnly, active_state, checked_global, ram, source, verified_uid
 from .gpa6_editor import Gpa6Editor
 
@@ -109,13 +109,10 @@ class Gpa6Pad(ABC, Generic[C]):
                 raise identity.WrongDevice("Selected controller UUID changed during status read.")
             return state
 
-    @abstractmethod
-    def _capture(self, operation: Operation | None) -> Capture:
-        """Qualify the handle before reading all four active domains."""
-
     @final
     def snapshot(self, *, operation: Operation | None = None) -> Capture:
-        return gpa6_write.read_retry(self._capture, operation)
+        return gpa6_write.read_retry(gpa6_capture.read, self.ctrl, expected_uid=self.uid,
+                                     driver=self.driver, operation=operation)
 
     @final
     def from_snapshot(self, capture: Capture) -> C:

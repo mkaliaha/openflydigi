@@ -188,16 +188,21 @@ class DesktopEdits(MockBusTests):
         self.assertIs(controller, (v if vader else p).gpa6Controller)
         other = (p if vader else v).gpa6Controller
 
-        # Both bindings serve one page. Only the optional trigger scenes,
-        # actuator and package formats have concrete editor components.
+        # Only the optional Apex scene page has a separate editor.
         for section in nav.sections:
             if section["page"] != "Gpa6Page":
                 continue
             key = section["key"]
             self.assertIs(section["properties"]["controller"], controller)
             self.assertTrue(controller.featureName(key))
-            if key != "vibration":
-                self.assertEqual(controller.featureName(key), other.featureName(key))
+            self.assertEqual(controller.featureName(key), other.featureName(key))
+        feedback = controller.featureProperties("vibration")["editor"]
+        self.assertIs(feedback, controller.profile.haptics)
+        self.assertEqual(feedback.left.supportsScenes, not vader)
+        if vader:
+            original = controller.profile.snapshot()
+            feedback.left.scene = 1
+            self.assertEqual(controller.profile.snapshot(), original)
         self.assertEqual(bool(controller.featureName("triggerScenes")), not vader)
         self.assertIs(controller.featureProperties("buttons")["editor"], controller.profile.buttons)
 
@@ -266,7 +271,7 @@ class DesktopEdits(MockBusTests):
             nav.proceed(review(False, True))
             until(lambda: not controller.writing)
         self.assertFalse(changes())
-        self.assertIn("read-only storage", v.message if vader else app.device.error)
+        self.assertIn("read-only storage", controller.message if vader else app.device.error)
 
     def test_base(self):
         self.exercise(VARIANTS[0])

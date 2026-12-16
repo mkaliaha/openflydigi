@@ -18,10 +18,10 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from flydigi import device, evdev, registry
-from flydigi.application import vader5_edit
+from flydigi.application import gpa6_edit
 from flydigi.application.restore import preview
 from flydigi.domain.devices import Driver
-from flydigi.drivers import bus, gpa6_live, restore, vader5
+from flydigi.drivers import bus, gpa6_live, vader5
 from flydigi.storage import vader5 as packages
 
 
@@ -118,7 +118,7 @@ def run(firmware) -> None:
             original = vader5.read_config(ctrl, expected_uid=uid)
             check_recording(ctrl, uid, original.cfg_id)
             assert not firmware.store
-            wanted = vader5_edit.edited(original, {
+            wanted = gpa6_edit.edited(original, {
                 "settings": {"sleep_time": 42}, "lighting": {"mode": 0},
                 "vibration": {"right": {"enabled": False}},
                 "bindings": [{"source": "c", "activators": [{"type": "simple", "target": "x"}]}],
@@ -147,8 +147,8 @@ def run(firmware) -> None:
             current = reload(wanted, 4)  # Physical C now emits X.
             review = preview(packages.load_package(source), current.freeze(), save=True)
             recovery = Path(directory) / "edited.json"
-            verified = restore.vader(ctrl, review, load=packages.load_package,
-                                     publish_recovery=lambda before: publish(recovery, current, before))
+            verified = vader5.Gpa6Vader5(ctrl, uid).restore(
+                review, load=packages.load_package, publish_recovery=lambda before: publish(recovery, current, before))
             assert verified.same_baseline(original.freeze())
             reload(original, 0)
             assert packages.load_config(recovery).matches_snapshot(wanted)

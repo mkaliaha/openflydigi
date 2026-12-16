@@ -16,17 +16,17 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from flydigi import identity
-from flydigi.application.apex_profiles import plan_edit, plan_profile
-from flydigi.application.gpa6_profiles import BatchWrite, EditorWrite
+from flydigi.application.apex_profiles import plan_edit
+from flydigi.application.gpa6_profiles import BatchWrite, EditorWrite, plan_profile
 from flydigi.codecs.gpa6 import blocks, profile, wire
 from flydigi.drivers import apex_profiles, journal
 from flydigi.drivers.gpa6_editor import ApexEditor
 from flydigi.domain.devices import OperationCancelled
 from flydigi.storage.apex6 import Library, load_backup
-from tests.apex6_cli import invoke
+from tests.apex6_cli import invoke, set_field
 from test_apex6_backup import candidate, captured_pad
 from test_apex6_firmware import pad_for
-from flydigi.domain.gpa6_profile import Plan, Snapshot, Step
+from flydigi.domain.gpa6_profile import Plan, RestoreScope, Snapshot, Step
 from flydigi.domain.gpa6_plan import Triggers, plan_blocks
 
 
@@ -129,8 +129,8 @@ class Gpa6Plans(unittest.TestCase):
             return other
 
         def recovery(other, full=True):
-            return plan_profile(before, other.freeze(), trigger_haptic=True,
-                                restore=True, save=False, full=full)
+            scope = RestoreScope.APEX_FULL if full else RestoreScope.APEX_PROFILE
+            return plan_profile(scope, before, other.freeze())
 
         wanted = change(region.start, 1 - current.observed_global[region.start])
         self.assertEqual(recovery(wanted).steps, (Step(1, current.observed_global,
@@ -201,7 +201,7 @@ class Gpa6Plans(unittest.TestCase):
             pad = pad_for(110)
             pad.main_firmware = firmware
             before = apex_profiles.read_config(pad).freeze()
-            plan = plan_profile(before, before, trigger_haptic=True, restore=False, save=True)
+            plan = plan_profile(RestoreScope.APEX_PROFILE, before, before, restore=False, save=True)
             self.assertEqual(plan.touched, touched)
             actual = apex_profiles.edit_ram(pad, 4, bytes, save=True, expected_slot=0, expected_uid=pad.uid)
             self.assertTrue(actual.save_acknowledged)
@@ -320,7 +320,7 @@ class Gpa6Plans(unittest.TestCase):
 
             with patch.object(ApexEditor, "check_destination", guard), self.assertRaises(wire.ReplyTimeout):
                 if setting:
-                    apex_profiles.set_setting(pad, "sleep_time", 23)
+                    set_field(pad, "sleep_time", 23)
                 else:
                     apex_profiles.write_config(pad, wanted, expected_config=before)
             self.assertFalse(first)
@@ -340,10 +340,8 @@ class ApexSwitchTests(unittest.TestCase):
         return self.pad
 
     def switch(self, slot=1, **options):
-        return apex_profiles.switch_slot(self.pad, slot, expected_uid=self.review.uid,
-                                          expected_config=self.review,
-                                          publish_recovery=options.pop("publish", self.copies.append),
-                                          **options)
+        return apex_profiles.Apex6(self.pad, self.review.uid).switch(
+            slot, expected_config=self.review, publish_recovery=options.pop("publish", self.copies.append), **options)
 
     def mutations(self):
         return [cmd for cmd, _ in self.pad.history if cmd not in (1, 4, 7, 0xa1, 0xa3)]

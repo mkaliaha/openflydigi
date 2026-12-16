@@ -24,7 +24,7 @@ except ImportError:
     sys.exit(0)
 
 from flydigi import gpa6, identity, mock, prefs, registry
-from flydigi.application import vader5_edit
+from flydigi.application import gpa6_edit
 from flydigi.application.restore import preview
 from flydigi.cli import vader5 as cli
 from flydigi.cli.common import Context
@@ -32,7 +32,7 @@ from flydigi.codecs.gpa6 import blocks, rules
 from flydigi.domain import builds
 from flydigi.domain.devices import Driver, Operation, support
 from flydigi.domain.vader5_profile import Profile
-from flydigi.drivers import restore, vader5
+from flydigi.drivers import gpa6_capture, vader5
 from flydigi.drivers.access import observation, verify_handle
 from flydigi.storage import vader5 as recovery
 from gui.app import App
@@ -58,14 +58,14 @@ class ActiveLightingTests(MockBusTests):
             app.navigation.activate()
             app.start()
             editor = app.vader5
-            until(lambda: editor.loaded and editor.editable and not app.selection.pending_selections)
+            until(lambda: editor.gpa6Controller.loaded and editor.editable and not app.selection.pending_selections)
             app.selection.info_timer.stop()
             app.selection.devices_timer.stop()
             original = pad.ram(4)
             pad.configs[2][4] = blocks.encode_lighting({"base": {"mode": 0}})
             pad.change_profile(2)
             app.selection.poll_pad()
-            until(lambda: not editor._checking and not editor.busy)
+            until(lambda: not editor.gpa6.session.probe and not editor.busy)
             self.assertEqual(editor.slot, 3)
             self.assertEqual(editor.gpa6Config.lighting, pad.ram(4))
             self.assertNotEqual(editor.gpa6Config.lighting, original)
@@ -76,12 +76,12 @@ class ActiveLightingTests(MockBusTests):
             pad.configs[2][4] = original
             pad.history.clear()
             app.selection.poll_pad()
-            until(lambda: not editor._checking and not editor.busy)
+            until(lambda: not editor.gpa6.session.probe and not editor.busy)
             self.assertEqual([cmd for cmd, _ in pad.history], [0xa1, 4])
             editor.gpa6.lights.effect = 1
-            editor.gpa6Controller.write(lighting=True, save=True, revision=editor.revision)
+            editor.gpa6Controller.write(lighting=True, save=True, revision=editor.gpa6Controller.revision)
             until(lambda: not editor.busy)
-            self.assertTrue(editor.verifyRequired and editor.lightingDirty)
+            self.assertTrue(editor.gpa6Controller.verifyRequired and editor.gpa6Controller.lightingDirty)
             self.assertFalse(editor.editable)
             self.assertEqual(pad.ram(4), original)
 
@@ -89,7 +89,7 @@ class ActiveLightingTests(MockBusTests):
             self.assertTrue(number)
             app.navigation.proceed(number)
             until(lambda: not editor.busy)
-            self.assertTrue(editor.editable and not editor.dirty)
+            self.assertTrue(editor.editable and not editor.gpa6Controller.dirty)
             self.assertEqual(editor.slot, 3)
             self.assertEqual(editor.gpa6Config.lighting, original)
             self.assertTrue({cmd for cmd, _ in pad.history} <= {1, 4, 7, 0xa1, 0xa3})
@@ -176,18 +176,18 @@ class BuildExtension(unittest.TestCase):
         self.enable_configuration()
         self.enable_playback()
         self.scan()
-        self.editor.gpa6Controller.reload(self.editor.revision)
-        self.editor.gpa6Controller.finished(self.editor._pending, self.read().freeze(), "")
+        self.editor.gpa6Controller.reload(self.editor.gpa6Controller.revision)
+        self.editor.gpa6Controller.finished(self.editor.gpa6.session.request, self.read().freeze(), "")
         self.editor.gpa6.lights.effect = 1
-        self.assertTrue(self.editor.dirty)
-        previous = self.editor.revision
+        self.assertTrue(self.editor.gpa6Controller.dirty)
+        previous = self.editor.gpa6Controller.revision
         self.pad.main_firmware = 0x7228
         self.scan()
-        self.assertGreater(self.editor.revision, previous)
-        self.assertTrue(self.editor.dirty and self.editor.verifyRequired)
+        self.assertGreater(self.editor.gpa6Controller.revision, previous)
+        self.assertTrue(self.editor.gpa6Controller.dirty and self.editor.gpa6Controller.verifyRequired)
         self.assertFalse(self.editor.gpa6Controller.canWriteLighting)
         self.editor.gpa6Controller.write(lighting=True, save=True, revision=previous)
-        self.assertIsNone(self.editor._pending)
+        self.assertIsNone(self.editor.gpa6.session.request)
 
     def read(self):
         return vader5.read_config(self.pad, expected_uid=self.pad.uid)
@@ -206,13 +206,13 @@ class BuildExtension(unittest.TestCase):
         self.assertIn("450 ms", self.command("show", "--preview", edits, status=1))
         pending = []
         self.editor.gpa6Controller.requested.connect(pending.append)
-        self.editor.gpa6Controller.reload(self.editor.revision)
+        self.editor.gpa6Controller.reload(self.editor.gpa6Controller.revision)
         self.editor.gpa6Controller.finished(pending.pop(), self.read().freeze(), "")
-        self.assertTrue(self.editor.loaded)
+        self.assertTrue(self.editor.gpa6Controller.loaded)
         self.assertEqual(self.editor.gpa6.buttons.fixedLongPress, 450)
         self.assertEqual(self.editor.gpa6.buttons.longPress, 300)  # stored bytes did not change
         self.editor.gpa6.buttons.longPress = 335
-        self.assertFalse(self.editor.dirty)
+        self.assertFalse(self.editor.gpa6Controller.dirty)
 
     def test_final_readback_must_match_the_reviewed_build_even_with_identical_ram(self):
         self.enable_configuration()
@@ -220,7 +220,7 @@ class BuildExtension(unittest.TestCase):
         original = self.read()
         wanted = original.copy()
         wanted.set_setting("quick_switch", not original.settings()["quick_switch"])
-        snapshot = vader5.snapshot
+        snapshot = gpa6_capture.read
         publications = []
 
         def changed_build(*args, **kwargs):
@@ -228,7 +228,7 @@ class BuildExtension(unittest.TestCase):
                 self.pad.main_firmware = 0x7228  # independently qualified, same UID and formats
             return snapshot(*args, **kwargs)
 
-        with patch.object(vader5, "snapshot", side_effect=changed_build):
+        with patch.object(gpa6_capture, "read", side_effect=changed_build):
             with self.assertRaisesRegex(gpa6.ReloadRequired, "changed after write"):
                 vader5.write_config(self.pad, wanted, expected_uid=self.pad.uid,
                                     expected_slot=original.cfg_id, expected_config=original,
@@ -246,7 +246,7 @@ class BuildExtension(unittest.TestCase):
                                                        dict(key=key, event=0, delay=400)]))
             actions.append(dict(type="simple" if number else "timing_long",
                                 target=dict(type="macro", macro_id=number)))
-        return vader5_edit.edited(current, {"macros": macros,
+        return gpa6_edit.edited(current, {"macros": macros,
                                             "bindings": [dict(source="m1", activators=actions)]})
 
     def test_restore_reviews_destination_rule_and_authorizes_only_the_rechecked_live_build(self):
@@ -285,14 +285,14 @@ class BuildExtension(unittest.TestCase):
 
         self.pad.history.clear()
         with self.assertRaises((identity.WrongDevice, gpa6.ProtocolError)):
-            restore.vader(self.pad, review, load=recovery.load_package,
-                          publish_recovery=swap_during_publication)
+            vader5.Gpa6Vader5(self.pad, self.pad.uid).restore(
+                review, load=recovery.load_package, publish_recovery=swap_during_publication)
         self.assertEqual(self.pad.main_firmware, 0x7230)
         self.assertTrue({cmd for cmd, _ in self.pad.history} <= {1, 4, 7, 0xa1, 0xa3})
         self.pad.main_firmware = 0x7229
         publications = []
-        restored = restore.vader(self.pad, review, load=recovery.load_package,
-                                 publish_recovery=publications.append)
+        restored = vader5.Gpa6Vader5(self.pad, self.pad.uid).restore(
+            review, load=recovery.load_package, publish_recovery=publications.append)
         self.assertEqual(len(publications), 1)
         self.assertEqual(publications[0].blocks(), current.blocks())
         self.assertTrue(restored.same_baseline(wanted.freeze()))

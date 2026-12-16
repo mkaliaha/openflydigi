@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from test_apex6_gui import MockBusTests, QUrl, until
 from flydigi import mock
-from flydigi.application import vader5_edit
+from flydigi.application import gpa6_edit
 from flydigi.domain.devices import Driver
 from flydigi.drivers import apex_profiles, vader5
 from flydigi.storage import apex6, vader5 as backup, vader5_library
@@ -133,7 +133,8 @@ class VaderLibraryTests(MockBusTests):
         self.before = vader5.read_config(self.pad, expected_uid=self.pad.uid)
         self.launch()
         self.editor = self.app.vader5
-        self.library = self.editor.library
+        self.owner = self.editor.gpa6Controller
+        self.library = self.editor.gpa6.library
         self.selector = "uid:" + self.pad.uid
 
     def wait(self):
@@ -154,7 +155,7 @@ class VaderLibraryTests(MockBusTests):
         backup.export_config(source, self.before)
         saved = self.bus.with_name("portable.json")
         sent = []
-        self.app.apexLibrary.requested.connect(sent.append)
+        self.app.profile.gpa6.library.requested.connect(sent.append)
         self.library.requested.connect(sent.append)
         for index in (1, 0):
             self.app.devices.select(index)
@@ -181,7 +182,7 @@ class VaderLibraryTests(MockBusTests):
         library.selectFamily(1)
         library.selectFamily(0)
         submitted = []
-        self.app.apexLibrary.requested.connect(submitted.append)
+        self.app.profile.gpa6.library.requested.connect(submitted.append)
         library.remove(epoch, "f" * 32)
         self.assertFalse(submitted)
         self.assertFalse(library.canBackup or library.canRestore)
@@ -195,7 +196,7 @@ class VaderLibraryTests(MockBusTests):
         self.wait()
         entry, = self.library.entries
         self.assertEqual(entry["source"], self.before.source)
-        self.assertEqual(self.app.apexLibrary.entries, [])
+        self.assertEqual(self.app.profile.gpa6.library.entries, [])
         self.library.exportFile(entry["id"], QUrl.fromLocalFile(str(target)))
         self.wait()
         self.assertEqual(vader5_library.load_config(target).blocks()[5], self.before.blocks()[5])
@@ -209,9 +210,9 @@ class VaderLibraryTests(MockBusTests):
 
     def stale_preview(self, *, portable):
         self.app.devices.select(1)
-        self.editor.gpa6Controller.reload(self.editor.revision)
+        self.owner.reload(self.owner.revision)
         self.wait()
-        source = vader5_edit.edited(self.before, {
+        source = gpa6_edit.edited(self.before, {
             "lighting": {"mode": 4, "config": {"brightness": 20, "speed": 42}},
         })
         if portable:
@@ -225,20 +226,20 @@ class VaderLibraryTests(MockBusTests):
         else:
             path = self.bus.with_name("full.json")
             backup.export_config(path, source)
-            self.editor.gpa6Controller.chooseFile(self.editor.revision, QUrl.fromLocalFile(str(path)), True)
+            self.owner.chooseFile(self.owner.revision, QUrl.fromLocalFile(str(path)), True)
         self.wait()
-        self.assertEqual(bool(self.editor.gpa6Controller.restoreInfo), not portable)
+        self.assertEqual(bool(self.owner.restoreInfo), not portable)
         self.pad.history = deque()
         path.write_bytes(b" " + path.read_bytes())
         if portable:
             self.library.restore(review)
         else:
-            self.editor.gpa6Controller.restore(self.editor.revision)
+            self.owner.restore(self.owner.revision)
         self.wait()
         self.assertEqual(self.pad.ram(4), self.before.blocks()[4])
         self.assertFalse(any(c in (0x53, 0xa0, 0xa2, 0xa4, 0xa7) for c, _ in self.pad.history))
-        self.assertIn("changed", self.editor.message)
-        self.assertFalse(self.editor.gpa6Controller.restoreInfo)
+        self.assertIn("changed", self.owner.message)
+        self.assertFalse(self.owner.restoreInfo)
         self.assertTrue(self.editor.editable)
 
     def test_replaced_full_backup_expires_the_open_preview(self):
@@ -248,15 +249,15 @@ class VaderLibraryTests(MockBusTests):
         self.stale_preview(portable=True)
 
     def test_preview_copy_requires_the_selected_slot_and_explicit_confirmation(self):
-        source = vader5_edit.edited(self.before, {
+        source = gpa6_edit.edited(self.before, {
             "lighting": {"mode": 4, "config": {"brightness": 20, "speed": 42}},
             "bindings": [{"source": "m5", "activators": [{"type": "simple", "target": "a"}]}],
         })
         self.pad.configs[1].update({k: source.blocks()[k] for k in (4, 5)})
         self.app.devices.select(1)
-        self.editor.gpa6Controller.reload(self.editor.revision)
+        self.owner.reload(self.owner.revision)
         self.wait()
-        self.assertTrue(self.editor.editable, self.editor.message)
+        self.assertTrue(self.editor.editable, self.owner.message)
         self.library.backup(self.selector, 1, "Game")
         self.wait()
         entry, = self.library.entries
@@ -264,7 +265,7 @@ class VaderLibraryTests(MockBusTests):
         self.pad.change_profile(2)
         self.pad.global_data[5] = 15
         self.pad.maps[2][-4:] = b"dest"
-        self.editor.gpa6Controller.reload(self.editor.revision)
+        self.owner.reload(self.owner.revision)
         self.wait()
         self.assertEqual(self.editor.slot, 3)
         destination = self.editor.gpa6Config.blocks()
@@ -273,10 +274,10 @@ class VaderLibraryTests(MockBusTests):
         self.assertFalse(self.library.reviewRestore("uid:" + "f" * 32, 2, entry["id"]))
         self.assertFalse(self.editor.busy)
         self.editor.gpa6.lights.effect = 1
-        self.assertTrue(self.editor.dirty)
+        self.assertTrue(self.owner.dirty)
         self.assertFalse(self.library.reviewRestore(self.selector, 2, entry["id"]))
         self.assertFalse(self.editor.busy)
-        self.editor.gpa6Controller.reload(self.editor.revision)
+        self.owner.reload(self.owner.revision)
         self.wait()
         catalog = self.app.library
         review = catalog.reviewRestore(catalog.epoch, entry["id"])

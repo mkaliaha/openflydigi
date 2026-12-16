@@ -10,18 +10,6 @@ from typing import Mapping
 from .devices import SettingsRoute
 
 
-@dataclass(frozen=True)
-class GlobalRecovery:
-    """Immutable pre-change RAM 1 and the identity that supplied it."""
-    uid: str
-    device_type: int
-    features_raw: int
-    firmware: tuple[int, ...]
-    formats: tuple[int, ...]
-    setting: str
-    data: bytes
-
-
 # The one list. Order is the wire's -- sub-id N is bit N-1 -- so the reply
 # decoder and the sub-command map are the same thing seen from two ends.
 #

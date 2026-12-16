@@ -14,8 +14,8 @@ from PySide6.QtQml import QmlElement, QmlSingleton
 from .models import (DeviceModel, DevicesModel, DockModel, DsModeModel,
                      GameFilterModel, GameListModel, LightingModel,
                      ProfileCatalog, ProfileModel, ScreenModel, SettingsModel, SetupModel,
-                     Vader5Model, XHapticsModel)
-from .models.library import LibraryModel
+                     XHapticsModel)
+from .models.vader5 import Vader5Model
 from .models.profile_catalog import Collection
 from .worker import DeviceThread
 from .coordinators.selection import Selection
@@ -68,7 +68,6 @@ class App(QObject):
         self._dock = DockModel(self)
         self._device = DeviceModel(self)
         self._profile = ProfileModel(self)
-        self.apexLibrary = LibraryModel(self._profile.gpa6Controller)
         self._lighting = LightingModel(self)
         self._games_view = GameFilterModel(self._games, self)
         self._screen = ScreenModel(self)
@@ -99,8 +98,8 @@ class App(QObject):
         controllers = bind_gpa6_views(self)
         self.selection.controllers = controllers
         self._library = ProfileCatalog(self._devices, (
-            Collection("Apex 6", self._profile.gpa6Controller, self.apexLibrary),
-            Collection("Vader 5 Pro", self._vader5.gpa6Controller, self._vader5.library,
+            Collection("Apex 6", self._profile.gpa6Controller),
+            Collection("Vader 5 Pro", self._vader5.gpa6Controller,
                        "Importing a full GPA6 backup keeps only the profile. "
                        "Controller settings stay on the original pad."),
         ), self)
@@ -151,7 +150,7 @@ class App(QObject):
         self.thread = DeviceThread()
         worker = self.thread.worker
         self.selection.connect_worker(worker)
-        self.editing.connect_worker(worker, self.apexLibrary)
+        self.editing.connect_worker(worker)
         self.relays.connect_worker(worker)
         self.recording.connect_worker(worker)
         self.requestInfo.connect(worker.refresh_info)

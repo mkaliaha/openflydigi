@@ -1,13 +1,13 @@
 # SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Physical button labels, feedback controls and repair guidance for GPA6 profiles."""
+"""Physical button labels and repair guidance for GPA6 profiles."""
 from __future__ import annotations
 
 from flydigi.application.gpa6_draft import Repair
 from flydigi.codecs.gpa6 import actions
+from flydigi.domain.devices import Driver
 
-from .apex6_haptics import Apex6HapticsModel
 from .gpa6_target import BUTTON_LABELS
 
 
@@ -27,13 +27,13 @@ def repair_message(problem: Repair | None) -> str:
 
 
 class ApexLayout:
+    driver = Driver.APEX6
     sources = None
     labels = BUTTON_LABELS
-    haptics = Apex6HapticsModel
 
 
 class VaderLayout:
+    driver = Driver.VADER5
     sources = {key: BUTTON_LABELS[key] for key in actions.BUTTONS}
     sources.update(m5="M5", m6="M6")
     labels = {**BUTTON_LABELS, **sources}
-    haptics = None

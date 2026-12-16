@@ -165,7 +165,7 @@ class NavigationReviewTests(MockBusTests):
         number = self.nav.reviewRestore(review)
         self.assertTrue(number)
         replacement, sent = [], []
-        self.app.apexLibrary.requested.connect(sent.append)
+        self.app.profile.gpa6.library.requested.connect(sent.append)
         self.on_release(lambda: replacement.append(self.nav.prepare("close")))
         self.nav.proceed(number)
         self.assertFalse(sent or library.restoring)

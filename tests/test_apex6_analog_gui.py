@@ -292,9 +292,9 @@ class VaderTriggerTests(MockBusTests):
         self.launch()
         self.app.devices.select(1)
         editor = self.app.vader5
-        editor.gpa6Controller.reload(editor.revision)
+        editor.gpa6Controller.reload(editor.gpa6Controller.revision)
         until(lambda: not editor.busy)
-        self.assertTrue(editor.editable, editor.message)
+        self.assertTrue(editor.editable, editor.gpa6Controller.message)
         return editor.gpa6.triggers
 
     def test_suggested_range_works_on_repeated_pulls_but_custom_ranges_remain_editable(self):

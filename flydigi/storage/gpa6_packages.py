@@ -133,8 +133,8 @@ def folder(family: str, kind: str) -> Path:
     return data / "openflydigi" / family / kind
 
 
-def recovery_path(family: str, *, kind: str = "recovery") -> Path:
-    return folder(family, kind) / (uuid.uuid4().hex + ".json")
+def recovery_path(family: str) -> Path:
+    return folder(family, "recovery") / (uuid.uuid4().hex + ".json")
 
 
 C = TypeVar("C", bound=Gpa6Config)

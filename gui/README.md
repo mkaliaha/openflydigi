@@ -298,7 +298,7 @@ module with a `@QmlElement` must define `QML_IMPORT_NAME = "OpenFlydigi"` and
 | `lighting.py` | `LightingModel` and `ColourListModel` stage effect parameters and colours. Legacy effects use up to five colours. |
 | `profile.py`, `profile_list.py`, `profile_files.py` | Project the edit session and slot contents. Queue scoped profile imports and exports on a separate thread pool. |
 | `legacy_controls.py`, `legacy_feedback.py` | Edit buttons, turbo, motion, sticks, triggers and vibration. |
-| `profile_common.py`, `gpa6_*.py`, `apex6_haptics.py`, `vader5.py` | Key labels, curve helpers and the [GPA6 editors](../docs/development/gpa6-desktop.md). |
+| `profile_common.py`, `gpa6_*.py`, `vader5.py` | Key labels, curve helpers and the [GPA6 editors](../docs/development/gpa6-desktop.md). |
 | `profile_catalog.py`, `library.py` | One QML library, local package collections and device-bound backup and restore reviews. |
 | `macros.py` | `MacroModel` and `MacroStepsModel` track legacy macros, recording and selected steps. |
 | `imaging.py`, `screen_draft.py`, `screen_encoding.py`, `screen.py` | Decode bounded source frames, edit a panel draft and publish the latest complete encode. A drag invalidates upload until the final framing has been encoded. |

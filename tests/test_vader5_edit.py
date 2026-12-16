@@ -17,8 +17,10 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from flydigi.application.gpa6_profiles import plan_profile
+from flydigi.domain.gpa6_profile import RestoreScope
 from flydigi import gpa6, mock, registry
-from flydigi.application import vader5_edit
+from flydigi.application import gpa6_draft, gpa6_edit
 from flydigi.codecs.gpa6 import blocks
 from flydigi.domain import vader5 as drafts
 from flydigi.drivers import vader5
@@ -50,7 +52,7 @@ class EditTests(unittest.TestCase):
 
     def test_scoped_macro_edits_and_shift_preserve_unrelated_names_and_bindings(self):
         target = {"type": "macro", "macro_id": 1}
-        first = vader5_edit.edited(self.current, {
+        first = gpa6_edit.edited(self.current, {
             "add_layer": 3, "macros": [macro("x"), {**macro("b"), "layer": 3}],
             "bindings": [binding("c", target), binding("z", target, 3),
                          binding("m6", {"type": "layer_hold", "layer_id": 3})],
@@ -58,7 +60,7 @@ class EditTests(unittest.TestCase):
         self.assertEqual(first.mapping.layer_ids(), [0, 1, 2, 3])
         self.assertEqual(first.mapping.macro(1)["steps"], macro("x")["steps"])
         self.assertEqual(first.mapping.activators("c")[0]["target"], target)
-        second = vader5_edit.edited(first, {"macros": [{"macro_id": 1, "delete": True}]})
+        second = gpa6_edit.edited(first, {"macros": [{"macro_id": 1, "delete": True}]})
         self.assertIsNone(second.mapping.activators("c"))
         self.assertEqual(second.mapping.macro(1, layer=3)["name"], "Tap b")
         self.assertEqual(second.mapping.activators("z", layer=3)[0]["target"], target)
@@ -69,7 +71,7 @@ class EditTests(unittest.TestCase):
     def test_only_real_mapping_changes_upgrade_xmul(self):
         self.current.lighting = blocks.encode_lighting({"base": {"mode": 0}, "vibration": True})
         self.original = self.current.blocks()
-        candidate = vader5_edit.edited(self.current, {
+        candidate = gpa6_edit.edited(self.current, {
             "bindings": [{"source": "m2", "activators": None}],
             "settings": {"sleep_time": 14, "local_mapping": True},
             "lighting": {"mode": 5, "config": {"brightness": 30, "speed": 42}},
@@ -87,13 +89,13 @@ class EditTests(unittest.TestCase):
             draft = self.current.copy()
             draft.upgrade_mapping()
             draft.mapping.set_response_curve(control, "left", points=[(128, 128)])
-            vader5_edit.keep_original_layout(draft, self.current)
+            gpa6_draft.restore_layout(draft, self.current)
             self.assertNotEqual(draft.mapping.blob, self.original[5])
             draft.mapping.set_response_curve(control, "left", points=[])
             draft.set_vibration("left", enabled=False)
-            vader5_edit.keep_original_layout(draft, self.current)
+            gpa6_draft.restore_layout(draft, self.current)
             self.assertEqual(draft.mapping.blob, self.original[5])
-            self.assertEqual([step.ram for step in drafts.plan(self.current, draft).steps], [6])
+            self.assertEqual([step.ram for step in plan_profile(RestoreScope.VADER_FULL, self.current.freeze(), draft.freeze()).steps], [6])
 
     def test_undo_restores_nonzero_slots_after_unrelated_edits_move_sections(self):
         first = dict(start=64, stop=180, dir="up", target="x")
@@ -106,7 +108,7 @@ class EditTests(unittest.TestCase):
         before.mapping.set_stick_zones("left", [first], layer=1)
         before.mapping.set_response_curve("stick", "right", points=[(64, 80), (150, 100)])
         before.mapping.set_response_curve("stick", "right", points=[(64, 80)])
-        expected = vader5_edit.edited(before, {
+        expected = gpa6_edit.edited(before, {
             "bindings": [binding("m1", "x")],
             "curves": [dict(control="trigger", side="left", points=[[120, 80]])],
         })
@@ -116,24 +118,24 @@ class EditTests(unittest.TestCase):
         draft.mapping.set_response_curve("stick", "right", points=[(64, 80), (200, 190)])
         draft.mapping.set_response_curve("stick", "right", points=[(64, 80)])
         self.assertNotEqual(draft.mapping.blob, expected.mapping.blob)
-        vader5_edit.keep_original_layout(draft, before)
+        gpa6_draft.restore_layout(draft, before)
         self.assertEqual(draft.blocks(), expected.blocks())
 
     def test_undo_motion_midpoints_keeps_other_motion_edits(self):
-        before = vader5_edit.edited(self.current, {"tilt_stick": {"invert_y": True},
+        before = gpa6_edit.edited(self.current, {"tilt_stick": {"invert_y": True},
                                                    "stick_mouse": {"source": "left_stick"}})
-        expected = vader5_edit.edited(before, {"tilt_stick": {"invert_x": True}})
+        expected = gpa6_edit.edited(before, {"tilt_stick": {"invert_x": True}})
         draft = expected.copy()
         for feature in ("tilt_stick", "stick_mouse"):
             draft.mapping.set_motion_mapping(feature, {"curve": {"points": [(70, 90)]}})
             draft.mapping.set_motion_mapping(feature, {"curve": {"points": []}})
-        vader5_edit.keep_original_layout(draft, before)
+        gpa6_draft.restore_layout(draft, before)
         self.assertEqual(draft.blocks(), expected.blocks())
-        before = vader5_edit.edited(self.current, {"gyro": {"target": "right stick"}})
+        before = gpa6_edit.edited(self.current, {"gyro": {"target": "right stick"}})
         draft = before.copy()
         draft.mapping.set_motion_curve(points=[(64, 120)])
         draft.mapping.set_motion_curve(points=[])
-        vader5_edit.keep_original_layout(draft, before)
+        gpa6_draft.restore_layout(draft, before)
         self.assertEqual(draft.blocks(), before.blocks())
 
     def test_clear_explicit_conflicting_zones_before_upgrade(self):
@@ -148,8 +150,8 @@ class EditTests(unittest.TestCase):
         drafts.validate(before)
         for partial in (clears[:-1], clears[1:], [clears[0], clears[2]]):
             with self.assertRaisesRegex(ValueError, "cannot migrate"):
-                vader5_edit.edited(before, {"zones": partial})
-        repaired = vader5_edit.edited(before, {"zones": clears, "bindings": [binding("m1", "x")]})
+                gpa6_edit.edited(before, {"zones": partial})
+        repaired = gpa6_edit.edited(before, {"zones": clears, "bindings": [binding("m1", "x")]})
         self.assertEqual(before.mapping.blob, old.blob)
         self.assertEqual(blocks.mapping_header(repaired.mapping.blob)["version"], "1.10")
         self.assertEqual(repaired.mapping.activators("m1")[0]["target"]["id"], "x")
@@ -168,8 +170,8 @@ class EditTests(unittest.TestCase):
         reset = dict(control="trigger", side="left", start=[0, 0], end=[255, 255], points=[])
         for partial in (dict(reset, side="right"), dict(reset, points=[[120, 80]])):
             with self.assertRaisesRegex(ValueError, "cannot migrate"):
-                vader5_edit.edited(before, {"curves": [partial]})
-        repaired = vader5_edit.edited(before, {"curves": [reset]})
+                gpa6_edit.edited(before, {"curves": [partial]})
+        repaired = gpa6_edit.edited(before, {"curves": [reset]})
         self.assertEqual(before.mapping.blob, old.blob)
         self.assertEqual(blocks.mapping_header(repaired.mapping.blob)["version"], "1.10")
         self.assertEqual(repaired.mapping.response_curve("trigger", "left"),
@@ -179,7 +181,7 @@ class EditTests(unittest.TestCase):
                              old.trigger_zones("left", layer=layer))
 
     def test_motion_switch_and_native_output_override(self):
-        tilt = vader5_edit.edited(self.current, {
+        tilt = gpa6_edit.edited(self.current, {
             "tilt_stick": {"axis_x": "acc_z", "activation_slots": [{"activation": "toggle", "button": "z"}]},
             "stick_mouse": {"source": "left_stick"},
             "zones": [{"control": "stick", "side": "left", "suspend_native_output": True}],
@@ -189,8 +191,8 @@ class EditTests(unittest.TestCase):
         self.assertEqual(features["stick_mouse"]["source"], "left_stick")
         self.assertEqual(features["zone_suspend"], {0: {"stick_left": True}})
         with self.assertRaises(ValueError):
-            vader5_edit.edited(tilt, {"gyro": {"target": "mouse"}})
-        gyro = vader5_edit.edited(tilt, {
+            gpa6_edit.edited(tilt, {"gyro": {"target": "mouse"}})
+        gyro = gpa6_edit.edited(tilt, {
             "tilt_stick": None, "stick_mouse": None, "gyro": {"target": "mouse"},
             "zones": [{"control": "stick", "side": "left", "suspend_native_output": None}],
         })
@@ -211,8 +213,8 @@ class EditTests(unittest.TestCase):
                   dict(control="stick", side="left", layer=1, zones=[])]
         for missing in clears:
             with self.assertRaisesRegex(ValueError, "zone"):
-                vader5_edit.edited(before, {"zones": [item for item in clears if item != missing]})
-        repaired = vader5_edit.edited(before, {"zones": clears})
+                gpa6_edit.edited(before, {"zones": [item for item in clears if item != missing]})
+        repaired = gpa6_edit.edited(before, {"zones": clears})
         self.assertEqual(blocks.mapping_header(repaired.mapping.blob)["version"], "1.10")
         for side in ("left", "right"):
             self.assertEqual(repaired.mapping.trigger_zones(side), [])
@@ -229,35 +231,35 @@ class EditTests(unittest.TestCase):
         for control in ("trigger", "stick"):
             for start in range(251, 255):
                 with self.assertRaisesRegex(ValueError, "never activates"):
-                    vader5_edit.edited(self.current, change(control, start))
+                    gpa6_edit.edited(self.current, change(control, start))
             for start in (6 if control == "trigger" else 0, 250):
-                edited = vader5_edit.edited(self.current, change(control, start))
+                edited = gpa6_edit.edited(self.current, change(control, start))
                 self.assertNotIn("playback_warnings", edited.describe_mapping())
         for start in range(6):
             with self.assertRaisesRegex(ValueError, "held after release"):
-                vader5_edit.edited(self.current, change("trigger", start))
+                gpa6_edit.edited(self.current, change("trigger", start))
         for mode in ("4way", "4way_overlap"):
             with self.assertRaisesRegex(ValueError, "8 directions"):
-                vader5_edit.edited(self.current, change("stick", 20, dir="up_left", angle_mode=mode))
+                gpa6_edit.edited(self.current, change("stick", 20, dir="up_left", angle_mode=mode))
         saved = self.current.copy()
         saved.upgrade_mapping()
         bad = dict(start=0, stop=255, target="x")
         saved.mapping.set_trigger_zones("left", [bad, bad])
         saved = backup.unpack_config(backup.pack_config(saved))
         self.assertEqual(len(saved.describe_mapping()["playback_warnings"]), 2)
-        first = vader5_edit.edited(saved, change("trigger", 0))
+        first = gpa6_edit.edited(saved, change("trigger", 0))
         self.assertEqual(len(first.mapping.trigger_zones("left")), 1)
         with self.assertRaisesRegex(ValueError, "held after release"):
-            vader5_edit.edited(first, change("trigger", 1))
+            gpa6_edit.edited(first, change("trigger", 1))
         with self.assertRaisesRegex(ValueError, "held after release"):
-            vader5_edit.edited(first, {"zones": [dict(control="trigger", side="left", zones=[bad, bad])]})
+            gpa6_edit.edited(first, {"zones": [dict(control="trigger", side="left", zones=[bad, bad])]})
 
     def test_response_only_edits_recheck_existing_trigger_zones_on_every_layer(self):
         zone = dict(control="trigger", side="right", layer=2, zones=[dict(start=64, stop=255, target="x")])
-        before = vader5_edit.edited(self.current, {"add_layer": 2, "zones": [zone]})
+        before = gpa6_edit.edited(self.current, {"add_layer": 2, "zones": [zone]})
 
         def change(**values):
-            return vader5_edit.edited(before, {"curves": [dict(control="trigger", side="right", **values)]})
+            return gpa6_edit.edited(before, {"curves": [dict(control="trigger", side="right", **values)]})
 
         for values in (dict(start=[0, 59]), dict(start=[20, 64]), dict(points=[[0, 64]])):
             with self.assertRaisesRegex(ValueError, "Layer 2 right trigger.*held after release"):
@@ -276,7 +278,7 @@ class EditTests(unittest.TestCase):
 
     def test_collapsed_response_uses_gpa6_travel_without_rewriting_coordinates(self):
         def edit(start, end, zone, last=127):
-            return vader5_edit.edited(self.current, {
+            return gpa6_edit.edited(self.current, {
                 "curves": [dict(control="trigger", side="left", start=[127, start], end=[last, end])],
                 "zones": [dict(control="trigger", side="left", zones=[dict(zone, target="x")])]})
 
@@ -296,7 +298,7 @@ class EditTests(unittest.TestCase):
         # the result. Single-zone sweep advice must not prevent the edit.
         for end, start, stop, missed in ((255, 0, 11, True), (255, 6, 11, True), (255, 6, 12, False),
                                          (135, 249, 250, True), (135, 248, 250, False)):
-            changed = vader5_edit.edited(self.current, {
+            changed = gpa6_edit.edited(self.current, {
                 "curves": [dict(control="trigger", side="left", start=[0, 255], end=[end, 0])],
                 "zones": [dict(control="trigger", side="left", zones=[dict(start=start, stop=stop, target="x")])]})
             warnings = changed.describe_mapping().get("playback_warnings", [])
@@ -304,7 +306,7 @@ class EditTests(unittest.TestCase):
 
     def test_inverted_trigger_zone_releases_above_its_upper_edge(self):
         def change(rest, stop, end=0, start=64, **extra):
-            return vader5_edit.edited(self.current, {
+            return gpa6_edit.edited(self.current, {
                 "curves": [dict(control="trigger", side="left", start=[0, rest], end=[255, end], **extra)],
                 "zones": [dict(control="trigger", side="left", zones=[dict(start=start, stop=stop, target="x")])]})
 
@@ -325,48 +327,48 @@ class EditTests(unittest.TestCase):
 
     def test_trigger_step_must_reach_a_zone_on_press_or_release(self):
         zone = dict(control="trigger", side="left", zones=[dict(start=64, stop=180, target="x")])
-        before = vader5_edit.edited(self.current, {"zones": [zone]})
+        before = gpa6_edit.edited(self.current, {"zones": [zone]})
 
         def curve(x, y):
             return dict(control="trigger", side="left", points=[[64, 0], [x, y]])
 
         for x, y in ((64, 255), (64, 186), (65, 255)):
             with self.assertRaisesRegex(ValueError, "skips its range"):
-                vader5_edit.edited(before, {"curves": [curve(x, y)]})
+                gpa6_edit.edited(before, {"curves": [curve(x, y)]})
         for x, y in ((64, 175), (64, 180), (64, 185), (66, 255)):
-            changed = vader5_edit.edited(before, {"curves": [curve(x, y)]})
+            changed = gpa6_edit.edited(before, {"curves": [curve(x, y)]})
             warnings = changed.describe_mapping().get("playback_warnings", [])
             self.assertEqual(any("after a full pull" in w for w in warnings), y in (180, 185))
         # A narrow zone entered only on the way down still works.
         zone["zones"][0]["stop"] = 65
-        vader5_edit.edited(before, {"curves": [curve(66, 120)], "zones": [zone]})
+        gpa6_edit.edited(before, {"curves": [curve(66, 120)], "zones": [zone]})
         with self.assertRaisesRegex(ValueError, "skips its range"):
-            vader5_edit.edited(before, {"curves": [curve(66, 121)], "zones": [zone]})
+            gpa6_edit.edited(before, {"curves": [curve(66, 121)], "zones": [zone]})
         # Full travel expands to 1023 on the internal 10-bit curve. At
         # input 240 the descending sweep reaches 163 (40.75) and re-enters.
         zone["zones"][0].update(start=39, stop=46)
         ramp = dict(control="trigger", side="left", points=[[237, 33], [237, 0]])
-        vader5_edit.edited(before, {"curves": [ramp], "zones": [zone]})
+        gpa6_edit.edited(before, {"curves": [ramp], "zones": [zone]})
         zone["zones"][0].update(start=7, stop=9)
         ramp["points"] = [[251, 2], [252, 255]]
         with self.assertRaisesRegex(ValueError, "skips its range"):
-            vader5_edit.edited(before, {"curves": [ramp], "zones": [zone]})
+            gpa6_edit.edited(before, {"curves": [ramp], "zones": [zone]})
         before.mapping.set_response_curve(**curve(64, 255))
         restored = backup.unpack_config(backup.pack_config(before))
         self.assertIn("skips its range", restored.describe_mapping()["playback_warnings"][0])
         zone["zones"][0].update(start=64, stop=255)
-        repaired = vader5_edit.edited(restored, {"zones": [zone]})
+        repaired = gpa6_edit.edited(restored, {"zones": [zone]})
         self.assertNotIn("playback_warnings", repaired.describe_mapping())
 
     def test_tilt_empty_activation_warns_and_preserves_wire_distinction(self):
         for slots in (None, [], [{"button": "m1", "activation": "hold"}]):
-            changed = vader5_edit.edited(self.current, {"tilt_stick": {"activation_slots": slots}})
+            changed = gpa6_edit.edited(self.current, {"tilt_stick": {"activation_slots": slots}})
             decoded = backup.unpack_config(backup.pack_config(changed)).describe_mapping()
             self.assertEqual(decoded["tilt_stick"].get("activation_slots"), slots)
             self.assertEqual("playback_warnings" in decoded, slots == [])
 
     def test_curves_zones_and_gyro(self):
-        candidate = vader5_edit.edited(self.current, {
+        candidate = gpa6_edit.edited(self.current, {
             "timing": {"double_ms": 700},
             "gyro": {"target": "right stick", "keys": "z", "enable_type": "hold", "invert_y": True,
                      "curve": {"points": [[89, 192]]}},
@@ -400,7 +402,7 @@ class EditTests(unittest.TestCase):
             {"settings": {"sleep_time": 8}, "macros": [macro("x")], "timing": {"long_ms": 0}},
         ):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
-                vader5_edit.edited(self.current, changes)
+                gpa6_edit.edited(self.current, changes)
 
 
 class ApexCliTests(unittest.TestCase):
@@ -706,7 +708,7 @@ class CliTests(unittest.TestCase):
         written = [cmd for cmd, _ in self.pad.history if cmd in (0xa0, 0xa4, 0xa7)]
         self.assertEqual(written, [0xa0, 0xa0, 0xa7])
         self.assertEqual(backup.load_config(self.recovery).blocks(), before.blocks())
-        expected = vader5_edit.edited(before, {"settings": changes})
+        expected = gpa6_edit.edited(before, {"settings": changes})
         self.assertEqual(vader5.read_config(self.pad, expected_uid=self.pad.uid).blocks(),
                          expected.blocks())
 

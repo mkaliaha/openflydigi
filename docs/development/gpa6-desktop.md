@@ -14,10 +14,10 @@ For user instructions see the [desktop comparison](../guides/controllers.md#apex
 2. Bind shared components in [gpa6_views.py](../../gui/coordinators/gpa6_views.py).
    Declare their inputs as required properties. A page awaiting destruction
    retains its original controller even after another pad takes its place.
-3. Put physical inputs, labels and the choice of feedback editor in
-   [gpa6_layouts.py](../../gui/models/gpa6_layouts.py). Bind optional components
-   such as Apex trigger scenes per adapter.
-   Keep firmware gates in the [backend](controller-families.md).
+3. Pair each driver with its physical inputs and labels in
+   [gpa6_layouts.py](../../gui/models/gpa6_layouts.py). Use the same vibration
+   controls for both families. Bind the optional trigger scene editor only
+   for Apex. Keep firmware gates in the [backend](controller-families.md).
 4. Stage edits in [Gpa6Profile](../../gui/models/gpa6_profile.py). Its
    [ProfileSession](../../flydigi/application/gpa6_draft.py) tracks the
    baseline, draft and revisions. Publish complete changes before sending
@@ -75,13 +75,13 @@ needs repair. See [loader behavior](../research/vader5.md#guarded-configuration)
 
 ## Feedback and lighting
 
-- [Apex feedback](../../gui/models/apex6_haptics.py) uses the reported grip
+- [The shared feedback editor](../../gui/models/gpa6_feedback.py) uses the reported grip
   type to select strength tables. Grip controls affect both motors. Trigger
-  binding, strength and scenes are independent per side. Returning a scene
-  to Normal resets the response and Base zones through the backend.
+  binding and strength are independent per side. On Apex, returning a
+  trigger scene to Normal resets the response and Base zones through the backend.
   Unsupported motor records disable the affected controls. Level 1 can
   restore zero strength while retaining the current mode.
-- [Vader vibration](../../gui/models/vader5.py) starts from the confirmed
+- [Vader vibration](../../flydigi/application/gpa6_draft.py) starts from the confirmed
   motor curves. Returning the slider to its original level preserves distinct
   grip curves and trigger midpoints. A trigger turned off and on before
   Apply retains its parameters. Choosing level 1 repairs a zero-strength

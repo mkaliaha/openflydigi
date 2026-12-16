@@ -7,7 +7,7 @@ import OpenFlydigi
 
 FormCard.FormCard {
     id: root
-    required property Apex6FeedbackModel editor
+    required property Gpa6FeedbackModel editor
     required property string sideName
 
     FormCard.FormTextDelegate {

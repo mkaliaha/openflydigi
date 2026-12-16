@@ -11,7 +11,7 @@ from ..codecs.gpa6.issues import Issue
 from ..codecs.gpa6.motors import MotorConfig, SIDES
 from ..codecs.gpa6.profiles import ProfileConfig, validate_name
 from .gpa6_profile import Snapshot
-from .vader5 import Config, check_compatible, validate, validate_profile, validate_source
+from .vader5 import Config, validate, validate_profile, validate_source
 
 
 class Profile(ProfileConfig):
@@ -59,9 +59,8 @@ class Profile(ProfileConfig):
     def playback_issues(self) -> tuple[Issue, ...]:
         return self.issues_for(rules.from_info(self.source))
 
-    def for_destination(self, current: Config) -> Config:
-        self.validate()
-        validate(current)
+    def project(self, current: Config) -> Config:
+        """Project validated profile data. The shared planner checks reversibility."""
         for key in ("device_type", "features_raw", "firmware", "format_versions", "mock"):
             if self.source[key] != current.source[key]:
                 raise ValueError(f"Vader profile {key} differs from the selected controller")
@@ -74,6 +73,4 @@ class Profile(ProfileConfig):
         blocks: dict[int, bytes | bytearray] = {
             1: current.global_data, 4: self.lighting, 5: self.mapping.blob, 6: motors.blob,
         }
-        candidate = Config(blocks, current.source)
-        check_compatible(current, candidate)
-        return candidate
+        return Config(blocks, current.source)

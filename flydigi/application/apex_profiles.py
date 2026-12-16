@@ -11,54 +11,7 @@ from typing import Any, Callable
 from ..codecs.gpa6 import blocks, inspection, migration, profile
 from ..codecs.gpa6.feedback import HapticConfig
 from ..codecs.gpa6.profiles import ProfileConfig, validate
-from ..codecs.gpa6.wire import ProtocolError
-from ..domain.gpa6_plan import Triggers, plan_blocks
-from ..domain.gpa6_profile import Plan, RestoreScope, Snapshot, Step
-from ..domain.models import APEX6_PRO_SKUS
-from .gpa6_profiles import bind_mapping, check_full_source
-
-# IMU, lighting, trigger haptics/vibration and grip technology affect profiles.
-PROFILE_FEATURES = 0xb3
-
-
-def plan_profile(baseline: Snapshot, candidate: Snapshot, *, trigger_haptic: bool,
-                 restore: bool, save: bool, full: bool = False, edit_globals: bool = False) -> Plan:
-    """Bind the final mapping and motor order to the live destination slot."""
-    before = ProfileConfig.thaw(baseline)
-    wanted = ProfileConfig.thaw(candidate)
-    validate(before)
-    validate(wanted)
-    if type(full) is not bool or (full and not restore):
-        raise ValueError("Full recovery requires explicit restore intent")
-    if type(edit_globals) is not bool or edit_globals and restore:
-        raise ValueError("A local settings edit cannot be combined with restore")
-    include_globals = full or edit_globals
-    if "mock" in wanted.source and wanted.source["mock"] != before.source.get("mock"):
-        raise ProtocolError("Cannot transfer profiles between mock and physical controllers")
-    if include_globals:
-        check_full_source(baseline, candidate)
-    source_type, target_type = wanted.source["device_type"], before.source["device_type"]
-    portable_pro = restore and not full and source_type in APEX6_PRO_SKUS and target_type in APEX6_PRO_SKUS
-    if source_type != target_type and not portable_pro:
-        raise ProtocolError("backup device_type is incompatible with the selected controller")
-    source_formats = wanted.source["format_versions"]
-    target_formats = before.source["format_versions"]
-    # A pre-update package contains XMUL 1.9, LGHT v2 and motor layout 2.
-    # These are retained across this upgrade. Globals aren't in a package.
-    upgrade = source_formats == [22, 19, 10] and target_formats == [25, 110, 10]
-    if source_formats != target_formats and not upgrade:
-        raise ProtocolError("backup format_versions is incompatible with the selected controller")
-    if (wanted.source["features_raw"] ^ before.source["features_raw"]) & PROFILE_FEATURES:
-        raise ProtocolError("backup capabilities are incompatible with the selected controller")
-    scope = RestoreScope.APEX_FULL if full else RestoreScope.APEX_PROFILE
-    bind_mapping(before, wanted, review_unchanged=save or not include_globals, restore=scope if restore else None)
-    if not include_globals:
-        wanted.observed_global = before.observed_global
-    wanted.source = before.source
-    wanted.cfg_id = wanted.mapping.cfg_id = baseline.slot
-    validate(wanted)
-    return plan_blocks(baseline, wanted.freeze(), save=save, allow_globals=include_globals,
-                       triggers=Triggers.HAPTIC if trigger_haptic else Triggers.UNAVAILABLE)
+from ..domain.gpa6_profile import Plan, Snapshot, Step
 
 
 @dataclass(frozen=True)

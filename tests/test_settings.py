@@ -26,7 +26,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from flydigi import blobs, device, gpa6, registry, settings
 from flydigi.application.settings import SettingCancelled, SettingChange, set_setting, set_settings
-from flydigi.drivers.settings import ApexSettings, LegacySettings
+from flydigi.drivers.settings import LegacySettings
+from tests.apex6_cli import settings_port
 from flydigi.mock.apex6 import FakeApex6
 from tests.fake_pad import FakePad
 
@@ -387,7 +388,7 @@ def test_gpa6_setting_requires_a_restorable_original_field():
         pad = FakeApex6()
         pad.global_data[6] = 2
         try:
-            set_setting(SettingChange(pad.uid, "quick_switch", wanted), ApexSettings(pad))
+            set_setting(SettingChange(pad.uid, "quick_switch", wanted), settings_port(pad))
             check(f"refuse unrecognized source byte before setting {wanted}", False)
         except gpa6.ProtocolError:
             check(f"refuse unrecognized source byte before setting {wanted}",
@@ -426,10 +427,10 @@ def test_retired_selection_cancels_dispatch_after_verification():
     with patch.object(gpa6.Protocol, "read_ram", retire_after_baseline):
         try:
             set_setting(SettingChange(apex.uid, "quick_switch", False),
-                        ApexSettings(apex, cancelled=retired))
+                        settings_port(apex, cancelled=retired))
             check("Apex dispatch cancelled after global read", False)
-        except SettingCancelled:
-            check("Apex dispatch cancelled after global read", retired.is_set()
+        except gpa6.ProtocolError as exc:
+            check("Apex dispatch cancelled after global read", retired.is_set() and "cancelled" in str(exc)
                   and not any(cmd == 0xa0 for cmd, _ in apex.history))
 
 
@@ -449,7 +450,7 @@ def test_retiring_after_a_lost_reply_never_cancels_rollback():
     with patch.object(gpa6.Protocol, "set_global", retire_on_write):
         try:
             set_setting(SettingChange(pad.uid, "quick_switch", False),
-                        ApexSettings(pad, cancelled=retired))
+                        settings_port(pad, cancelled=retired))
             check("lost ACK surfaced after retirement", False)
         except gpa6.ReplyTimeout:
             check("lost ACK surfaced after retirement", retired.is_set())
