@@ -243,7 +243,8 @@ tools/flydigi-apex6 --device uid:YOUR_UUID --experimental bind a --layer 1 --act
 to replace the complete list (up to five). Types are `simple`, `timing_single`,
 `timing_long`, `timing_double`, `pulse_press`, `pulse_release` and `toggle`.
 Use the three `timing_*` actions for single, long and double presses.
-On **Apex 6 Pro SKU 150, firmware 9.0.8.6**, long press fires at 300 ms.
+On **Apex 6 Pro firmware 9.0.8.6**, the editor uses a fixed 300 ms long
+press for [all Pro editions](../research/apex6.md#what-the-new-haptics-expose).
 Use `timing --double-ms` to adjust the double-press window. The CLI
 refuses `--long-ms` and preserves the stored long-press value. This
 firmware also limits each button in a layer to one working Toggle and
@@ -329,7 +330,7 @@ authoring and live recording. Physical checks for other typed targets remain ope
 
 ## Action zones
 
-On **Apex 6 Pro SKU 150, firmware 9.0.8.6**, use trigger starts of 6–250,
+On **Apex 6 Pro firmware 9.0.8.6**, use trigger starts of 6–250,
 stick starts of 0–250 and `--mode 8way` for diagonal zones. Lower trigger
 starts can leave an output held after release. The peak of the trigger
 response must reach at least five above the zone start. A zone starting

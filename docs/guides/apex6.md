@@ -3,11 +3,15 @@
 [Desktop profiles](#desktop-profiles-and-settings) · [Backup and restore](#apex-6-command-line) · [Game haptics](#game-haptics) · [Screen uploads](#apex-6-screen-uploads)
 
 **Experimental support.** [Hardware checks](../../PROGRESS.md#apex-6-validation)
-cover the Pro on USB and receiver with firmware 9.0.6.8 and on the receiver
-with 9.0.8.6. Base Apex 6 playback still needs hardware testing. The desktop
-recognizes Apex 6, Apex 6 Pro and Pro Phantom Blade Zero. It requires a known
-HID layout and a supported motor map for profile editing. Only models that
-report linear grips support [grip waveforms](../reference/apex6-cli.md#grip-audio).
+cover the standard Pro on USB and receiver with firmware 9.0.6.8 and on
+the receiver with 9.0.8.6. The standard Pro, Phantom Blade Zero and
+Zenless Zone Zero (ZZZ) editions use the same controls and firmware rules.
+The app shows the edition name and keeps its DeviceType in backups.
+Base Apex 6 playback and the ZZZ edition still need hardware testing.
+
+The app requires a known HID layout and a supported motor map for profile
+editing. Only models that report linear grips support
+[grip waveforms](../reference/apex6-cli.md#grip-audio).
 The CLI checks the motor map when stopping `tone` or `play`. An unsupported
 map can prevent restoration even after successful playback.
 
@@ -131,9 +135,16 @@ especially when several pads are connected. Choose a new backup filename.
 
 ~~~bash
 tools/flydigi-devices list
+tools/flydigi-apex6 --device uid:YOUR_UUID info
 tools/flydigi-apex6 --device uid:YOUR_UUID show
 tools/flydigi-apex6 --device uid:YOUR_UUID backup original.json --full
 ~~~
+
+For the **Zenless Zone Zero edition**, `info` should report `device_type` 153.
+To help [verify this edition](https://github.com/mkaliaha/openflydigi/issues/21),
+report the firmware shown by `list`, the `features_raw` and `format_versions`
+values from `info`, and whether `show` reads the profile. Keep the UUID,
+MAC address and backup private.
 
 A **full backup** includes the active slot’s mapping, lighting, motors and
 the global settings shared by all four slots. Use `restore --full` with
@@ -177,19 +188,27 @@ trigger response, grip attenuation and recovery after playback.
 Select a wired controller and open **Screen**. Choose a picture or animation, adjust
 its crop and timing, then choose **Send to the pad**. To restore a supplied stock
 resource, choose **Choose stock file…**, preview it, then choose **Restore stock image**.
-Both models use the same [Flydigi stock animation](https://space_station.flydigi.com/assets/default_screen_image_149-CKZaevgU.bin).
-The [screen protocol reference](../protocol/waveforms.md#screen-upload-compatibility-with-apex-5)
-records its checksum. The CLI examples below assume the files are in the current directory.
+
+**An upload replaces the stored animation.** The controller cannot export it,
+and even a full backup excludes it. Keep your original file. For a stock
+restore, download the file for your edition from Flydigi.
+
+| Controller | Stock LCD animation |
+|---|---|
+| Apex 6 (149) and standard Apex 6 Pro (150) | [Standard animation, 137 frames](https://space_station.flydigi.com/assets/default_screen_image_149-CKZaevgU.bin) |
+| Apex 6 Pro Zenless Zone Zero (153) | [ZZZ animation, 109 frames](https://space_station.flydigi.com/assets/default_screen_image_153-jnkQHoFE.bin) |
+
+See the [file checksums](../protocol/waveforms.md#screen-upload-compatibility-with-apex-5).
+In the CLI examples, replace `STOCK_FILE.bin` with the downloaded filename.
 
 ~~~bash
 tools/flydigi-screen show picture.png --experimental-apex6 --device uid:YOUR_UUID
 tools/flydigi-screen animate animation.gif --interval 100 --experimental-apex6 --device uid:YOUR_UUID
-tools/flydigi-screen send default_screen_image_149-CKZaevgU.bin --restore-default --experimental-apex6 --device uid:YOUR_UUID
+tools/flydigi-screen send STOCK_FILE.bin --restore-default --experimental-apex6 --device uid:YOUR_UUID
 ~~~
 
-**An upload replaces the stored image.** Keep a copy of any custom image
-because the controller cannot return it. Apex 6 accepts 1–150 frames and frame
-intervals of 1–2500 ms, rounded to the nearest 10 ms with a 10 ms minimum.
+Apex 6 accepts 1–150 frames and frame intervals of 1–2500 ms, rounded to
+the nearest 10 ms with a 10 ms minimum.
 It checks identity and connection before switching the screen chip, binds the
 bootloader to the selected USB port, and validates each erase/write reply.
 Keep the pad connected throughout writing, reset and synchronization.

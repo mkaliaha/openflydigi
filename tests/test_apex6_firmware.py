@@ -4,6 +4,7 @@
 
 """XMUL firmware selection, Flydigi encoder vectors and profile transactions."""
 from contextlib import redirect_stdout, redirect_stderr
+from itertools import product
 import io
 import json
 from pathlib import Path
@@ -22,7 +23,7 @@ from flydigi.drivers import apex_profiles, feedback as feedback_driver
 from flydigi.storage import apex6 as packages
 from flydigi.codecs.gpa6 import inspection, layout, migration, profile
 from flydigi.domain import controls
-from flydigi.mock.apex6 import FakeApex6
+from flydigi.mock.apex6 import FakeApex6, build_pad
 
 VECTORS = json.loads((ROOT / "tests/fixtures/apex6-mapping-110.json").read_text())
 CURVE = dict(start=(3, 4), end=(241, 236), points=[(60, 40), (195, 200)])
@@ -392,6 +393,26 @@ class FirmwareTransactionTests(unittest.TestCase):
         for sku, firmware in ((149, 0x9086), (150, 0x9068)):
             pad.device_type, pad.main_firmware = sku, firmware
             self.assertNotIn("effective_long_press_ms", run_cli(pad, "profile"))
+
+    def test_pro_profile_edit_and_backup_keep_the_edition(self):
+        builds = (("9.0.4.1", (22, 19, 10), "1.9"), ("9.0.6.8", (22, 19, 10), "1.9"),
+                  ("9.0.8.6", (25, 110, 10), "1.10"))
+        for sku, (firmware, versions, layout) in product((150, 152, 153), builds):
+            with self.subTest(sku=sku, firmware=firmware):
+                pad = build_pad("mock:pad0", 0, dict(code="k6", device_type=sku, firmware=firmware))
+                before = apex_profiles.read_config(pad, expected_uid=pad.uid)
+                self.assertEqual(before.source["device_type"], sku)
+                self.assertEqual(before.source["features_raw"], 0x9f)
+                self.assertEqual(tuple(before.source["format_versions"]), versions)
+                recovery = packages.unpack_backup(packages.pack_backup(before))
+                self.assertEqual(recovery.source, before.source)
+                run_cli(pad, "--experimental", "bind", "m1", "--action", "simple", "x", "--save")
+                saved = apex_profiles.read_config(pad, expected_uid=pad.uid)
+                self.assertEqual(saved.mapping.activators("m1")[0]["target"]["id"], "x")
+                self.assertEqual(gpa6_blocks.mapping_header(pad.stored_configs[0][5])["version"], layout)
+                portable = packages.unpack_config(packages.pack_config(saved))
+                self.assertEqual(portable.source["device_type"], sku)
+                self.assertEqual(portable.blocks(), saved.blocks())
 
     def test_read_export_save_and_followup_on_each_firmware(self):
         for version, stored in ((18, "1.8"), (19, "1.9"), (110, "1.10")):

@@ -9,6 +9,7 @@ from enum import Enum
 from types import MappingProxyType
 from typing import Any, Mapping
 
+from ...domain.models import APEX6_PRO_SKUS, APEX6_SKUS
 from .wire import FEATURES
 
 
@@ -78,8 +79,8 @@ VADER_7228 = BuildRules(Loader.VADER, "docs/research/vader5.md", 300, TriggerSam
                         verify_mapping_crc=True, verify_global_crc=True, verify_staged=True,
                         edit_layout="1.10", factory_mapping=(110, "1.8"))
 QUALIFIED_BUILDS = MappingProxyType({
-    (150, 0x9068): APEX_PRO_9068,
-    (150, 0x9086): APEX_PRO_9086,
+    **{(sku, 0x9068): APEX_PRO_9068 for sku in APEX6_PRO_SKUS},
+    **{(sku, 0x9086): APEX_PRO_9086 for sku in APEX6_PRO_SKUS},
     (130, 0x7228): VADER_7228,
 })
 
@@ -92,6 +93,6 @@ def from_info(info: Mapping[str, Any], *,
     sku, firmware = info["device_type"], info["firmware"][0]
     if (sku, firmware) in builds:
         return builds[sku, firmware]
-    if sku in (149, 150, 152):
+    if sku in APEX6_SKUS:
         return APEX
     raise ValueError("No qualified GPA6 mapping rules for this controller firmware.")

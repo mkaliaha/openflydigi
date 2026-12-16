@@ -20,8 +20,8 @@ from flydigi.drivers import apex_profiles, feedback, vader5
 from flydigi.mock.apex6 import FakeApex6, FakeVader5
 
 
-def pro():
-    pad = FakeApex6(versions=(25, 110, 10))
+def pro(sku=150):
+    pad = FakeApex6(sku, versions=(25, 110, 10))
     pad.main_firmware = 0x9086
     return pad
 
@@ -257,13 +257,13 @@ class SaveTests(unittest.TestCase):
                 self.assertFalse(any(cmd in (0x53, 0xa0, 0xa4, 0xa7) for cmd, _ in pad.history))
 
     def test_staged_reads_require_an_exact_build_match(self):
-        for sku, firmware in ((150, 0x9086), (130, 0x7228), (150, 0x9068),
-                              (149, 0x9086), (152, 0x9086), (150, 0x9090)):
+        staged = ((150, 0x9086), (152, 0x9086), (153, 0x9086), (130, 0x7228))
+        for sku, firmware in staged + ((150, 0x9068), (149, 0x9086), (152, 0x9041), (150, 0x9090)):
             with self.subTest(sku=sku, firmware=firmware):
                 if sku == 130:
                     pad, driver = FakeVader5(), vader5
                 else:
-                    pad = pro() if (sku, firmware) == (150, 0x9086) else FakeApex6(sku)
+                    pad = pro(sku) if (sku, firmware) in staged else FakeApex6(sku)
                     driver = apex_profiles
                     pad.main_firmware = firmware
                 before = driver.read_config(pad, expected_uid=pad.uid)
@@ -281,7 +281,7 @@ class SaveTests(unittest.TestCase):
                 self.assertEqual(history[begin][1][:2], bytes((0, 4)))
                 self.assertEqual(history[commit][1][0], 2)
                 reads = [data for cmd, data in history[begin:commit] if cmd == 0xa3]
-                if (sku, firmware) in ((150, 0x9086), (130, 0x7228)):
+                if (sku, firmware) in staged:
                     self.assertEqual({data[1] for data in reads if data[0] == 0}, {1, 4, 5, 6})
                     self.assertEqual(reads[-4:], [bytes((1, ram)) for ram in (4, 6, 1, 5)])
                 else:

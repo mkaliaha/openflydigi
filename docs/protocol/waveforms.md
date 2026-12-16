@@ -119,6 +119,12 @@ The captured official page maps both SKU 149 and 150 to
 at 100 ms per frame. Downloaded SHA-256:
 `f755eb27942f028ac1d4b52d300005282f253768278718cc1be3e563d7178b3e`.
 
+The [Zenless Zone Zero stock animation](https://space_station.flydigi.com/assets/default_screen_image_153-jnkQHoFE.bin)
+for SKU 153 is a separate 2,790,836-byte file with SHA-256
+`ef514d3cea9a220e9baae5a1eb3296870964aa057172d87890102baecdb59034`.
+`tools/flydigi-screen check` decoded and re-encoded all 109 frames byte for
+byte. Upload and display on a physical ZZZ controller remain unverified.
+
 Local evidence: `work/apex6-screen-investigation-20261108/` contains extracted
 assemblies, decompiled sources, native disassembly,
 `upgrade-packet-comparison.json`, serial captures, before/after snapshots and

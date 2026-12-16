@@ -95,10 +95,10 @@ the Pro and Vader versions used for the [mapping replay](../research/vader5.md).
 }
 ~~~
 
-The Pro entry defaults to versions 25/110/10. SKU 150 on 9.0.6.8 and
-SKU 152 on 9.0.4.1 use 22/19/10. Explicit `versions` and `features`
-override these defaults. The mock models [observed motor replies](../research/apex6.md#native-engine-restoration-investigation)
-for each combination. The generic `k6` entry retains synthetic behavior.
+All Pro editions (150, 152 and 153) default to versions 25/110/10 on
+9.0.8.6 and 22/19/10 on 9.0.6.8 and 9.0.4.1. Explicit `versions` and
+`features` override these defaults. The mock shares [observed motor replies](../research/apex6.md#native-engine-restoration-investigation)
+across editions by firmware. The generic `k6` entry retains synthetic behavior.
 On Vader 7.2.2.8 and Pro 9.0.8.6, use `auto_advance=False` and
 `run_tasks()` to separate A2 or A7 acknowledgement from execution. The desktop mock
 advances the tasks automatically. Mock profiles use synthetic data.
@@ -154,11 +154,12 @@ The JSON receipt under `work/firmware-acceptance/` records the revision,
 commit, tag object, interpreter and emulator versions, image hashes and
 completed checks. Keep this receipt local. A later run does not reuse it.
 
-The K6 catalog responses for SKUs 149 and 150 identified the same main
-image. The test supplies different board flags, identities and RAM. It
-expects trigger-only output with neutral grip columns on the base board
-and checks the Pro's linear grip samples. The Fusion exercise uses
-mock RAM before the firmware loads and plays the edited bytes. A separate
+The K6 catalog responses for SKU 149 and [all three Pro editions](../research/apex6.md#what-the-new-haptics-expose)
+identified the same main image.
+The test supplies synthetic board flags, identities and RAM. It expects
+trigger-only output with neutral grip columns on the base board and checks
+linear grip samples on all three Pro editions. The Fusion exercise uses mock
+RAM before the firmware loads and plays the edited bytes. A separate
 [paired profile replay](../../tools/firmware_acceptance/gpa6_profiles.py)
 runs the actual Pro command handlers on seeded RAM and the Vader dispatcher
 from boot. It compares all eight A0 fields, LGHT, XMUL, A2 and A7 before

@@ -22,6 +22,7 @@ import zlib
 
 from ..codecs.gpa6 import blocks, layout as xmul
 from ..device import DeviceBusy
+from ..domain.models import APEX6_PRO_SKUS
 from ..gpa6 import ReportLayout
 
 
@@ -119,8 +120,12 @@ class FakeApex6:
         return mode, bytes(mapping[offset + 1:offset + 1 + size])
 
     @property
+    def _pro_firmware(self):
+        return self.main_firmware if self.device_type in APEX6_PRO_SKUS else None
+
+    @property
     def _pro9086(self):
-        return (self.device_type, self.main_firmware) == (150, 0x9086)
+        return self._pro_firmware == 0x9086
 
     @property
     def _vader7228(self):
@@ -345,7 +350,6 @@ class FakeApex6:
             return self._reply(0x53, b"\x01")
         area, target, mode = payload[:3]
         params = payload[3:]
-        model = self.device_type, self.main_firmware
         measured = self._paired_dispatcher
         trigger = target <= 2
         # Both runtime handlers reject these saved modes before
@@ -354,9 +358,9 @@ class FakeApex6:
         if area == 1:
             if measured and (mode == 1 or (mode == 2 and (trigger or self._vader7228))):
                 return self._packet_error(0x53)
-            if model in ((150, 0x9068), (152, 0x9041)) and target in (16, 17) and mode == 1:
+            if self._pro_firmware in (0x9041, 0x9068) and target in (16, 17) and mode == 1:
                 return self._packet_error(0x53)
-            if model == (150, 0x9068) and target in (0, 1) and mode == 2 and params == b"\x00\x40\x06":
+            if self._pro_firmware == 0x9068 and target in (0, 1) and mode == 2 and params == b"\x00\x40\x06":
                 return self._packet_error(0x53)
 
         if trigger:
@@ -676,11 +680,10 @@ def build_pad(path, index, entry, *, entry_for=None):
         if len(parts) != 4 or any(len(part) != 1 for part in parts):
             raise ValueError("expected four firmware nibbles")
         pad.main_firmware = int("".join(parts), 16)
-    model = pad.device_type, pad.main_firmware
-    if entry.get("code") == "k6" and model in ((150, 0x9068), (150, 0x9086), (152, 0x9041)):
+    if entry.get("code") == "k6" and pad._pro_firmware in (0x9041, 0x9068, 0x9086):
         pad.features = 0x9f
         pad.versions = (25, 110, 10) if pad.main_firmware == 0x9086 else (22, 19, 10)
-        if pad.device_type == 150:
+        if pad._pro_firmware in (0x9068, 0x9086):
             # Both captured SKU 150 profiles used the same RAM 6 motor records.
             for motors in pad.maps:
                 motors[1:5] = motors[12:16] = bytes((2, 0, 64, 6))
