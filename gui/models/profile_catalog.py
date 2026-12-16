@@ -21,8 +21,11 @@ QML_IMPORT_MAJOR_VERSION = 1
 class Collection:
     label: str
     controller: Gpa6Controller
-    store: LibraryModel
     note: str = ""
+
+    @property
+    def store(self) -> LibraryModel:
+        return self.controller.profile.library
 
 
 @QmlElement

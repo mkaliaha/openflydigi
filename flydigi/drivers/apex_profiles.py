@@ -5,17 +5,13 @@
 """Apex GPA6 profile operations on one claimed controller."""
 from __future__ import annotations
 
-from typing import Callable
-
 from .. import gpa6, identity
-from ..application.apex_profiles import plan_edit, plan_feedback_edit, plan_profile
-from ..application.gpa6_profiles import EditorWrite, plan_active
-from ..codecs.gpa6.blocks import RAM_BLOCKS, global_config, global_field, restorable_global
-from ..codecs.gpa6.feedback import HapticConfig
-from ..domain.settings import GlobalRecovery, validate_global
+from ..application.apex_profiles import plan_edit, plan_feedback_edit
+from ..application.gpa6_profiles import EditorWrite, plan_active, plan_profile
+from ..codecs.gpa6.blocks import RAM_BLOCKS
 from ..codecs.gpa6.profiles import ProfileConfig, integer, validate
 from ..domain.devices import Driver
-from ..domain.gpa6_profile import EditResult, Snapshot
+from ..domain.gpa6_profile import EditResult, RestoreScope
 from . import gpa6_capture, gpa6_write
 from .journal import report_restored, rollback_error
 from .gpa6_editor import ApexEditor
@@ -25,7 +21,7 @@ from .gpa6_pad import Gpa6Pad
 def snapshot(ctrl, *, expected_uid=None, recheck_info=False, operation=None):
     """Read the active RAM after identifying the selected Apex on this handle."""
     return gpa6_capture.read(ctrl, expected_uid=expected_uid, driver=Driver.APEX6, operation=operation,
-                             schema="openflydigi.apex6.snapshot.v1", recheck_info=recheck_info)
+                             recheck_info=recheck_info)
 
 
 def read_config(ctrl, *, name=None, expected_uid=None, verify_global=False):
@@ -54,6 +50,10 @@ def write_config(ctrl, config, *, save=False, expected_uid=None, expected_slot=N
     An explicit save failure reports uncertainty without rolling RAM back.
     The device does not offer an atomic transaction across these domains.
     """
+    if type(full) is not bool or (full and not restore):
+        raise ValueError("Full recovery requires explicit restore intent")
+    if type(edit_globals) is not bool or edit_globals and restore:
+        raise ValueError("A local settings edit cannot be combined with restore")
     if (full or edit_globals) and (expected_config is None or not callable(publish_recovery)):
         raise ValueError("Global changes require a reviewed configuration and recovery backup")
     wanted = config.copy()
@@ -70,8 +70,8 @@ def write_config(ctrl, config, *, save=False, expected_uid=None, expected_slot=N
         baseline = before.freeze()
         if expected_config is not None and not baseline.same_baseline(expected_config.freeze()):
             raise gpa6.ProtocolError("profile changed before restore")
-        plan = plan_profile(baseline, wanted.freeze(), trigger_haptic=capture["info"]["trigger_haptic"],
-                            restore=restore, save=save, full=full, edit_globals=edit_globals)
+        scope = RestoreScope.APEX_FULL if full or edit_globals else RestoreScope.APEX_PROFILE
+        plan = plan_profile(scope, baseline, wanted.freeze(), restore=restore, save=save)
         return pad._execute(capture, plan, publish_recovery=publish_recovery, check_cancelled=check_cancelled,
                             cancelled=cancelled, dispatched=dispatched)
 
@@ -83,19 +83,8 @@ class Apex6(Gpa6Pad[ProfileConfig]):
     config_type = ProfileConfig
     recovery_required = False
 
-    def _capture(self, operation):
-        return snapshot(self.ctrl, expected_uid=self.uid, recheck_info=True, operation=operation)
-
     def _editor(self, *, check_cancelled, dispatched):
         return ApexEditor(self.ctrl, self.uid, check_cancelled=check_cancelled, dispatched=dispatched)
-
-
-def switch_slot(ctrl, number: int, *, expected_uid: str, expected_config: Snapshot | None,
-                publish_recovery: Callable[[ProfileConfig], object], expected_slot: int | None = None,
-                check_cancelled: Callable[[], None] | None = None) -> ProfileConfig:
-    return Apex6(ctrl, expected_uid).switch(
-        number, expected_config=expected_config, expected_slot=expected_slot,
-        publish_recovery=publish_recovery, check_cancelled=check_cancelled)
 
 
 def edit_ram(ctrl, ram_id, transform, *, save=False, expected_uid=None, require_v110=False,
@@ -190,102 +179,7 @@ def edit_feedback(ctrl, transform, *, expected_uid, expected_slot, save, publish
         before = pad.from_snapshot(capture)
         if expected_slot is not None and before.cfg_id != expected_slot:
             raise gpa6.ReloadRequired("profile changed before feedback edit")
-        info = capture["info"]
-
-        def haptics(profile):
-            return HapticConfig(profile.mapping.blob, profile.motors.blob, haptic_grip=info["haptic_grip"],
-                                trigger_haptic=info["trigger_haptic"], cfg_id=profile.cfg_id)
-
-        config = haptics(before)
+        config = before.feedback()
         transform(config)
-        plan = plan_feedback_edit(before.freeze(), config, info, save=save)
-        return haptics(pad._execute(capture, plan, publish_recovery=publish_recovery))
-
-
-def set_setting(ctrl, name, value, **options):
-    """Public convenience API for callers that only need the decoded fields."""
-    fields, _ = write_global(ctrl, name, value, **options)
-    return fields
-
-
-def write_global(ctrl, name, value, *, expected_uid=None, check_cancelled=None, dispatched=None,
-                 baseline: Snapshot | None = None,
-                 publish_recovery: Callable[[GlobalRecovery], None] | None = None):
-    """Apply one global field and verify all other global bytes are preserved."""
-    validate_global(name, value)
-    field, region = global_field(name)
-    with ctrl.claim(timeout=0):
-        protocol = ApexEditor(ctrl, expected_uid, check_cancelled=check_cancelled, dispatched=dispatched)
-        uid = protocol.selected_uid
-        version = protocol.formats[0]
-        before = protocol.read_ram(1)
-        decoded = global_config(before, version)
-        old = restorable_global(before, name)
-        encoded = int(value).to_bytes(len(old), "little")
-        if before[0] != 1 or before[1] not in range(4):
-            raise gpa6.ReloadRequired("Invalid global settings prefix. Reload before continuing.")
-        protocol.expected_slot = before[1]
-        if baseline is not None:
-            # Even an edit of this same field can race the page. Check
-            # opaque bytes too, before accepting a no-op or publishing.
-            source = baseline.source()
-            if (baseline.uid != uid or baseline.slot != protocol.expected_slot
-                    or baseline.blocks().get(1) != before
-                    or tuple(source["format_versions"]) != protocol.formats
-                    or (source["device_type"], source["features_raw"], tuple(source["firmware"])) != protocol.build):
-                raise gpa6.ReloadRequired("Controller settings changed since review. Reload before writing.")
-
-        def verify(data):
-            blocks = {1: data}
-            protocol.arm_step_guard(blocks)
-            state = protocol.check_destination()
-            gpa6_write.check_active(state, protocol.expected_slot, blocks, protocol.rules)
-
-        verify(before)
-        if old == encoded:
-            return decoded, before
-        if check_cancelled is not None:
-            check_cancelled()
-        if publish_recovery is not None:
-            sku, flags, firmware = protocol.build
-            publish_recovery(GlobalRecovery(uid, sku, flags, firmware, protocol.formats, name, before))
-        wanted = bytearray(before)
-        wanted[region] = encoded
-        # A retired selection can still cancel a pending write. After the
-        # first A0, finish verification and any guarded rollback unconditionally.
-        sent = False
-
-        def committing():
-            nonlocal sent
-            sent = True
-
-        try:
-            # A local recovery publication can outlive the controller or a
-            # competing edit. Check the original RAM again inside A0 dispatch.
-            protocol.arm_step_guard({1: before}, committing)
-            protocol.set_global(field, encoded)
-            after = protocol.read_ram(1)
-            verify(after)
-            if after != wanted:
-                raise gpa6.ProtocolError("settings read-back differs from the requested field edit")
-            return global_config(after, version), after
-        except BaseException as exc:
-            if not sent:
-                raise
-            try:
-                if protocol.uid() != uid:
-                    raise identity.WrongDevice("UUID changed during settings write")
-                current = protocol.read_ram(1)
-                if current == wanted:
-                    protocol.arm_step_guard({1: current})
-                    protocol.set_global(field, old)
-                    current = protocol.read_ram(1)
-                if current != before:
-                    # An unrelated field changed or a rollback was ignored.
-                    # Never overwrite the other edit or allow a later blind A7.
-                    raise gpa6.ProtocolError("original global settings could not be verified")
-                verify(before)
-            except Exception as cleanup:
-                raise rollback_error(exc, cleanup) from exc
-            report_restored(exc)
-            raise
+        plan = plan_feedback_edit(before.freeze(), config, capture["info"], save=save)
+        return pad._execute(capture, plan, publish_recovery=publish_recovery).feedback()

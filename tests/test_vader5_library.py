@@ -13,12 +13,19 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from flydigi.application import vader5_edit
+from flydigi.application.gpa6_profiles import plan_profile
+from flydigi.domain.gpa6_profile import RestoreScope
+from flydigi.application import gpa6_edit
 from flydigi.codecs.gpa6 import blocks
 from flydigi.domain import vader5 as drafts
 from flydigi.drivers import apex_profiles, vader5
 from flydigi.storage import apex6, packages, vader5 as backup, vader5_library as profiles
 from flydigi.mock.apex6 import FakeApex6, FakeVader5
+
+
+def project(profile, destination):
+    plan = plan_profile(RestoreScope.VADER_PROFILE, destination.freeze(), profile.freeze())
+    return drafts.Config.thaw(plan.wanted)
 
 
 class LibraryTests(unittest.TestCase):
@@ -33,7 +40,7 @@ class LibraryTests(unittest.TestCase):
         body = self.pad.ram(5)[4:-2] + b"\x71\x03xyz\xff\0"
         self.pad.configs[1][5] = blocks.wrap_blob(body)
         self.original = vader5.read_config(self.pad, expected_uid=self.pad.uid)
-        self.source = vader5_edit.edited(self.original, {
+        self.source = gpa6_edit.edited(self.original, {
             "settings": {"sleep_time": 44},
             "lighting": {"mode": 5, "config": {"brightness": 40, "speed": 31}},
             "vibration": {"left": {"enabled": False}},
@@ -54,13 +61,13 @@ class LibraryTests(unittest.TestCase):
         others = [(dict(target.configs[i]), bytes(target.maps[i])) for i in range(3)]
         target.history = deque()
         profile = self.library.get(self.library.add(self.source, name="Game"))
-        candidate = profile.for_destination(before)
+        candidate = project(profile, before)
         self.assertEqual(candidate.source, before.source)
         self.assertEqual(profile.source, self.source.source)
         self.assertEqual(candidate.cfg_id, 3)
         self.assertFalse(target.history)
         with self.assertRaises(ValueError):
-            drafts.check_compatible(before, self.source)
+            plan_profile(RestoreScope.VADER_FULL, before.freeze(), self.source.freeze())
 
         recovery = self.root / "before.json"
         restored = vader5.write_config(target, candidate, expected_uid=target.uid, expected_slot=3,
@@ -82,7 +89,7 @@ class LibraryTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             profiles.load_config(full)
         entry = self.library.import_file(full, name="Original")
-        restored = self.library.get(entry).for_destination(self.source)
+        restored = project(self.library.get(entry), self.source)
         self.assertEqual(restored.mapping.blob, self.original.mapping.blob)
         self.assertEqual(restored.global_data, self.source.global_data)
         self.library.export(entry, self.path)
@@ -119,10 +126,10 @@ class LibraryTests(unittest.TestCase):
             changed = profile.copy()
             changed.source[key] = value
             with self.subTest(key=key), self.assertRaises(ValueError):
-                changed.for_destination(self.original)
+                project(changed, self.original)
         profile.motors.set_trigger("left", 2, b"\x00\x40\x07")
         with self.assertRaisesRegex(ValueError, "binding"):
-            profile.for_destination(self.original)
+            project(profile, self.original)
         with self.assertRaises(ValueError):
             self.library.add(apex_profiles.read_config(FakeApex6()))
         for name in ("", "  ", "two\nlines", "a" * 121):

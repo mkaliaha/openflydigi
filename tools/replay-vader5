@@ -25,8 +25,10 @@ from firmware_acceptance.apex import ApexLoader
 from firmware_acceptance.gpa6_profiles import ApexProfiles, settings
 from firmware_acceptance.machine import FLASH, INPUT
 from firmware_acceptance.vader import Firmware
+from flydigi.application.gpa6_profiles import plan_profile
+from flydigi.domain.gpa6_profile import RestoreScope
 from flydigi import gpa6
-from flydigi.application import vader5_edit
+from flydigi.application import gpa6_edit
 from flydigi.codecs.gpa6 import blocks as ram_blocks, inspection, migration, profile as xmul, rules
 from flydigi.codecs.gpa6.actions import BUTTONS
 from flydigi.codecs.gpa6.layout import ANGLE_MODES
@@ -894,7 +896,7 @@ def shortcuts(fw, base, root):
         assert gesture((turbo | key, 1700), (0, 400)) == [0]
     original = vader5.read_config(fw, expected_uid=p.uid())
     assert describe_vader(original.mapping.blob)["layers"][0]["overrides"] == {"m1": "m1", "m2": "m2"}
-    wanted = vader5_edit.edited(original, {"bindings": [
+    wanted = gpa6_edit.edited(original, {"bindings": [
         {"source": key, "activators": None} for key in ("m1", "m2")]})
     assert wanted.mapping.blob == base
     recovery = root / "shortcuts.json"
@@ -918,7 +920,7 @@ def shortcuts(fw, base, root):
         p.set_global(23, b"\1")
         before = vader5.read_config(fw, expected_uid=p.uid())
         source, target = ("m2", "a") if when == "matching" else ("m1", "x")
-        wanted = vader5_edit.edited(before, {"bindings": [
+        wanted = gpa6_edit.edited(before, {"bindings": [
             {"source": source, "activators": [{"type": "simple", "target": target}]}]})
         phase = None
 
@@ -988,8 +990,8 @@ def shortcuts(fw, base, root):
 
         with patch.object(fw, "send", switch_race):
             try:
-                vader5.switch_slot(fw, 1, expected_uid=p.uid(), expected_config=before,
-                                   publish_recovery=partial(backup.publish_recovery, recovery))
+                vader5.Gpa6Vader5(fw, p.uid()).switch(
+                    1, expected_config=before.freeze(), publish_recovery=partial(backup.publish_recovery, recovery))
             except gpa6.ReloadRequired as exc:
                 assert "mapping" in str(exc)
             else:
@@ -1009,7 +1011,7 @@ def repair_triggers(fw):
         old.set_trigger_zones(side, [dict(start=30, stop=192, target="x")])
     assert apply_mapping(p, old.blob) == [0]
     original = vader5.read_config(fw, expected_uid=p.uid())
-    fixed = vader5_edit.edited(original, {"zones": [
+    fixed = gpa6_edit.edited(original, {"zones": [
         dict(control="trigger", side=side, zones=[]) for side in ("left", "right")]})
     assert apply_mapping(p, fixed.mapping.blob) == [0]
     for side in ("left", "right"):
@@ -1027,7 +1029,7 @@ def repair_triggers(fw):
     old.set_stick_zones("left", [dict(start=20, stop=20, dir="up", target="x")], layer=1)
     assert apply_mapping(p, old.blob) == [0]
     original = vader5.read_config(fw, expected_uid=p.uid())
-    fixed = vader5_edit.edited(original, {"zones": [
+    fixed = gpa6_edit.edited(original, {"zones": [
         dict(control="trigger", side="left", zones=[]),
         dict(control="trigger", side="right", zones=[]),
         dict(control="stick", side="left", layer=1, zones=[])]})
@@ -1189,13 +1191,14 @@ def guarded_conflicts(fw, root):
                     external = snapshot(p)
             return send(report, **kwargs)
 
-        options = dict(expected_uid=p.uid(), expected_config=before, publish_recovery=partial(backup.publish_recovery, recovery))
+        uid, publish = p.uid(), partial(backup.publish_recovery, recovery)
         with patch.object(fw, "send", intervene):
             try:
                 if action == "switch":
-                    vader5.switch_slot(fw, 1, **options)
+                    vader5.Gpa6Vader5(fw, uid).switch(1, expected_config=before.freeze(), publish_recovery=publish)
                 else:
-                    vader5.write_config(fw, wanted, expected_slot=0, save=action == "save", **options)
+                    vader5.write_config(fw, wanted, expected_slot=0, save=action == "save", expected_uid=uid,
+                                        expected_config=before, publish_recovery=publish)
             except gpa6.ReloadRequired:
                 assert external and external[ram] != before.blocks()[ram]
             else:
@@ -1225,7 +1228,7 @@ def guarded_writes(fw, root):
     # should follow a grip change. Check each trigger independently as well.
     current = original
     for level in range(1, 6):
-        wanted = vader5_edit.edited(current, {"vibration": {"grips": {"level": level}}})
+        wanted = gpa6_edit.edited(current, {"vibration": {"grips": {"level": level}}})
         current = apply(current, wanted, f"grips-{level}.json")
         assert fw.activate() == [0] and current.blocks()[6] == original.blocks()[6]
         for side in ("left", "right"):
@@ -1233,11 +1236,11 @@ def guarded_writes(fw, root):
             assert current.vibration(side) == original.vibration(side)
     for side, other in (("left", "right"), ("right", "left")):
         previous = current
-        wanted = vader5_edit.edited(current, {"vibration": {side: {"enabled": False}}})
+        wanted = gpa6_edit.edited(current, {"vibration": {side: {"enabled": False}}})
         current = apply(current, wanted, f"{side}-off.json")
         assert not fw.activate() and current.blocks()[5] == previous.blocks()[5]
         assert current.motors.trigger(side)["record"] == bytes(11)
-        wanted = vader5_edit.edited(current, {"vibration": {side: {"enabled": True, "level": 3}}})
+        wanted = gpa6_edit.edited(current, {"vibration": {side: {"enabled": True, "level": 3}}})
         current = apply(current, wanted, f"{side}-on.json")
         assert fw.activate() == [0] and current.vibration(side)["level"] == 3
         assert current.motors.trigger(side)["params"] == bytes.fromhex("00 40 06")
@@ -1255,7 +1258,7 @@ def guarded_writes(fw, root):
         "gyro": {"target": "right stick", "keys": "z"},
         "vibration": {"right": {"enabled": False}},
     }
-    wanted = vader5_edit.edited(current, changes)
+    wanted = gpa6_edit.edited(current, changes)
     # Lose the final trigger ACK *after* the dispatcher modified RAM. This
     # forces the journal through both A4 blocks and multiple global fields.
     send = fw.send
@@ -1326,8 +1329,8 @@ def guarded_writes(fw, root):
 
         recovery = root / f"{prefix}-{before.cfg_id}.json"
         with patch.object(fw, "send", dispatch):
-            selected = vader5.switch_slot(fw, slot, expected_uid=uid, expected_config=before,
-                                          publish_recovery=partial(backup.publish_recovery, recovery))
+            selected = vader5.Gpa6Vader5(fw, uid).switch(
+                slot, expected_config=before.freeze(), publish_recovery=partial(backup.publish_recovery, recovery))
         assert not pending and selections == [slot] and selected.cfg_id == slot
         assert backup.load_config(recovery).blocks() == before.blocks()
         assert selected.blocks() == snapshot(p)
@@ -1336,7 +1339,7 @@ def guarded_writes(fw, root):
     current = restored
     for slot in (1, 2, 3):
         current = switch(current, slot)
-        wanted = vader5_edit.edited(current, {
+        wanted = gpa6_edit.edited(current, {
             "bindings": [{"source": "z", "activators": [{"type": "simple", "target": "y"}]}],
             "lighting": {"mode": 0},
             "vibration": {"left": {"enabled": False}, "right": {"enabled": False}},
@@ -1356,7 +1359,7 @@ def guarded_writes(fw, root):
 
     # Copy a named profile across slots. Flush the outgoing edit through
     # A2 alone, then change a global setting before restoring the profile.
-    source = apply(current, vader5_edit.edited(current, changes), "before-copy.json")
+    source = apply(current, gpa6_edit.edited(current, changes), "before-copy.json")
     assert fw.activate() == [0]
     library = vader5_library.Library(root / "profiles")
     entry = library.add(source, name="Tap X")
@@ -1364,9 +1367,10 @@ def guarded_writes(fw, root):
     imported = library.import_file(root / "tap.json")
     destination = switch(source, 0)
     assert fw.store[b"dev_map_3"] == source.blocks()[5]
-    destination = apply(destination, vader5_edit.edited(destination, {"settings": {"sleep_time": 17}}),
+    destination = apply(destination, gpa6_edit.edited(destination, {"settings": {"sleep_time": 17}}),
                         "before-sleep.json")
-    wanted = library.get(imported).for_destination(destination)
+    review = plan_profile(RestoreScope.VADER_PROFILE, destination.freeze(), library.get(imported).freeze())
+    wanted = drafts.Config.thaw(review.wanted)
     assert wanted.settings()["sleep_time"] == 17 and wanted.blocks()[5] == source.blocks()[5]
     apply(destination, wanted, "before-paste.json", save=True)
     assert fw.activate() == [0]
@@ -1387,7 +1391,7 @@ def guarded_writes(fw, root):
     current = switch(original, 1, prefix="clean")
     assert p.config_state()[1] == 0 and b"dev_map_0" not in fw.store
     assert switch(current, 0, prefix="clean").matches_snapshot(original)
-    wanted = vader5_edit.edited(original, {
+    wanted = gpa6_edit.edited(original, {
         "curves": [dict(control="trigger", side="left", points=[(138, 189)])],
         "timing": {"double_ms": 329},
     })

@@ -312,9 +312,9 @@ class Gpa6Tests(unittest.TestCase):
         self.devices = Devices(self.pad)
         self.editor = Vader5Model(self.devices)
         self.devices.relayTargetChanged.emit()
-        self.editor.gpa6Controller.reload(self.editor.revision)
+        self.editor.gpa6Controller.reload(self.editor.gpa6Controller.revision)
         self.original = vader5.read_config(self.pad, expected_uid=self.pad.uid)
-        self.editor.gpa6Controller.finished(self.editor._pending, self.original.freeze(), "")
+        self.editor.gpa6Controller.finished(self.editor.gpa6.session.request, self.original.freeze(), "")
 
     def test_apex_revert_during_write_matches_qt_free_transition(self):
         profile = ProfileModel()
@@ -344,12 +344,12 @@ class Gpa6Tests(unittest.TestCase):
     def test_vader_late_read_keeps_newer_unfinished_macro(self):
         self.editor.gpa6.macros.create(7)
         self.editor.gpa6.macros.name = "First"
-        self.editor.gpa6Controller.reload(self.editor.revision)
-        request = self.editor._pending
+        self.editor.gpa6Controller.reload(self.editor.gpa6Controller.revision)
+        request = self.editor.gpa6.session.request
         self.editor.gpa6.macros.name = "Later"
         self.editor.gpa6Controller.finished(request, self.original.freeze(), "")
         self.assertEqual(self.editor.gpa6.macros.name, "Later")
-        self.assertTrue(self.editor.reloadRequired and self.editor.dirty)
+        self.assertTrue(self.editor.gpa6Controller.reloadRequired and self.editor.gpa6Controller.dirty)
 
     def test_vader_conflicting_probe_cannot_be_its_own_new_baseline(self):
         self.editor.gpa6.buttons.addAction()
@@ -357,10 +357,10 @@ class Gpa6Tests(unittest.TestCase):
         draft = self.editor.gpa6Config.blocks()
         external = self.original.copy()
         external.mapping.set_activators("m1", [dict(type="simple", target="a")])
-        self.editor.gpa6Controller.finished(self.editor._checking, external.freeze(), "")
+        self.editor.gpa6Controller.finished(self.editor.gpa6.session.probe.token, external.freeze(), "")
         self.editor.gpa6Controller.refresh()
-        self.editor.gpa6Controller.finished(self.editor._pending, external.freeze(), "")
-        self.assertTrue(self.editor.verifyRequired and self.editor.dirty)
+        self.editor.gpa6Controller.finished(self.editor.gpa6.session.request, external.freeze(), "")
+        self.assertTrue(self.editor.gpa6Controller.verifyRequired and self.editor.gpa6Controller.dirty)
         self.assertFalse(self.editor.editable)
         self.assertEqual(self.editor.gpa6Config.blocks(), draft)
 
@@ -369,9 +369,9 @@ class Gpa6Tests(unittest.TestCase):
         self.editor.gpa6Controller.revalidate()
         external = self.original.copy()
         external.mapping.set_activators("m1", [dict(type="simple", target="a")])
-        self.editor.gpa6Controller.finished(self.editor._checking, external.freeze(), "")
-        self.assertTrue(self.editor.editable and self.editor.lightingDirty)
-        self.assertFalse(self.editor.profileDirty)
+        self.editor.gpa6Controller.finished(self.editor.gpa6.session.probe.token, external.freeze(), "")
+        self.assertTrue(self.editor.editable and self.editor.gpa6Controller.lightingDirty)
+        self.assertFalse(self.editor.gpa6Controller.profileDirty)
         self.assertEqual(self.editor.gpa6Config.mapping.blob, external.mapping.blob)
 
 

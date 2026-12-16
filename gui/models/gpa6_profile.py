@@ -8,9 +8,12 @@ from PySide6.QtCore import QObject, Signal
 
 from flydigi.application import gpa6_draft, gpa6_profiles
 
+from ..coordinators.gpa6 import Gpa6Controller
+from .library import LibraryModel
 from .gpa6_analog import Gpa6AnalogModel
 from .gpa6_buttons import Gpa6ButtonsModel
 from .gpa6_gyro import Gpa6GyroModel
+from .gpa6_feedback import Gpa6HapticsModel
 from .gpa6_layouts import repair_message
 from .gpa6_macros import Gpa6MacrosModel
 from .gpa6_motion_mapping import Gpa6MotionMappingModel
@@ -23,11 +26,10 @@ class Gpa6Profile(QObject):
     feedback = Signal(str)
     conflict = Signal()
 
-    def __init__(self, parent, layout, *, driver, editable):
+    def __init__(self, parent, layout, *, path=lambda: ""):
         super().__init__(parent)
-        self.driver = driver
+        self.driver = layout.driver
         self.buttonLabels = layout.labels
-        self._editable = editable
         self.session = gpa6_draft.ProfileSession()
         self.gpa6Config = None
         self.lights = None
@@ -39,7 +41,9 @@ class Gpa6Profile(QObject):
         self.gyro = Gpa6GyroModel(self, sources=layout.sources)
         self.tilt = Gpa6MotionMappingModel(self, "tilt_stick", sources=layout.sources)
         self.mouse = Gpa6MotionMappingModel(self, "stick_mouse", sources=layout.sources)
-        self.haptics = layout.haptics(self) if layout.haptics else None
+        self.haptics = Gpa6HapticsModel(self)
+        self.controller = Gpa6Controller(self, path=path)
+        self.library = LibraryModel(self.controller)
 
     def bind_lights(self, editor):
         """RAM 4 belongs to this draft, even when the controls also serve legacy pads."""
@@ -107,7 +111,7 @@ class Gpa6Profile(QObject):
         self._stage_mapping(mapping)
 
     def _stage_mapping(self, mapping, *, motors=None):
-        if self.gpa6Config is None or not self._editable():
+        if self.gpa6Config is None or not self.controller.editable:
             return
         try:
             candidate, repair = gpa6_draft.checked_mapping(self.gpa6Config, mapping, self.baseline)
@@ -123,9 +127,8 @@ class Gpa6Profile(QObject):
         self.markChanged()
 
     def setGpa6Haptics(self, config):
-        if self.haptics is not None:
-            # A refused curve edit must also leave the original motor records intact.
-            self._stage_mapping(config.mapping, motors=config.motors)
+        # A refused curve edit must also leave the original motor records intact.
+        self._stage_mapping(config.mapping, motors=config.motors)
 
     def markChanged(self):
         draft = self.snapshot() if self.current is not None else None
@@ -141,8 +144,7 @@ class Gpa6Profile(QObject):
             else:
                 editor.refresh()
         for editor in (self.gyro, self.tilt, self.mouse, self.haptics):
-            if editor is not None:
-                editor.refresh()
+            editor.refresh()
 
     def _discard_motion(self):
         self.tilt.discardDraft()

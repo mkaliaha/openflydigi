@@ -9,7 +9,7 @@ import OpenFlydigi
 
 ColumnLayout {
     id: root
-    required property Apex6HapticsModel editor
+    required property Gpa6HapticsModel editor
     spacing: Kirigami.Units.largeSpacing
     Kirigami.InlineMessage {
         objectName: "gpa6VibrationError"
@@ -19,9 +19,9 @@ ColumnLayout {
         type: Kirigami.MessageType.Error
     }
     FormCard.FormHeader { title: "Grip motors" }
-    Apex6FeedbackSide { editor: root.editor.grips; sideName: "grips" }
+    Gpa6FeedbackSide { editor: root.editor.grips; sideName: "grips" }
     FormCard.FormHeader { title: "Left trigger" }
-    Apex6FeedbackSide { editor: root.editor.left; sideName: "left" }
+    Gpa6FeedbackSide { editor: root.editor.left; sideName: "left" }
     FormCard.FormHeader { title: "Right trigger" }
-    Apex6FeedbackSide { editor: root.editor.right; sideName: "right" }
+    Gpa6FeedbackSide { editor: root.editor.right; sideName: "right" }
 }

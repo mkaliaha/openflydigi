@@ -45,9 +45,9 @@ code. Keep Qt and command parsing out of the shared backend.
 The CLI and desktop submit [settings](../../flydigi/application/settings.py)
 in protocol units. The [driver](../../flydigi/drivers/settings.py) reads
 back individual settings on legacy controllers. GPA6 editors verify the full
-active profile, including global RAM. The standalone Apex global API also
-keeps a [recovery record](../../flydigi/storage/gpa6_settings.py) when it
-cannot verify rollback.
+active profile, including global RAM. Both GPA6 families publish a
+[full recovery backup](../../flydigi/storage/gpa6_packages.py) before changing
+a setting and verify the resulting bytes on the same controller.
 
 ## Command adapters and legacy profiles
 
@@ -83,7 +83,7 @@ changes each editor can submit and how readback resolves a draft.
 | Capture a slot | The [reader](../../flydigi/drivers/gpa6_capture.py) verifies the UUID and block fingerprints. [Snapshots](../../flydigi/domain/gpa6_profile.py) preserve original bytes separately from the mutable [configuration](../../flydigi/codecs/gpa6/profiles.py). |
 | Decode or edit XMUL | [Layout](../../flydigi/codecs/gpa6/layout.py) records byte ranges. [Edits](../../flydigi/codecs/gpa6/edits.py) preserve reserved bytes with their actions when records move. [Migration](../../flydigi/codecs/gpa6/migration.py) converts layouts. |
 | Add a mapping or build | The [target catalog](../../flydigi/codecs/gpa6/targets.py) defines fields and model restrictions. [Build rules](../../flydigi/codecs/gpa6/rules.py) and [inspection](../../flydigi/codecs/gpa6/inspection.py) distinguish loader acceptance from predicted playback. |
-| Plan a change | The [editor](../../flydigi/application/gpa6_profiles.py) checks submission scope. The [block planner](../../flydigi/domain/gpa6_plan.py) orders reversible changes. [Apex](../../flydigi/application/apex_profiles.py) and [Vader](../../flydigi/domain/vader5.py) have different compatibility rules. |
+| Plan a change | The [profile planner](../../flydigi/application/gpa6_profiles.py) checks edits and full backups against the active slot. For portable profiles it checks Apex edition and format compatibility or [projects Vader trigger records](../../flydigi/domain/vader5_profile.py) onto the destination. The [block planner](../../flydigi/domain/gpa6_plan.py) orders reversible changes. |
 | Write or recover | The [writer](../../flydigi/drivers/gpa6_write.py) checks the build and identity before dispatch. The [journal](../../flydigi/drivers/journal.py) allows rollback from exact intermediate bytes. A7 is outside the journal. |
 
 ## Files, screens and CD2

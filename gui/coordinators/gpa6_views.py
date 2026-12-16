@@ -34,6 +34,7 @@ def features(controller, guidance):
         "gyro": ("Gpa6Gyro", dict(editor=profile.gyro, motion=profile.tilt)),
         "triggers": ("Gpa6Triggers", dict(editor=profile.triggers, controller=controller)),
         "record": ("Gpa6LiveControls", dict(controller=controller, action="record")),
+        "vibration": ("Gpa6VibrationEditor", dict(editor=profile.haptics)),
         "vibrationTest": ("Gpa6LiveControls", dict(controller=controller, action="vibration")),
     }
 
@@ -47,7 +48,6 @@ def bind_gpa6_views(app):
                     "then hold all three for 1.5 seconds to remap M1. "
                     "Hold M1 and Turbo alone to clear it. Record sequences on the Macros page.")
     apex["triggerScenes"] = ("Apex6TriggerScenesEditor", dict(editor=profile.gpa6Haptics))
-    apex["vibration"] = ("Apex6VibrationEditor", dict(editor=profile.gpa6Haptics))
     profile.gpa6Controller.present(Gpa6View(
         selected=lambda: not app.devices.currentIsDock and (
             app.devices.current_driver is profile.gpa6Controller.driver if app.devices.currentCode else profile.activeController is not None),
@@ -61,7 +61,6 @@ def bind_gpa6_views(app):
     rotary = features(pad.gpa6Controller,
                       "For a local remap, hold Turbo, the extra button and the target together. "
                       "Omitting the target can prevent the profile from loading.")
-    rotary["vibration"] = ("VaderVibration", dict(pad=pad))
     pad.gpa6Controller.present(Gpa6View(
         selected=lambda: app.devices.current_driver is pad.gpa6Controller.driver,
         editable=lambda: pad.available,

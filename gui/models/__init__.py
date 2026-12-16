@@ -16,11 +16,10 @@ from .device import BATTERY_STEPS, DeviceModel
 from .gpa6_buttons import Gpa6ButtonsModel
 from .gpa6_analog import Gpa6AnalogModel
 from .gpa6_macros import Gpa6MacrosModel
-from .apex6_haptics import Apex6FeedbackModel, Apex6HapticsModel
+from .gpa6_feedback import Gpa6FeedbackModel, Gpa6HapticsModel
 from .gpa6_gyro import Gpa6GyroModel
 from .gpa6_motion_mapping import Gpa6MotionMappingModel
 from .devices import DevicesModel
-from .vader5 import Vader5Model
 from .dock import (DIRECTION_NAMES, MODE_NAMES, SWITCH_LABELS, SWITCHES,
                    DockColoursModel, DockModel)
 from .xhaptics import XHapticsModel
@@ -54,7 +53,7 @@ __all__ = [
     "Navigation", "TargetFields",
     "XHapticsModel",
     "Gpa6ButtonsModel", "Gpa6AnalogModel", "Gpa6MacrosModel",
-    "Apex6FeedbackModel", "Apex6HapticsModel", "Gpa6GyroModel", "Gpa6MotionMappingModel",
+    "Gpa6FeedbackModel", "Gpa6HapticsModel", "Gpa6GyroModel", "Gpa6MotionMappingModel",
     "ALL_ROUTES", "APPLIABLE_ROUTE", "BATTERY_STEPS", "CURVE_PRESETS",
     "DIRECTION_NAMES", "MODE_NAMES", "SWITCHES", "SWITCH_LABELS",
     "CYCLE_MAX", "CYCLE_MIN", "FIT_MODES", "MAX_FRAMES", "STICK_MAX",
@@ -75,7 +74,7 @@ __all__ = [
     "MotionModel", "ProfileCatalog", "ProfileListModel", "ProfileModel",
     "ScreenModel", "Gpa6Controller", "Gpa6Live", "Gpa6SettingsModel", "SettingsModel", "SetupChecksModel", "SetupModel",
     "StickModel", "StickSideModel", "TriggerModel", "TriggerSideModel",
-    "VibrationModel", "VibrationSideModel", "Vader5Model",
+    "VibrationModel", "VibrationSideModel",
     "from_hex", "game_name", "invert_cycle", "key_label", "route_detail",
     "route_name", "to_hex",
 ]

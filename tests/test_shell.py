@@ -1651,7 +1651,7 @@ def test_apex6_pages_and_switching_back_to_apex5(qt_app):
         pump(qt_app)
         check("GPA6 Vader keeps Buttons open with its own model",
               window.property("openPageTitle") == "Buttons" and (window.property("pageController") is app.vader5.gpa6Controller)
-              and app.vader5.loaded and not app.profile.loaded)
+              and app.vader5.gpa6Controller.loaded and not app.profile.loaded)
         check("GPA6 Vader has the GPA6 editors, without Apex-only pages",
               window.property("drawerSections").toVariant() == VADER_SECTIONS)
         window.pressDrawerAction(VADER_SECTIONS.index("Devices"))
@@ -1702,7 +1702,7 @@ def test_apex6_pages_and_switching_back_to_apex5(qt_app):
         pump(qt_app)
         check("returning to Apex 5 restores the editor",
               window.property("drawerSections").toVariant() == SECTIONS and app.profile.loaded
-              and not (window.property("pageController") is app.vader5.gpa6Controller) and not app.vader5.loaded)
+              and not (window.property("pageController") is app.vader5.gpa6Controller) and not app.vader5.gpa6Controller.loaded)
         app.shutdown()
 
 
@@ -1723,14 +1723,14 @@ def test_desktop_and_daemon_selections_survive_relaunch(qt_app):
         combo.activated.emit(1)
         pump(qt_app, 5)
         check("choosing a daemon controller leaves the GPA6 Vader open",
-              app.vader5.loaded and app.devices.pad == "uid:" + vader.uid
+              app.vader5.gpa6Controller.loaded and app.devices.pad == "uid:" + vader.uid
               and combo.property("currentIndex") == 1
               and prefs.Prefs().primary_pad() == "uid:" + legacy.uid)
         app.shutdown()
         app, engine, window = load_shell(qt_app)
         pump(qt_app, 22)
         check("the desktop reopens the Vader through its GPA6 editor",
-              app.vader5.loaded and app.devices.pad == "uid:" + vader.uid
+              app.vader5.gpa6Controller.loaded and app.devices.pad == "uid:" + vader.uid
               and (window.property("pageController") is app.vader5.gpa6Controller))
         window.openSection(ALL_SECTIONS.index("Devices"))
         pump(qt_app, 8)
@@ -1773,7 +1773,7 @@ def test_vader5_mapping_repair(qt_app):
 
 def wait_for_vader(qt_app, editor):
     deadline = time.monotonic() + 5
-    while (not editor.loaded or editor.busy) and time.monotonic() < deadline:
+    while (not editor.gpa6Controller.loaded or editor.busy) and time.monotonic() < deadline:
         pump(qt_app, 1)
 
 
@@ -1932,7 +1932,7 @@ def test_vader5_sleep_input(qt_app):
             return next(item for item in window.findChildren(QObject, "sleepMinutes") if item.property("visible"))
 
         field = sleep_field()
-        initial = vader.settings["sleep_time"]
+        initial = vader.gpa6Config.settings()["sleep_time"]
         requested = []
         vader.gpa6Controller.requested.connect(lambda req: requested.append(req.setting.value)
                                        if req.action == "setting" else None)
@@ -1964,7 +1964,7 @@ def test_vader5_sleep_input(qt_app):
             settle_sleep_timer(qt_app)
             wait_for_vader(qt_app, vader)
             check(f"confirmed {value} minutes after {key.name}",
-                  field.property("value") == vader.settings["sleep_time"] == value)
+                  field.property("value") == vader.gpa6Config.settings()["sleep_time"] == value)
         type_number(window, field, 0)
         QTest.keyClick(window, Qt.Key.Key_Escape)
         QTest.keyClick(window, Qt.Key.Key_Tab)
@@ -1982,7 +1982,7 @@ def test_vader5_sleep_input(qt_app):
         settle_sleep_timer(qt_app)
         wait_for_vader(qt_app, vader)
         check("repeated arrows submit only the final interval for verification",
-              requested[3:] == [70] and vader.settings["sleep_time"] == 70)
+              requested[3:] == [70] and vader.gpa6Config.settings()["sleep_time"] == 70)
         type_number(window, field, 1000)
         QTest.keyClick(window, Qt.Key.Key_Down)
         check("an arrow cannot submit the previous value for invalid minutes",
@@ -1993,7 +1993,7 @@ def test_vader5_sleep_input(qt_app):
         settle_sleep_timer(qt_app)
         wait_for_vader(qt_app, vader)
         check("the spin indicator also steps the typed minutes once",
-              requested[3:] == [70, 79] and vader.settings["sleep_time"] == 79)
+              requested[3:] == [70, 79] and vader.gpa6Config.settings()["sleep_time"] == 79)
         app.thread.worker.devices_changed.disconnect(app.devices.devicesReceived)
         original = app.devices.entry(0)
         type_number(window, field, 77)
@@ -2003,7 +2003,7 @@ def test_vader5_sleep_input(qt_app):
         QTest.keyClick(window, Qt.Key.Key_Return)
         settle_sleep_timer(qt_app)
         check("an unfinished sleep edit cannot cross a disconnect",
-              requested == [42, 255, 42, 70, 79] and vader.settings["sleep_time"] == 79)
+              requested == [42, 255, 42, 70, 79] and vader.gpa6Config.settings()["sleep_time"] == 79)
         field = sleep_field()
         type_number(window, field, 76)
         QTest.keyClick(window, Qt.Key.Key_Return)
@@ -2070,7 +2070,7 @@ def test_vader5_numeric_actions(qt_app):
         wait_for_vader(qt_app, vader)
         actions = xmul.MappingConfig(pad.ram(5)).activators("m1")
         check("corrected Turbo input reaches the controller on Apply",
-              actions and actions[0]["target"]["turbo_interval_10ms"] == 15 and not vader.dirty)
+              actions and actions[0]["target"]["turbo_interval_10ms"] == 15 and not vader.gpa6Controller.dirty)
 
         window.openSection(ALL_SECTIONS.index("Macros"))
         pump(qt_app, 8)
@@ -2154,13 +2154,13 @@ def test_gpa6_profile_number_submission(qt_app):
             app, engine, window = load_shell(qt_app)
             code = spec["code"]
             vader = code == "f5"
-            profile = app.vader5 if vader else app.profile
+            owner = (app.vader5 if vader else app.profile).gpa6Controller
             window.resize(1150, 1700)
             window.show()
             pump(qt_app, 18)
             window.openSection(ALL_SECTIONS.index("Triggers"))
             pump(qt_app, 8)
-            triggers = profile.gpa6Controller.profile.triggers
+            triggers = owner.profile.triggers
             triggers.setCoordinate(1, 1, 128)
             triggers.addZone()
             page = window.property("openPage")
@@ -2180,7 +2180,7 @@ def test_gpa6_profile_number_submission(qt_app):
                     type_number(window, field, value)
                     click(button)
                     check(f"{code} {button.objectName()} rejects {value} without applying the old start",
-                          profile.dirty and not profile.writing and not confirm.property("enabled")
+                          owner.dirty and not owner.writing and not confirm.property("enabled")
                           and not any(cmd in (0xa4, 0xa7) for cmd, _ in pad.history))
             for button, value in ((save, 85), (apply, 90)):
                 pad.history.clear()
@@ -2191,7 +2191,7 @@ def test_gpa6_profile_number_submission(qt_app):
                 pump(qt_app, 12)
                 zones = xmul.MappingConfig(pad.ram(5)).trigger_zones("left")
                 check(f"{code} {button.objectName()} writes the complete value {value}",
-                      not profile.dirty and zones and zones[0]["start"] == value
+                      not owner.dirty and zones and zones[0]["start"] == value
                       and sum(cmd == 0xa7 for cmd, _ in pad.history) == (button is save))
 
             status = window.findChild(QObject, "deviceStatus")
@@ -2200,18 +2200,18 @@ def test_gpa6_profile_number_submission(qt_app):
             type_number(window, field, 93)
             click(status.findChild(QObject, "reloadButton"))
             check(f"{code} sidebar reload resolves the typed edit before checking for drafts",
-                  prompt.property("visible") and accept.property("enabled") and profile.dirty)
+                  prompt.property("visible") and accept.property("enabled") and owner.dirty)
             cancel_prompt(qt_app, window, prompt)
             check(f"{code} cancelling reload keeps the submitted edit",
                   not prompt.property("visible") and triggers.start == 93)
             type_number(window, field, 90)
             QTest.keyClick(window, Qt.Key.Key_Return)
-            check(f"{code} reverting to the applied value clears the draft", not profile.dirty)
+            check(f"{code} reverting to the applied value clears the draft", not owner.dirty)
             type_number(window, field, 95)
             window.close()
             pump(qt_app, 4)
             check(f"{code} resolves a typed-only edit before the first quit confirmation",
-                  window.isVisible() and profile.dirty and triggers.start == 95
+                  window.isVisible() and owner.dirty and triggers.start == 95
                   and window.findChild(QObject, "confirmQuitDiscard").property("enabled"))
             app.shutdown()
 
@@ -2283,19 +2283,19 @@ def test_vader5_profile_change_cancels_gestures(qt_app):
         QTest.keyClick(window, Qt.Key.Key_Space)
         QTest.keyClick(window, Qt.Key.Key_Down)
         check("a different output is highlighted without accepting it",
-              output.property("down") and output.property("highlightedIndex") == 3 and not vader.dirty)
+              output.property("down") and output.property("highlightedIndex") == 3 and not vader.gpa6Controller.dirty)
         change_profile(1)
         QTest.keyClick(window, Qt.Key.Key_Return)
         pump(qt_app, 8)
         check("Enter from the old picker cannot remap a different profile",
               vader.slot == 2 and not output.property("down") and output.property("currentText") == "B"
-              and not vader.dirty)
+              and not vader.gpa6Controller.dirty)
 
         field = window.findChild(QObject, "gpa6DoublePress")
         type_number(window, field, 245)
         change_profile(0)
         check("a profile change cancels pending button timing without editing the next slot",
-              not vader.dirty and vader.gpa6.buttons.doublePress != 245 and not field.property("pending"))
+              not vader.gpa6Controller.dirty and vader.gpa6.buttons.doublePress != 245 and not field.property("pending"))
         window.openSection(ALL_SECTIONS.index("Device"))
         pump(qt_app, 8)
         sleep = window.findChild(QObject, "sleepMinutes")
@@ -2306,32 +2306,30 @@ def test_vader5_profile_change_cancels_gestures(qt_app):
         pump(qt_app, 4)
         check("a profile change never submits a pending sleep interval against the old slot",
               not writes and vader.slot == 2 and vader.editable and not sleep.property("pending")
-              and sleep.property("value") == vader.settings["sleep_time"] != 75)
+              and sleep.property("value") == vader.gpa6Config.settings()["sleep_time"] != 75)
         type_number(window, sleep, 76)
         QTest.keyClick(window, Qt.Key.Key_Return)
         change_profile(0)
         settle_sleep_timer(qt_app)
         check("a replacement profile cancels an already submitted sleep timer",
               not writes and vader.slot == 1 and vader.editable
-              and sleep.property("value") == vader.settings["sleep_time"] != 76)
+              and sleep.property("value") == vader.gpa6Config.settings()["sleep_time"] != 76)
 
         window.openSection(ALL_SECTIONS.index("Vibration"))
         pump(qt_app, 8)
-        rows = window.findChild(QObject, "vaderVibrationRows")
-        grip = next(row for row in rows.parentItem().childItems() if row.property("modelData") == "grips")
-        slider = grip.findChild(QObject, "vaderLevel0Slider")
+        slider = window.findChild(QObject, "gpa6FeedbackLevel_gripsSlider")
         QTest.mousePress(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
                          scene_point(slider, 0.5))
-        check("the grip slider is held without moving", slider.property("pressed") and not vader.dirty)
+        check("the grip slider is held without moving", slider.property("pressed") and not vader.gpa6Controller.dirty)
         change_profile(2)
         QTest.mouseMove(window, scene_point(slider, 0.35))
         QTest.mouseRelease(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
                            scene_point(slider, 0.2))
         check("a drag cannot move the next profile's grip strength",
-              vader.slot == 3 and not vader.dirty and vader.vibration["grips"]["level"] == 3)
+              vader.slot == 3 and not vader.gpa6Controller.dirty and vader.gpa6.haptics.grips.level == 3)
         QTest.mouseClick(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
                          scene_point(slider, 0.35))
-        check("the replacement profile accepts a new gesture", vader.dirty and vader.vibration["grips"]["level"] < 3)
+        check("the replacement profile accepts a new gesture", vader.gpa6Controller.dirty and vader.gpa6.haptics.grips.level < 3)
         app.shutdown()
 
 
@@ -2340,6 +2338,7 @@ def test_vader5_controls_follow_confirmed_values(qt_app):
         pad = mock.instance("mock:pad0")
         app, engine, window = load_shell(qt_app)
         wait_for_vader(qt_app, app.vader5)
+        owner = app.vader5.gpa6Controller
         window.openSection(ALL_SECTIONS.index("Device"))
         pump(qt_app, 8)
         for name, prop, methods in (
@@ -2349,7 +2348,7 @@ def test_vader5_controls_follow_confirmed_values(qt_app):
                 ("sleepMinutes", "value", ["decrease", "valueModified"])):
             control = window.findChild(QObject, name)
             before = control.property(prop)
-            settings = app.vader5.settings
+            settings = app.vader5.gpa6Config.settings()
             pad.faults[0xa0] = deque(["packet_error"])
             for attempt in range(2):
                 for method in methods:
@@ -2364,11 +2363,11 @@ def test_vader5_controls_follow_confirmed_values(qt_app):
                 wait_for_vader(qt_app, app.vader5)
                 if attempt == 0:
                     check(f"{name} shows the original value after a rejected write",
-                          "failed" in app.vader5.message and app.vader5.settings == settings
-                          and control.property(prop) == before, app.vader5.message)
+                          "failed" in owner.message and app.vader5.gpa6Config.settings() == settings
+                          and control.property(prop) == before, owner.message)
                 else:
                     check(f"{name} still follows a successful write",
-                          app.vader5.settings != settings and control.property(prop) != before, app.vader5.message)
+                          app.vader5.gpa6Config.settings() != settings and control.property(prop) != before, owner.message)
 
         window.openSection(ALL_SECTIONS.index("Gyro"))
         pump(qt_app, 8)
@@ -2410,7 +2409,7 @@ def test_vader5_target_controls(qt_app):
         second.setProperty("value", 65535)
         QMetaObject.invokeMethod(second, "valueModified")
         check("a rejected interval returns to the stored value",
-              buttons.error and second.property("value") == 65540 and not app.vader5.dirty)
+              buttons.error and second.property("value") == 65540 and not app.vader5.gpa6Controller.dirty)
         second.forceActiveFocus()
         QTest.keyClick(window, Qt.Key.Key_Down)
         check("the next step repairs Turbo without writing to the pad",
@@ -2533,7 +2532,7 @@ def test_vader5_zone_playback_controls(qt_app):
         warning = window.findChild(QObject, "gpa6ZoneWarning")
         check("a stored trigger start of zero is shown with a release warning",
               start.property("value") == 0 and warning.isVisible() and "held" in warning.property("text")
-              and not app.vader5.dirty)
+              and not app.vader5.gpa6Controller.dirty)
         start.setProperty("value", 6)
         QMetaObject.invokeMethod(start, "valueModified")
         check("repairing the zone restores the measured trigger range",
@@ -2614,23 +2613,22 @@ def test_vader5_refused_vibration_level(qt_app):
         pad.configs[pad.slot][5] = bytes(original.blob)
         app, engine, window = load_shell(qt_app)
         wait_for_vader(qt_app, app.vader5)
+        owner = app.vader5.gpa6Controller
         window.show()
         window.openSection(ALL_SECTIONS.index("Vibration"))
         pump(qt_app, 8)
-        rows = window.findChild(QObject, "vaderVibrationRows")
-        grip = next(item for item in rows.parentItem().childItems() if item.property("modelData") == "grips")
-        strength = grip.findChild(QObject, "vaderLevel0Slider")
-        level = app.vader5.vibration["grips"]["level"]
+        strength = window.findChild(QObject, "gpa6FeedbackLevel_gripsSlider")
+        level = app.vader5.gpa6.haptics.grips.level
         strength.forceActiveFocus()
         QTest.keyClick(window, Qt.Key.Key_Left)
         check("a refused migration returns the vibration thumb to the confirmed level",
-              app.vader5.message and not app.vader5.dirty and strength.property("value") == level)
+              owner.message and not owner.dirty and strength.property("value") == level)
         buttons = app.vader5.gpa6.buttons
         buttons.source = buttons.sourceNames.index("M1")
         buttons.resetButton()
-        app.vader5.setVibration("grips", "level", level - 1)
+        app.vader5.gpa6.haptics.grips.level = level - 1
         check("the slider still follows the model after a refused move", strength.property("value") == level - 1)
-        app.vader5.gpa6Controller.reload(app.vader5.revision)
+        owner.reload(owner.revision)
         wait_for_vader(qt_app, app.vader5)
         window.openSection(ALL_SECTIONS.index("Triggers"))
         pump(qt_app, 8)
@@ -2649,11 +2647,11 @@ def test_vader5_refused_vibration_level(qt_app):
         picker = page.findChild(QObject, "gpa6MidpointCount")
         QMetaObject.invokeMethod(picker, "incrementCurrentIndex")
         check("a refused midpoint count matches the graph",
-              picker.property("currentIndex") == 0 and len(app.vader5.gpa6.triggers.nodes) == 2 and not app.vader5.dirty)
-        app.vader5.gpa6Controller.reload(app.vader5.revision)
+              picker.property("currentIndex") == 0 and len(app.vader5.gpa6.triggers.nodes) == 2 and not owner.dirty)
+        owner.reload(owner.revision)
         wait_for_vader(qt_app, app.vader5)
         check("reload retains the accepted midpoint count", picker.property("currentIndex") == 0)
-        app.vader5.gpa6Controller.switch(1, app.vader5.revision)
+        owner.switch(1, owner.revision)
         wait_for_vader(qt_app, app.vader5)
         check("the next slot shows its own midpoint count",
               app.vader5.slot == 2 and picker.property("currentIndex") == 0)
@@ -2668,7 +2666,7 @@ def test_gpa6_picker_selection(qt_app):
             app, engine, window = load_shell(qt_app)
             window.show()
             vader = device["code"] == "f5"
-            profile = app.vader5 if vader else app.profile
+            owner = (app.vader5 if vader else app.profile).gpa6Controller
 
             def invoke(name, method="click", count=1):
                 obj = page.findChild(QObject, name)
@@ -2684,7 +2682,7 @@ def test_gpa6_picker_selection(qt_app):
             def wait_for_profile():
                 deadline = time.monotonic() + 5
                 while time.monotonic() < deadline:
-                    if profile.loaded and not (profile.busy if vader else profile.writing):
+                    if owner.loaded and not owner.busy:
                         return
                     pump(qt_app, 1)
                 raise AssertionError("GPA6 profile operation timed out")
@@ -2694,7 +2692,7 @@ def test_gpa6_picker_selection(qt_app):
                 window.openSection(ALL_SECTIONS.index(section))
                 pump(qt_app, 5)
                 page = window.property("openPage")
-                model = getattr(profile.gpa6Controller.profile, section.lower())
+                model = getattr(owner.profile, section.lower())
                 prefix = {"Buttons": "gpa6", "Macros": "gpa6Macro"}.get(section, "gpa6Zone")
                 invoke(prefix + "Layer", "incrementCurrentIndex", 3)
                 invoke(prefix + "CreateLayer")
@@ -2715,7 +2713,6 @@ def test_gpa6_picker_selection(qt_app):
                     invoke("gpa6AddAction", count=2)
                     invoke("gpa6Target", "incrementCurrentIndex")
                     selection("gpa6Action", 1, "2. While held → Keyboard key")
-                    owner = profile.gpa6Controller
                     owner.write(lighting=False, save=False, revision=owner.revision)
                     wait_for_profile()
                     stored = xmul.MappingConfig(pad.ram(5))
@@ -2730,7 +2727,7 @@ def test_gpa6_picker_selection(qt_app):
                     selection("gpa6Zone", 1, model.zoneNames[1])
                     invoke("gpa6RemoveZone")
                     check("Remove leaves the first zone untouched", len(model.zoneNames) == 1 and model.start == 64)
-                profile.gpa6Controller.reload(profile.gpa6Controller.revision)
+                owner.reload(owner.revision)
             app.shutdown()
 
 
@@ -2739,9 +2736,10 @@ def test_vader5_library_buttons(qt_app):
         pad = mock.instance("mock:pad0")
         app, engine, window = load_shell(qt_app)
         editor = app.vader5
+        owner = editor.gpa6Controller
         wait_for_vader(qt_app, editor)
         editor.gpa6.buttons.addAction()
-        editor.gpa6Controller.write(lighting=False, save=False, revision=editor.revision)
+        owner.write(lighting=False, save=False, revision=owner.revision)
         wait_for_vader(qt_app, editor)
         source = pad.ram(5)
 
@@ -2755,7 +2753,7 @@ def test_vader5_library_buttons(qt_app):
         check("Back up active slot creates an entry", len(app.library.entries) == 1)
         pad.change_profile(1)
         pad.global_data[5] = 23
-        editor.gpa6Controller.reload(editor.revision)
+        owner.reload(owner.revision)
         wait_for_vader(qt_app, editor)
         settings, mapping = pad.ram(1), pad.ram(5)
         pad.history.clear()
@@ -2779,8 +2777,8 @@ def test_vader5_library_buttons(qt_app):
         QMetaObject.invokeMethod(confirm, "trigger")
         wait_for_library(qt_app, app.library)
         check("Confirm restores only the profile onto the active destination",
-              not editor.gpa6Controller.restoreInfo and pad.slot == 1 and pad.ram(1) == settings
-              and pad.ram(5) == source != mapping, editor.message)
+              not owner.restoreInfo and pad.slot == 1 and pad.ram(1) == settings
+              and pad.ram(5) == source != mapping, owner.message)
         app.shutdown()
 
 
@@ -2920,7 +2918,7 @@ def test_apex6_controller_selection_guards_drafts(qt_app):
             QMetaObject.invokeMethod(accept, "trigger")
             wait_for_vader(qt_app, app.vader5)
             check(f"{device_type} confirmed selection opens the new controller",
-                  app.vader5.loaded and app.devices.currentIndex == 1 and not app.lighting.dirty)
+                  app.vader5.gpa6Controller.loaded and app.devices.currentIndex == 1 and not app.lighting.dirty)
             app.shutdown()
 
 
@@ -2929,6 +2927,7 @@ def test_vader5_controller_selection_guards_drafts(qt_app):
     with isolated_pad_bus(vader, vader, "k5", {"kind": "dock", "type": 0}):
         app, engine, window = load_shell(qt_app)
         wait_for_vader(qt_app, app.vader5)
+        owner = app.vader5.gpa6Controller
         # This test supplies discovery replies in a specific order. A timer
         # scan of the original bus would reconnect the missing pad mid-click.
         app.thread.worker.devices_changed.disconnect(app.devices.devicesReceived)
@@ -2958,13 +2957,13 @@ def test_vader5_controller_selection_guards_drafts(qt_app):
               and not choice.property("checked") and app.devices.pad == first)
         invoke(dialog, "close")
         check("cancelling keeps the first controller and its lighting",
-              app.devices.pad == first and app.vader5.lightingDirty)
+              app.devices.pad == first and owner.lightingDirty)
 
         window.openSection(ALL_SECTIONS.index("Devices"))
         pump(qt_app, 8)
         click_card(dock)
         check("choosing a dock keeps the controller draft without a prompt",
-              app.devices.currentIsDock and not dialog.property("visible") and app.vader5.dirty)
+              app.devices.currentIsDock and not dialog.property("visible") and owner.dirty)
         window.openSection(ALL_SECTIONS.index("Devices"))
         pump(qt_app, 8)
         click_card(apex, "selectDevice")
@@ -2973,11 +2972,11 @@ def test_vader5_controller_selection_guards_drafts(qt_app):
         app.devices.devicesReceived([original, other, dock])
         invoke(accept, "trigger")
         check("a missing destination cannot discard edits or switch to its old row",
-              app.devices.pad == first and app.vader5.lightingDirty and app.device.error)
+              app.devices.pad == first and owner.lightingDirty and app.device.error)
         app.devices.devicesReceived(entries)
         click_card(original)
         check("returning to the same controller keeps its edits",
-              not dialog.property("visible") and app.devices.pad == first and app.vader5.lightingDirty)
+              not dialog.property("visible") and app.devices.pad == first and owner.lightingDirty)
 
         app.vader5.gpa6.macros.create(7)
         app.vader5.gpa6.macros.name = "Draft"
@@ -3006,7 +3005,7 @@ def test_vader5_controller_selection_guards_drafts(qt_app):
         invoke(accept, "trigger")
         wait_for_vader(qt_app, app.vader5)
         check("confirmation follows the selected UUID across a bus reorder and opens Configure",
-              app.devices.pad == second and app.vader5.loaded and not app.vader5.dirty
+              app.devices.pad == second and owner.loaded and not owner.dirty
               and window.property("openPageTitle") == "Controller")
         app.shutdown()
 
@@ -3018,6 +3017,7 @@ def test_vader5_node_change_checks_the_active_slot_without_an_offline_scan(qt_ap
         pads[1].uid = pads[0].uid
         app, engine, window = load_shell(qt_app)
         editor = app.vader5
+        owner = editor.gpa6Controller
         wait_for_vader(qt_app, editor)
         check("the original Vader node is on profile 1", editor.slot == 1)
 
@@ -3044,15 +3044,15 @@ def test_vader5_node_change_checks_the_active_slot_without_an_offline_scan(qt_ap
         editor.gpa6.lights.effect = 1
         reconnect(0, 3)
         check("an unchanged Vader profile keeps its draft editable on another node",
-              editor.slot == 4 and editor.lightingDirty and editor.gpa6.lights.effect == 1 and editor.editable)
+              editor.slot == 4 and owner.lightingDirty and editor.gpa6.lights.effect == 1 and editor.editable)
         reconnect(1, 1)
         check("a different active slot keeps the draft locked for verification",
-              editor.slot == 0 and editor.lightingDirty and editor.gpa6.lights.effect == 1
-              and not editor.editable and editor.verifyRequired and editor.canReload
+              editor.slot == 0 and owner.lightingDirty and editor.gpa6.lights.effect == 1
+              and not editor.editable and owner.verifyRequired and owner.canReload
               and "Check controller" in window.findChild(QObject, "batteryLabel").property("text"))
         reconnect(0, 3)
         check("returning on the same UUID unlocks a matching profile",
-              editor.editable and editor.slot == 4 and editor.lightingDirty and editor.gpa6.lights.effect == 1)
+              editor.editable and editor.slot == 4 and owner.lightingDirty and editor.gpa6.lights.effect == 1)
         app.shutdown()
 
 
@@ -3061,13 +3061,14 @@ def test_vader5_same_receiver_refresh(qt_app):
         pad, other = (mock.instance(f"mock:pad{i}") for i in range(2))
         app, engine, window = load_shell(qt_app)
         editor = app.vader5
+        owner = editor.gpa6Controller
         wait_for_vader(qt_app, editor)
 
         def finish():
             deadline = time.monotonic() + 5
             while time.monotonic() < deadline:
                 pump(qt_app, 1)
-                if not (app.selection.scan_pending or editor.busy or editor._checking or app.selection.pending_selections):
+                if not (app.selection.scan_pending or editor.busy or editor.gpa6.session.probe or app.selection.pending_selections):
                     return
             raise AssertionError("Timed out checking the Vader receiver")
 
@@ -3091,13 +3092,13 @@ def test_vader5_same_receiver_refresh(qt_app):
 
         pad.history.clear()
         other.history.clear()
-        revision = editor.revision
+        revision = owner.revision
         app.selection.poll_pad()
         check("background slot checks leave the editor available", editor.editable)
         finish()
         check("the connected poll confirms the UUID after status on the selected handle without reading RAM",
               [cmd for cmd, _ in pad.history] == [0xa1, 4] and not other.history
-              and editor.revision == revision)
+              and owner.revision == revision)
         pad.change_profile(0)
         app.selection.poll_pad()
         finish()
@@ -3108,27 +3109,27 @@ def test_vader5_same_receiver_refresh(qt_app):
         QMetaObject.invokeMethod(page.findChild(QObject, "applyButton"), "click")
         pump(qt_app, 2)
         apply = page.findChild(QObject, "gpa6ConfirmWrite")
-        revision = editor.revision
+        revision = owner.revision
         app.devices.refresh()
         finish()
         check("unchanged scans preserve the draft and open confirmation",
-              editor.dirty and editor.editable and editor.revision == revision and apply.property("enabled"))
+              owner.dirty and editor.editable and owner.revision == revision and apply.property("enabled"))
         pad.change_profile(1)
         app.selection.poll_pad()
         finish()
         check("drift revokes the stale confirmation while retaining the edit",
-              editor.dirty and editor.reloadRequired and not editor.slot and not apply.property("enabled"))
+              owner.dirty and owner.reloadRequired and not editor.slot and not apply.property("enabled"))
         pad.change_profile(0)
         app.devices.refresh()
         finish()
         check("returning to the original profile unlocks the draft without reviving old consent",
-              editor.editable and editor.dirty and editor.slot == 1 and not apply.property("enabled"))
+              editor.editable and owner.dirty and editor.slot == 1 and not apply.property("enabled"))
         pad.change_profile(1)
         app.selection.poll_pad()
         finish()
         check("a changed profile still offers a deliberate discard",
               window.findChild(QObject, "gpa6DiscardAndReload").isVisible())
-        editor.gpa6Controller.reload(editor.revision)
+        owner.reload(owner.revision)
         finish()
         pad.change_profile(2)
         app.selectDevice(0, True)
@@ -3137,7 +3138,7 @@ def test_vader5_same_receiver_refresh(qt_app):
         editor.gpa6.buttons.addAction()
         finish()
         check("a verification reply never overwrites a newer edit",
-              editor.dirty and editor.reloadRequired and editor.gpa6.buttons.actionNames)
+              owner.dirty and owner.reloadRequired and editor.gpa6.buttons.actionNames)
         check("all background checks are read only",
               all(cmd in (1, 4, 7, 0xa1, 0xa3) for cmd, _ in pad.history))
         app.shutdown()
@@ -3148,6 +3149,7 @@ def test_vader5_same_slot_backups(qt_app):
         pad = mock.instance("mock:pad0")
         app, engine, window = load_shell(qt_app)
         editor = app.vader5
+        owner = editor.gpa6Controller
         wait_for_vader(qt_app, editor)
 
         def remap(target):
@@ -3157,19 +3159,19 @@ def test_vader5_same_slot_backups(qt_app):
 
         output = os.path.join(os.environ["XDG_DATA_HOME"], "profile.json")
         remap("x")
-        editor.gpa6Controller.chooseFile(editor.revision, QUrl.fromLocalFile(output), False)
+        owner.chooseFile(owner.revision, QUrl.fromLocalFile(output), False)
         wait_for_vader(qt_app, editor)
         check("a new backup also refreshes changed RAM in the same slot",
-              os.path.exists(output) and editor.editable and not editor.dirty
-              and editor.gpa6Config.mapping.blob == pad.ram(5) and "Backed up" in editor.message)
+              os.path.exists(output) and editor.editable and not owner.dirty
+              and editor.gpa6Config.mapping.blob == pad.ram(5) and "Backed up" in owner.message)
         editor.gpa6.buttons.addAction()
         draft = bytes(editor.gpa6Config.mapping.blob)
         remap("y")
-        editor.library.backup(app.devices.pad, editor.slot - 1, "Changed on controller")
+        editor.gpa6.library.backup(app.devices.pad, editor.slot - 1, "Changed on controller")
         wait_for_vader(qt_app, editor)
         check("a library backup keeps local edits behind a conflict on same-slot drift",
-              editor.reloadRequired and editor.dirty and editor.gpa6Config.mapping.blob == draft
-              and "backed up" in editor.message and "kept" in editor.message)
+              owner.reloadRequired and owner.dirty and editor.gpa6Config.mapping.blob == draft
+              and "backed up" in owner.message and "kept" in owner.message)
         app.shutdown()
 
 
@@ -3206,7 +3208,7 @@ def test_vader5_gpa6_pages(qt_app):
         app, engine, window = load_shell(qt_app)
         pump(qt_app, rounds=20)
         check("Vader startup reads the current slot and leaves Apex idle",
-              app.vader5.slot == 3 and not app.profile.loaded and not app.dsmode.polling, app.vader5.message)
+              app.vader5.slot == 3 and not app.profile.loaded and not app.dsmode.polling, app.vader5.gpa6Controller.message)
         page = window.property("openPage")
         check("Vader Controller offers full backup, restore and the shared profile library",
               all(page.findChild(QObject, name).isEnabled()
@@ -3222,7 +3224,7 @@ def test_vader5_gpa6_pages(qt_app):
                 check("Vader offers live recording", page.findChild(QObject, "gpa6RecordMacro").isEnabled())
                 QMetaObject.invokeMethod(window.findChild(QObject, "gpa6MacroCreate"), "click")
                 check("the Vader macro editor has its own edits", app.vader5.gpa6.macros.macroId == 0
-                      and app.vader5.profileDirty and not app.profile.loaded)
+                      and app.vader5.gpa6Controller.profileDirty and not app.profile.loaded)
             if name == "Vibration":
                 # Keep the test running until the UI stops it. No actual
                 # evdev lookup or vibration output on the test machine.
@@ -3241,7 +3243,7 @@ def test_vader5_gpa6_pages(qt_app):
         QMetaObject.invokeMethod(window.findChild(QObject, "reloadButton"), "click")
         pump(qt_app, rounds=6)
         discard = window.findChild(QObject, "deviceStatus").findChild(QObject, "discardProfileDialog")
-        check("sidebar reload waits for discard approval", discard.property("visible") and app.vader5.dirty)
+        check("sidebar reload waits for discard approval", discard.property("visible") and app.vader5.gpa6Controller.dirty)
         QMetaObject.invokeMethod(discard, "close")
         check("opening Vader editors and staging changes is read-only",
               all(command in (1, 4, 7, 0xa1, 0xa3) for command, _ in pad.history))
@@ -3250,15 +3252,15 @@ def test_vader5_gpa6_pages(qt_app):
         QMetaObject.invokeMethod(lighting.findChild(QObject, "gpa6ConfirmWrite"), "trigger")
         pump(qt_app, rounds=12)
         check("Lighting Apply keeps the profile staged",
-              app.vader5.gpa6.lights.effect == 1 and not app.vader5.lightingDirty
-              and app.vader5.profileDirty, app.vader5.message)
+              app.vader5.gpa6.lights.effect == 1 and not app.vader5.gpa6Controller.lightingDirty
+              and app.vader5.gpa6Controller.profileDirty, app.vader5.gpa6Controller.message)
         window.pressDrawerAction(VADER_SECTIONS.index("Device"))
         pump(qt_app, rounds=8)
         QMetaObject.invokeMethod(window.findChild(QObject, "mappingSwitchToggle"), "click")
         pump(qt_app, rounds=12)
         check("Device setting takes effect immediately and preserves the profile edit",
-              pad.ram(1)[42] == 1 and app.vader5.settings["local_mapping"] and app.vader5.profileDirty,
-              app.vader5.message)
+              pad.ram(1)[42] == 1 and app.vader5.gpa6Config.settings()["local_mapping"] and app.vader5.gpa6Controller.profileDirty,
+              app.vader5.gpa6Controller.message)
         window.pressDrawerAction(VADER_SECTIONS.index("Controller"))
         pump(qt_app, rounds=8)
         page = window.property("openPage")
@@ -3272,21 +3274,21 @@ def test_vader5_gpa6_pages(qt_app):
         check("switching warns before discarding edits or persisting the previous slot",
               prompt.property("visible") and "save" in prompt.property("subtitle")
               and "discarded" in prompt.property("subtitle") and rows[2].property("checked")
-              and not rows[1].property("checked") and pad.slot == 2 and app.vader5.dirty)
+              and not rows[1].property("checked") and pad.slot == 2 and app.vader5.gpa6Controller.dirty)
         QMetaObject.invokeMethod(prompt.findChild(QObject, "confirmProfileDiscard"), "trigger")
         pump(qt_app, rounds=15)
         check("confirmed switch loads the selected profile",
               pad.slot == 1 and app.vader5.slot == 2 and rows[1].property("checked")
-              and not app.vader5.dirty, app.vader5.message)
+              and not app.vader5.gpa6Controller.dirty, app.vader5.gpa6Controller.message)
         app.vader5.gpa6.buttons.addAction()
         pad.faults[0xa2] = deque(["drop"])
-        app.vader5.gpa6Controller.switch(3, app.vader5.revision)
+        app.vader5.gpa6Controller.switch(3, app.vader5.gpa6Controller.revision)
         pump(qt_app, rounds=12)
         check("a lost switch reply clears every active slot indicator and disables writes",
-              pad.slot == 3 and app.vader5.dirty and not any(row.property("checked") for row in rows)
+              pad.slot == 3 and app.vader5.gpa6Controller.dirty and not any(row.property("checked") for row in rows)
               and "Reload required" in window.findChild(QObject, "batteryLabel").property("text")
               and not page.findChild(QObject, "saveButton").isEnabled()
-              and not window.findChild(QObject, "gpa6Restore").isEnabled(), app.vader5.message)
+              and not window.findChild(QObject, "gpa6Restore").isEnabled(), app.vader5.gpa6Controller.message)
         QMetaObject.invokeMethod(window.findChild(QObject, "reloadButton"), "click")
         pump(qt_app, rounds=6)
         confirm = discard.findChild(QObject, "confirmProfileDiscard")
@@ -3294,7 +3296,7 @@ def test_vader5_gpa6_pages(qt_app):
         QMetaObject.invokeMethod(confirm, "trigger")
         pump(qt_app, rounds=12)
         check("confirmed reload restores the real active profile after an uncertain switch",
-              rows[3].property("checked") and app.vader5.editable and not app.vader5.dirty, app.vader5.message)
+              rows[3].property("checked") and app.vader5.editable and not app.vader5.gpa6Controller.dirty, app.vader5.gpa6Controller.message)
         app.shutdown()
 
 
@@ -3327,7 +3329,7 @@ def test_legacy_memory_only_switch(qt_app):
             QMetaObject.invokeMethod(root.findChild(QObject, "confirmSwitchPad"), "trigger")
             wait_for_vader(qt_app, app.vader5)
             check(f"{code} confirmed switch can leave a staged profile",
-                  app.vader5.loaded and not app.stagedChanges)
+                  app.vader5.gpa6Controller.loaded and not app.stagedChanges)
             app.shutdown()
 
 
@@ -3342,6 +3344,7 @@ def test_vader5_write_blocks_quit(qt_app):
         pad.history = deque()
         app, engine, root = load_shell(qt_app)
         editor = app.vader5
+        owner = editor.gpa6Controller
         tray = gui_main.DesktopTray(app, root)
         quits = []
         tray.quitRequested.connect(lambda: quits.append(True))
@@ -3356,14 +3359,14 @@ def test_vader5_write_blocks_quit(qt_app):
         try:
             wait_for_vader(qt_app, editor)
             editor.gpa6.buttons.addAction()
-            editor.gpa6Controller.write(lighting=False, save=False, revision=editor.revision)
+            owner.write(lighting=False, save=False, revision=owner.revision)
             wait_for_vader(qt_app, editor)
             with patch.object(vader_packages, "publish_recovery", pause):
                 page = root.property("openPage")
                 QMetaObject.invokeMethod(page.findChild(QObject, "saveButton"), "click")
                 QMetaObject.invokeMethod(page.findChild(QObject, "gpa6ConfirmWrite"), "trigger")
                 check("the confirmed Save is busy on a clean editor",
-                      started.wait(2) and editor.writing and not app.needsDiscard)
+                      started.wait(2) and owner.writing and not app.needsDiscard)
                 check("window close waits for Save", not root.close() and root.isVisible())
                 app.selectDevice(1, False)
                 check("switching pads cannot cancel a confirmed Save", app.devices.currentIndex == 0)
@@ -3375,7 +3378,7 @@ def test_vader5_write_blocks_quit(qt_app):
                 resume.set()
                 wait_for_vader(qt_app, editor)
             check("Save completes once and releases the quit guard",
-                  not editor.writing and sum(cmd == 0xa7 for cmd, _ in pad.history) == 1)
+                  not owner.writing and sum(cmd == 0xa7 for cmd, _ in pad.history) == 1)
             check("window can close once Save finishes", root.close())
         finally:
             resume.set()
@@ -3388,6 +3391,7 @@ def test_vader5_retry_and_dock_visit(qt_app):
         pad = mock.instance("mock:pad0")
         app, engine, root = load_shell(qt_app)
         editor = app.vader5
+        owner = editor.gpa6Controller
         wait_for_vader(qt_app, editor)
         editor.gpa6.buttons.addAction()
         editor.gpa6.lights.effect = 1
@@ -3396,29 +3400,29 @@ def test_vader5_retry_and_dock_visit(qt_app):
         pad.faults[0xa1] = deque(["drop"])
         app.selection.poll_pad()
         deadline = time.monotonic() + 5
-        while editor._checking and time.monotonic() < deadline:
+        while editor.gpa6.session.probe and time.monotonic() < deadline:
             pump(qt_app, 1)
         retry = root.findChild(QObject, "reloadButton")
         check("one lost poll offers a nondestructive recheck",
-              editor.verifyRequired and not editor.editable and retry.property("text") == "Check again")
+              owner.verifyRequired and not editor.editable and retry.property("text") == "Check again")
         QMetaObject.invokeMethod(retry, "click")
         wait_for_vader(qt_app, editor)
         check("recheck verifies RAM without opening the discard dialog",
-              editor.editable and editor.gpa6Config.blocks() == draft and editor.dirty
+              editor.editable and editor.gpa6Config.blocks() == draft and owner.dirty
               and not root.findChild(QObject, "discardProfileDialog").property("visible")
               and any(cmd == 0xa3 for cmd, _ in pad.history))
-        editor.gpa6Controller.write(lighting=False, save=False, revision=editor.revision)
+        owner.write(lighting=False, save=False, revision=owner.revision)
         # Wait for the worker to finish while its result is still queued.
-        check("profile applied before dock visit", editor._pending.done.wait(3))
+        check("profile applied before dock visit", editor.gpa6.session.request.done.wait(3))
         app.selectDevice(1, False)
         wait_for_vader(qt_app, editor)
         check("the verified result reaches the hidden pad without dropping the lighting draft",
-              app.devices.currentIsDock and not editor.available and not editor.profileDirty
-              and editor.lightingDirty and editor.slot == 1 and pad.ram(5) == draft[5])
+              app.devices.currentIsDock and not editor.available and not owner.profileDirty
+              and owner.lightingDirty and editor.slot == 1 and pad.ram(5) == draft[5])
         app.selectDevice(0, False)
         wait_for_vader(qt_app, editor)
         check("returning from the dock keeps the other draft editable",
-              editor.editable and editor.lightingDirty and editor.gpa6Config.blocks() == draft)
+              editor.editable and owner.lightingDirty and editor.gpa6Config.blocks() == draft)
         app.shutdown()
 
 
@@ -3435,7 +3439,7 @@ def test_discard_on_exit(qt_app):
         check("a change since the quit prompt invalidates consent", not confirm.property("enabled"))
         QMetaObject.invokeMethod(prompt, "close")
         pump(qt_app, 5)
-        check("cancelling close retains edits", root.isVisible() and app.vader5.dirty)
+        check("cancelling close retains edits", root.isVisible() and app.vader5.gpa6Controller.dirty)
         root.close()
         QMetaObject.invokeMethod(confirm, "trigger")
         check("confirmed close exits the ordinary window", not root.isVisible())
@@ -3463,7 +3467,7 @@ def test_dirty_tray_quit(qt_app):
             confirm = root.findChild(QObject, "confirmQuitDiscard")
             root.close()
             check("hiding to the tray keeps the draft without a prompt",
-                  not root.isVisible() and not prompt.property("visible") and app.vader5.dirty)
+                  not root.isVisible() and not prompt.property("visible") and app.vader5.gpa6Controller.dirty)
             tray._quit.trigger()
             pump(qt_app, 5)
             check("tray quit shows the draft warning before touching services",
@@ -3472,7 +3476,7 @@ def test_dirty_tray_quit(qt_app):
             QMetaObject.invokeMethod(prompt, "close")
             pump(qt_app, 5)
             check("cancelling a tray quit leaves both edits and services alone",
-                  app.vader5.dirty and not stop.called and not quits)
+                  app.vader5.gpa6Controller.dirty and not stop.called and not quits)
             tray._quit.trigger()
             QMetaObject.invokeMethod(confirm, "trigger")
             # A reply arriving while services stop must not reuse the old approval.

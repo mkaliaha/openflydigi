@@ -8,11 +8,8 @@ from dataclasses import dataclass
 
 from ..codecs.gpa6 import rules
 from ..codecs.gpa6.issues import Issue
-from ..codecs.gpa6.profiles import Gpa6Config, ProfileConfig
-from ..domain import vader5
-from ..domain.gpa6_profile import Package, Plan, RestoreScope, Snapshot
-from ..domain.vader5_profile import Profile
-from .apex_profiles import plan_profile
+from ..domain.gpa6_profile import Package, Plan, Snapshot
+from .gpa6_profiles import draft, plan_profile
 
 
 @dataclass(frozen=True)
@@ -47,22 +44,7 @@ class Preview:
 
 def preview(package: Package, destination: Snapshot, *, save: bool = False) -> Preview:
     """Compute the actual bytes and warnings for this destination, without I/O."""
-    source = destination.source()
-    build = rules.from_info(source)
-    profile: Gpa6Config
-    if package.scope in (RestoreScope.APEX_PROFILE, RestoreScope.APEX_FULL):
-        trigger_haptic = build.triggers(source["features_raw"]) is rules.Triggers.HAPTIC
-        plan = plan_profile(destination, package.contents, trigger_haptic=trigger_haptic,
-                            restore=True, save=save, full=package.scope.full)
-        profile = ProfileConfig.thaw(plan.wanted)
-    else:
-        if package.scope is RestoreScope.VADER_PROFILE:
-            candidate = Profile.thaw(package.contents).for_destination(vader5.Config.thaw(destination))
-        elif package.scope is RestoreScope.VADER_FULL:
-            candidate = vader5.Config.thaw(package.contents)
-        else:
-            raise ValueError("Unknown GPA6 restore scope")
-        plan = vader5.plan(destination, candidate, save=save)
-        profile = candidate
-    issues = profile.issues_for(build) if build.measured else ()
+    plan = plan_profile(package.scope, destination, package.contents, save=save)
+    build = rules.from_info(destination.source())
+    issues = draft(package.scope.driver, plan.wanted).issues_for(build) if build.measured else ()
     return Preview(package, plan, tuple(issues))

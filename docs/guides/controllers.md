@@ -139,7 +139,7 @@ contain the controller ID. Paths below are relative to
   profile and settings**. The app saves a recovery copy before writing.
   The [Apex CLI](../reference/apex6-cli.md#back-up-and-restore) uses
   `restore --full` for the same operation.
-- For a settings-only record in `apex6/settings-recovery/`, find the field
+- For an older settings-only record in `apex6/settings-recovery/`, find the field
   under `setting` and re-enter its old value from `settings` on **Device**.
   If the app cannot verify a settings rollback, reload the controller before
   editing any slot.

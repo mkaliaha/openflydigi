@@ -9,6 +9,7 @@ from typing import Any, Collection, Iterator, TypeVar
 from ..codecs.gpa6 import blocks, edits, migration, profiles, rules
 from ..codecs.gpa6.profile import MappingConfig
 from ..domain import vader5
+from ..domain.gpa6_plan import plan_blocks
 
 Draft = TypeVar("Draft", profiles.ProfileConfig, vader5.Config)
 
@@ -204,8 +205,9 @@ def edited(config: Draft, changes: dict[str, Any]) -> Draft:
     config.require_global()
     result = config.copy()
     _edit_draft(result, config.mapping, changes)
-    if isinstance(config, vader5.Config):
-        vader5.check_compatible(config, result)
-    else:
-        profiles.validate(result)
+    config.validate()
+    result.validate()
+    # The source and slot come from the same private copy. Refuse changes
+    # to opaque fields even when the caller only wants an offline preview.
+    plan_blocks(config.freeze(), result.freeze(), save=False, allow_globals="settings" in changes)
     return result

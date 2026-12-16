@@ -184,7 +184,7 @@ class Gpa6SessionTests(MockBusTests):
             self.assertEqual(0xa3 in commands, full)
 
         def assert_editor(writable):
-            self.assertTrue(editor.dirty)
+            self.assertTrue(editor.gpa6Controller.dirty)
             self.assertEqual(editor.gpa6Config.freeze(), draft)
             if vader:
                 self.assertEqual(editor.editable, writable)
@@ -197,11 +197,11 @@ class Gpa6SessionTests(MockBusTests):
         pad.change_profile(2)
         pad.faults[0xa3] = deque(["packet_error"])
         poll(full=True)
-        self.assertTrue(editor.verifyRequired)
+        self.assertTrue(editor.gpa6Controller.verifyRequired)
         self.assertFalse(editor.editable if vader else editor.canApply or self.app.lighting.canWrite)
         poll(full=True)
         self.assertEqual(editor.gpa6Config.cfg_id, 2)
-        self.assertFalse(editor.verifyRequired)
+        self.assertFalse(editor.gpa6Controller.verifyRequired)
         poll()
         editor.gpa6Controller.profile.buttons.addAction()
         draft = editor.gpa6Config.freeze()
@@ -212,7 +212,7 @@ class Gpa6SessionTests(MockBusTests):
             pad.faults[0xa3] = deque(["packet_error"])
             poll(full=True)
             assert_editor(False)
-            self.assertTrue(editor.verifyRequired)
+            self.assertTrue(editor.gpa6Controller.verifyRequired)
             pad.configs[2][5] = mapping
             poll(full=True)
             assert_editor(True)
@@ -240,11 +240,11 @@ class Gpa6SessionTests(MockBusTests):
         pad.configs[2][4] = original
         poll(locked=True)
         assert_editor(False)
-        self.assertTrue(editor.verifyRequired)
+        self.assertTrue(editor.gpa6Controller.verifyRequired)
         editor.gpa6Controller.checkAgain()
         until(lambda: not self.app.thread.worker._pending)
         self.assertIn(0xa3, [cmd for cmd, _ in pad.history])
-        self.assertFalse(editor.verifyRequired)
+        self.assertFalse(editor.gpa6Controller.verifyRequired)
         assert_editor(True)
         poll()
 
@@ -256,7 +256,7 @@ class Gpa6SessionTests(MockBusTests):
         pad.faults[0xa3] = deque(["packet_error"])
         poll(full=True)
         assert_editor(False)
-        self.assertTrue(editor.verifyRequired)
+        self.assertTrue(editor.gpa6Controller.verifyRequired)
         poll(locked=True)
         assert_editor(False)
 

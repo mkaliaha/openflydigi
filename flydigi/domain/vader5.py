@@ -17,8 +17,7 @@ from ..codecs.gpa6.motors import SIDES
 from ..codecs.gpa6.profiles import Gpa6Config, validate_domains
 from . import builds, controls
 from .devices import Driver
-from .gpa6_profile import SOURCE_FIELDS, Plan, Snapshot, validate_provenance
-from .gpa6_plan import Triggers, plan_blocks
+from .gpa6_profile import Snapshot, validate_provenance
 
 
 class Config(Gpa6Config):
@@ -170,28 +169,3 @@ def validate(config: Config) -> None:
     config.settings()
     for name in blocks.GLOBAL_FIELDS:
         blocks.restorable_global(config.global_data, name)
-
-
-def plan(before: Config | Snapshot, wanted: Config, *, save: bool = False) -> Plan:
-    """Build reversible steps, refusing changes outside known writable fields.
-
-    Any write, including a standalone Save, needs a restorable copy of all
-    four active blocks. A1 cannot detect changes to lighting or motors.
-    """
-    if type(save) is not bool:
-        raise ValueError("expected a boolean save flag")
-    baseline = before if isinstance(before, Snapshot) else before.freeze()
-    current = Config.thaw(before) if isinstance(before, Snapshot) else before
-    validate(current)
-    validate(wanted)
-    for key in SOURCE_FIELDS - {"captured_at"}:
-        if current.source[key] != wanted.source[key]:
-            raise wire.ProtocolError(f"Vader backup {key} differs from the active controller or slot")
-
-    return plan_blocks(baseline, wanted.freeze(), save=save,
-                       triggers=Triggers.VIBRATION, allow_globals=True)
-
-
-def check_compatible(current: Config, wanted: Config) -> None:
-    """Offline preflight for a restore preview. The writer repeats this live."""
-    plan(current, wanted)

@@ -109,8 +109,7 @@ def checked_mapping(draft: Draft, mapping: MappingConfig, baseline: Draft | None
                 raise
             return candidate, Repair(buttons=tuple(refusal.shortcut_buttons), detail=str(refusal))
     if baseline is not None:
-        migration.restore_draft_layout(candidate.mapping, baseline.mapping,
-                                       rules=rules.from_info(baseline.source))
+        restore_layout(candidate, baseline)
     if modern and build.edit_layout is None:
         # An older profile can contain an extra button bound to itself.
         # Let the user repair it before submitting the converted layout.
@@ -126,8 +125,42 @@ def motion(draft: Draft) -> dict:
     return draft.mapping.motion()
 
 
+def restore_layout(draft: Draft, baseline: Draft) -> None:
+    """Recover the exact captured layout when the last mapping change is undone."""
+    migration.restore_draft_layout(draft.mapping, baseline.mapping, rules=rules.from_info(baseline.source))
+
+
 def require_trigger_edit(config: HapticConfig, side: str) -> None:
-    if not config.trigger_haptic:
+    if config.triggers is rules.Triggers.UNAVAILABLE:
         raise wire.ProtocolError("This controller does not report trigger haptics.")
     if not config.motors.trigger_restorable(side):
         raise wire.ProtocolError("The stored motor settings cannot be edited or restored exactly. They are kept unchanged.")
+
+
+def zero_strength(vibration: dict) -> bool:
+    curve = vibration.get("curve")
+    return curve is not None and not any(y for _, y in (curve["start"], *curve["points"], curve["end"]))
+
+
+def edit_vibration(config: HapticConfig, baseline: Draft, target: str, *,
+                   enabled: bool | None = None, level: int | None = None) -> None:
+    """Apply one control gesture to a private feedback view before staging XMUL and motors together."""
+    if config.triggers is rules.Triggers.VIBRATION:
+        # Rotary firmware retains independent curves and accepts two binding
+        # records. Undo must preserve the exact bytes, including absent curves.
+        if level is not None:
+            original = baseline.vibration(target)
+            if target == "grips":
+                for side in original["sides"]:
+                    config.mapping.reset_vibration_curve("grip", side, baseline.mapping)
+                if level == original["level"]:
+                    enabled, level = True, None
+            else:
+                config.mapping.reset_vibration_curve("trigger", target, baseline.mapping)
+                if level == original["level"] and not zero_strength(original):
+                    level = None
+        if enabled and target != "grips":
+            prior = baseline.motors.trigger(target)
+            if prior["mode"] == 2:
+                config.motors.set_trigger(target, 2, prior["params"])
+    config.set_vibration(target, enabled=enabled, level=level)

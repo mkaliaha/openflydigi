@@ -18,7 +18,7 @@ review because Save and slot selection can persist them.
 
 | Action | Submission |
 |---|---|
-| Change a device setting | One immediate A0 field against the latest verified settings. Once the profile is open, refresh all four blocks together. |
+| Change a device setting | Verify and back up all four active blocks, send A0 for the changed field and verify the full readback. A no-op needs no backup or A0. |
 | Apply lighting | RAM 4 only. Keep the reviewed mapping and motor bytes. |
 | Apply profile | Mapping and supported motor changes. Keep the reviewed lighting. |
 | Save from either editor | Submit only that editor's changes, then request A7 on the whole active slot. This can persist previously applied changes from other editors. |

@@ -26,7 +26,7 @@ Check = Callable[[], None]
 R = TypeVar("R")
 
 
-def read_retry(operation: Callable[..., R], *args: Any, **kwargs: Any) -> R:
+def read_retry(operation: Callable[..., R], /, *args: Any, **kwargs: Any) -> R:
     """Retry unanswered read-only operations. Never replay a mutation or a stale review."""
     for _ in range(2):
         try:

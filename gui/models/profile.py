@@ -31,7 +31,7 @@ from flydigi.domain.sessions import Recovery, Review
 from .gpa6_buttons import Gpa6ButtonsModel
 from .gpa6_analog import Gpa6AnalogModel
 from .gpa6_macros import Gpa6MacrosModel
-from .apex6_haptics import Apex6HapticsModel
+from .gpa6_feedback import Gpa6HapticsModel
 from .gpa6_gyro import Gpa6GyroModel
 from .gpa6_motion_mapping import Gpa6MotionMappingModel
 from .gpa6_layouts import ApexLayout
@@ -109,20 +109,19 @@ class ProfileModel(QObject):
         self._triggers = TriggerModel(self)
         self._sticks = StickModel(self)
         self._motion = MotionModel(self)
-        self.gpa6 = Gpa6Profile(self, ApexLayout, driver=Driver.APEX6, editable=lambda: self.gpa6Controller.editable)
+        self.gpa6 = Gpa6Profile(self, ApexLayout)
         self.gpa6.edited.connect(self.editsChanged)
         self.gpa6.edited.connect(self.dirtyChanged)
-        self._gpa6_controller = Gpa6Controller(self.gpa6)
-        self._gpa6_controller.bind(lambda: self.activeController is not None, self.dirtyChanged, self.cfgIdChanged, self.writingChanged,
+        self.gpa6Controller.bind(lambda: self.activeController is not None, self.dirtyChanged, self.cfgIdChanged, self.writingChanged,
                           available=self.gpa6Available)
-        self._gpa6_controller.profileReplacing.connect(self.profileReplacing)
-        self._gpa6_controller.resetFinished.connect(self.loadedChanged)
-        self._gpa6_controller.snapshotChanged.connect(self._gpa6_read)
-        self._gpa6_controller.stateChanged.connect(self._gpa6_state)
+        self.gpa6Controller.profileReplacing.connect(self.profileReplacing)
+        self.gpa6Controller.resetFinished.connect(self.loadedChanged)
+        self.gpa6Controller.snapshotChanged.connect(self._gpa6_read)
+        self.gpa6Controller.stateChanged.connect(self._gpa6_state)
 
     @Property(Gpa6Controller, constant=True)
     def gpa6Controller(self):
-        return self._gpa6_controller
+        return self.gpa6.controller
 
     def gpa6Available(self):
         return not (self.fileBusy or self.macroReviewId)
@@ -328,7 +327,7 @@ class ProfileModel(QObject):
     def gpa6Macros(self):
         return self.gpa6.macros
 
-    @Property(Apex6HapticsModel, constant=True)
+    @Property(Gpa6HapticsModel, constant=True)
     def gpa6Haptics(self):
         return self.gpa6.haptics
 

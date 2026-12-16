@@ -31,8 +31,6 @@ class Editing(QObject):
         profile.gpa6Controller.snapshotChanged.connect(self.gpa6_snapshot)
         profile.gpa6Controller.notice.connect(self.gpa6_notice)
         profile.gpa6Controller.live.failed.connect(self.live_failed)
-        for owner in (profile.gpa6Controller, vader5.gpa6Controller):
-            owner.resetFinished.connect(self.refresh_after_reset)
         self._vader5 = vader5
         self._settings = settings
         self._screen = screen
@@ -58,7 +56,7 @@ class Editing(QObject):
 
     @property
     def writing(self):
-        return self._profile.writing or self._profile.fileBusy or self._lighting.writing or self._vader5.writing
+        return self._profile.writing or self._profile.fileBusy or self._lighting.writing or self._vader5.gpa6Controller.writing
 
     @property
     def exclusive(self):
@@ -77,20 +75,12 @@ class Editing(QObject):
         # can leave either draft in memory with no foreground GPA6 page.
         if current is self._vader5.gpa6Controller:
             return self._profile.dirty or self._lighting.dirty
-        return self._vader5.dirty
+        return self._vader5.gpa6Controller.dirty
 
-    def connect_worker(self, worker, library):
-        for controller in (self._profile.gpa6Controller, self._vader5.gpa6Controller):
-            controller.settings.connect_worker(worker)
-            controller.live.connect_worker(worker)
-            controller.requested.connect(worker.gpa6_job)
-            controller.previewRequested.connect(worker.preview_backup)
-            worker.backup_previewed.connect(controller.previewed)
-            worker.gpa6_finished.connect(controller.finished)
-        for collection in (library, self._vader5.library):
-            collection.requested.connect(worker.profile_library)
-            worker.library_finished.connect(collection.receive)
-            worker.gpa6_finished.connect(collection.settled)
+    def connect_worker(self, worker):
+        for controller in self.selection.controllers:
+            controller.connect_worker(worker)
+            controller.resetFinished.connect(self.refresh_after_reset)
         self._profile.loadRequested.connect(worker.load_profile)
         self._profile.loadCurrentRequested.connect(worker.load_current_profile)
         self._worker = worker

@@ -7,7 +7,7 @@ import OpenFlydigi
 
 FormCard.FormCard {
     id: root
-    required property Apex6FeedbackModel editor
+    required property Gpa6FeedbackModel editor
     required property string sideName
 
     FormCard.FormTextDelegate {
@@ -19,6 +19,7 @@ FormCard.FormCard {
         objectName: "gpa6FeedbackEnabled_" + root.sideName
         text: root.editor.isGrip ? "Grip vibration" : "Trigger-bound feedback"
         description: root.editor.isGrip ? "Controls both grip motors together."
+            : !root.editor.supportsScenes ? "Pull this trigger while a game sends rumble to feel its feedback."
             : "Enabling replaces this trigger's scene. Pull this trigger while a game sends rumble to feel its feedback."
         enabled: root.editor.editable
         value: root.editor.enabled
@@ -30,7 +31,7 @@ FormCard.FormCard {
         label: "Strength"
         description: root.editor.isGrip ? "Choosing a level also enables both grips."
             : root.editor.strengthZero ? "Stored feedback strength is zero. Choose a level to restore it."
-            : "Changes strength without enabling feedback or replacing a scene."
+            : "Changes strength without enabling feedback or changing the current mode."
         from: 1
         to: 5
         enabled: root.editor.editable
@@ -45,7 +46,7 @@ FormCard.FormCard {
         onClicked: root.editor.level = 1
     }
     FormCard.FormTextDelegate {
-        visible: !root.editor.isGrip
+        visible: root.editor.supportsScenes
         text: "Current mode: " + root.editor.modeText
         description: "Choose a scene on the Triggers page. Changes take effect with Apply or Save profile."
     }

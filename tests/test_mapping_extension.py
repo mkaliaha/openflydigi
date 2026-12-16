@@ -19,7 +19,7 @@ from flydigi.application import apex_profiles as plans, gpa6_draft
 from flydigi.application.restore import preview
 from flydigi.codecs.gpa6 import actions, edits, feedback, inspection, layout, profile, rules, targets
 from flydigi.codecs.gpa6.issues import Handling
-from flydigi.drivers import apex_profiles, restore, vader5
+from flydigi.drivers import apex_profiles, vader5
 from flydigi.mock.apex6 import FakeApex6, FakeVader5
 from flydigi.storage import apex6
 
@@ -83,7 +83,8 @@ class MappingExtension(unittest.TestCase):
         return apex6.load_package(path)
 
     def execute(self, review):
-        return restore.apex(self.pad, review, load=apex6.load_package, publish_recovery=self.copies.append)
+        return apex_profiles.Apex6(self.pad, self.pad.uid).restore(
+            review, load=apex6.load_package, publish_recovery=self.copies.append)
 
     def test_wire_kinds_are_unambiguous_and_fields_fit_record(self):
         kinds = [spec.kind for spec in targets.CATALOG.values()]

@@ -16,7 +16,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from tests.apex6_cli import invoke
+from tests.apex6_cli import invoke, set_field
 from flydigi import gpa6
 from flydigi.codecs.gpa6 import blocks as gpa6_blocks
 from flydigi.drivers import apex_profiles, feedback as feedback_driver
@@ -505,8 +505,8 @@ class FirmwareTransactionTests(unittest.TestCase):
     def test_global_v25_field_write_and_length_guard(self):
         pad = pad_for(110)
         before = pad.ram(1)
-        self.assertEqual(apex_profiles.set_setting(pad, "sleep_time", 16)["sleep_time"], 16)
-        apex_profiles.set_setting(pad, "sleep_time", before[5])
+        self.assertEqual(set_field(pad, "sleep_time", 16)["sleep_time"], 16)
+        set_field(pad, "sleep_time", before[5])
         self.assertEqual(pad.ram(1), before)
         for version, data in ((25, before[:-1]), (23, before)):
             with self.assertRaises(ValueError):

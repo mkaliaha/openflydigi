@@ -30,7 +30,7 @@ except ImportError:
     sys.exit(0)
 
 from flydigi import gpa6, identity
-from flydigi.drivers import vader5
+from flydigi.drivers import gpa6_capture
 from flydigi.storage import vader5 as vader_packages
 from flydigi.domain.vader5 import MappingRefused
 from flydigi.storage import apex6 as apex_library
@@ -533,12 +533,12 @@ class SettingsParityTests(MockBusTests):
                 self.addCleanup(app.shutdown)
                 app.start()
                 until(lambda: app.vader5.available)
-                app.vader5.gpa6Controller.reload(app.vader5.revision)
-                until(lambda: app.vader5.loaded and not app.vader5.busy)
+                app.vader5.gpa6Controller.reload(app.vader5.gpa6Controller.revision)
+                until(lambda: app.vader5.gpa6Controller.loaded and not app.vader5.busy)
                 with patch.object(vader_packages, "recovery_path", return_value=self.bus.with_name("ui.json")):
                     app.vader5.gpa6Controller.settings.gpa6Settings.write("quick_switch", wanted)
                     until(lambda: not app.vader5.busy)
-                self.assertEqual(app.vader5.settings["quick_switch"], wanted, app.vader5.message)
+                self.assertEqual(app.vader5.gpa6Config.settings()["quick_switch"], wanted, app.vader5.gpa6Controller.message)
             else:
                 self.launch()
                 observed = []
@@ -606,16 +606,17 @@ class VaderGpa6Tests(MockBusTests):
         self.launch()
         self.picker = self.app.devices
         self.editor = self.app.vader5
-        self.live = self.editor.gpa6Controller.live
+        self.owner = self.editor.gpa6Controller
+        self.live = self.owner.live
         data = patch.dict(os.environ, XDG_DATA_HOME=str(self.bus.parent))
         data.start()
         self.addCleanup(data.stop)
 
     def open_editor(self):
         self.picker.select(1)
-        self.editor.gpa6Controller.reload(self.editor.revision)
+        self.owner.reload(self.owner.revision)
         until(lambda: not self.editor.busy)
-        self.assertTrue(self.editor.loaded, self.editor.message)
+        self.assertTrue(self.owner.loaded, self.owner.message)
         self.assertEqual(self.editor.slot, 3)
 
     def test_motion_sources_follow_the_selected_controller(self):
@@ -638,23 +639,23 @@ class VaderGpa6Tests(MockBusTests):
         editor = self.editor
         self.vader.history = deque()
         original = editor.gpa6Config.blocks()
-        editor.gpa6Controller.chooseFile(editor.revision, self.url, False)
+        self.owner.chooseFile(self.owner.revision, self.url, False)
         until(lambda: not editor.busy)
         self.assertEqual(vader_packages.load_config(self.output).blocks(), original)
         editor.gpa6.lights.effect = 1
         editor.gpa6.lights.setColour(editor.gpa6.lights.paletteRevision, 0, "#445566")
         self.assertEqual(self.palette()["colours"], ["#445566"])
-        editor.setVibration("left", "enabled", False)
-        self.assertTrue(editor.vibration["right"]["enabled"])
-        self.assertFalse(editor.vibration["left"]["enabled"])
+        editor.gpa6.haptics.left.enabled = False
+        self.assertTrue(editor.gpa6.haptics.right.enabled)
+        self.assertFalse(editor.gpa6.haptics.left.enabled)
         self.assertEqual(original[5], editor.gpa6Config.blocks()[5])
-        editor.setVibration("grips", "level", 4)
-        self.assertEqual(editor.vibration["grips"]["level"], 4)
+        editor.gpa6.haptics.grips.level = 4
+        self.assertEqual(editor.gpa6.haptics.grips.level, 4)
         buttons, macros = editor.gpa6.buttons, editor.gpa6.macros
         self.assertEqual(buttons.sourceNames[14:], ["C", "Z", "M1", "M2", "M3", "M4", "M5", "M6"])
         macros.create(7)
         macros.name = "Dash"
-        editor.gpa6Controller.write(lighting=False, save=False, revision=editor.revision)
+        self.owner.write(lighting=False, save=False, revision=self.owner.revision)
         self.assertFalse(editor.busy)  # macro draft
         self.assertEqual(len(macros.fields[0]["choices"]), 14)
         macros.commit()
@@ -669,38 +670,38 @@ class VaderGpa6Tests(MockBusTests):
         editor.gpa6.triggers.addZone()
         self.assertEqual(len(editor.gpa6.triggers.fields[0]["choices"]), 14)
         self.assertNotIn("Hold Shift layer", editor.gpa6.triggers.targetNames)
-        self.assertTrue(editor.dirty)
+        self.assertTrue(self.owner.dirty)
         self.assertFalse({0xa4, 0xa0, 0x53, 0xa7}.intersection(cmd for cmd, _ in self.vader.history))
         staged = editor.gpa6Config.blocks()
-        editor.gpa6Controller.settings.gpa6Settings.write("sleep_time", 23)
+        self.owner.settings.gpa6Settings.write("sleep_time", 23)
         until(lambda: not editor.busy)
         recovery, = (self.bus.parent / "openflydigi/vader5/recovery").glob("*.json")
         self.assertEqual(vader_packages.load_config(recovery).blocks(), original)
-        self.assertEqual(editor.settings["sleep_time"], 23)
+        self.assertEqual(editor.gpa6Config.settings()["sleep_time"], 23)
         for ram in (4, 5, 6):
             self.assertEqual(editor.gpa6Config.blocks()[ram], staged[ram])
             self.assertEqual(self.vader.ram(ram), original[ram])
         wanted = editor.gpa6Config.blocks()
         self.assertTrue(all(original[ram] != wanted[ram] for ram in original))
-        editor.gpa6Controller.write(lighting=False, save=False, revision=editor.revision)
+        self.owner.write(lighting=False, save=False, revision=self.owner.revision)
         until(lambda: not editor.busy)
-        self.assertFalse(editor.profileDirty, editor.message)
-        self.assertTrue(editor.lightingDirty)
+        self.assertFalse(self.owner.profileDirty, self.owner.message)
+        self.assertTrue(self.owner.lightingDirty)
         self.assertEqual(self.vader.ram(4), original[4])
-        editor.gpa6Controller.write(lighting=True, save=False, revision=editor.revision)
+        self.owner.write(lighting=True, save=False, revision=self.owner.revision)
         until(lambda: not editor.busy)
-        self.assertFalse(editor.dirty, editor.message)
+        self.assertFalse(self.owner.dirty, self.owner.message)
         self.assertEqual({ram: self.vader.ram(ram) for ram in original}, wanted)
         self.assertNotIn(0xa7, [cmd for cmd, _ in self.vader.history])
-        editor.gpa6Controller.write(lighting=False, save=True, revision=editor.revision)
+        self.owner.write(lighting=False, save=True, revision=self.owner.revision)
         until(lambda: not editor.busy)
-        self.assertIn("save acknowledged", editor.message)
-        editor.gpa6Controller.chooseFile(editor.revision, self.url, True)
+        self.assertIn("save acknowledged", self.owner.message)
+        self.owner.chooseFile(self.owner.revision, self.url, True)
         until(lambda: not editor.busy)
-        self.assertIn(self.vader.uid, editor.gpa6Controller.restoreInfo)
+        self.assertIn(self.vader.uid, self.owner.restoreInfo)
         self.assertEqual(editor.gpa6Config.blocks(), wanted)
         self.assertFalse(editor.editable)
-        editor.gpa6Controller.restore(editor.revision)
+        self.owner.restore(self.owner.revision)
         until(lambda: not editor.busy)
         self.assertEqual({ram: self.vader.ram(ram) for ram in original}, original)
         self.assertEqual(editor.gpa6Config.blocks(), original)
@@ -722,22 +723,22 @@ class VaderGpa6Tests(MockBusTests):
         for action in ("backup", "setting", "switch"):
             with self.subTest(action=action):
                 self.vader.change_profile(2)
-                editor.gpa6Controller.reload(editor.revision)
+                self.owner.reload(self.owner.revision)
                 until(lambda: not editor.busy)
                 self.assertEqual(editor.slot, 3)
                 editor.gpa6.macros.create(7)
                 editor.gpa6.macros.name = "Draft"
                 with patch.object(self.vader, "send", switch):
                     if action == "backup":
-                        editor.gpa6Controller.chooseFile(editor.revision, self.url, False)
+                        self.owner.chooseFile(self.owner.revision, self.url, False)
                     elif action == "setting":
-                        editor.gpa6Controller.settings.gpa6Settings.write("sleep_time", 23)
+                        self.owner.settings.gpa6Settings.write("sleep_time", 23)
                     else:
-                        editor.gpa6Controller.switch(0, editor.revision)
+                        self.owner.switch(0, self.owner.revision)
                     until(lambda: not editor.busy)
-                self.assertIn("slot changed", editor.message)
+                self.assertIn("slot changed", self.owner.message)
                 self.assertEqual(editor.slot, 0)
-                self.assertTrue(editor.reloadRequired and editor.verifyRequired and editor.canReload)
+                self.assertTrue(self.owner.reloadRequired and self.owner.verifyRequired and self.owner.canReload)
                 self.assertFalse(editor.editable)
                 self.assertTrue(editor.gpa6.macros.draftDirty)
                 self.assertEqual(editor.gpa6.macros.name, "Draft")
@@ -748,21 +749,21 @@ class VaderGpa6Tests(MockBusTests):
         self.open_editor()
         editor = self.editor
         editor.gpa6.lights.effect = 1
-        revision = editor.revision
+        revision = self.owner.revision
         pending = []
-        late = editor.gpa6Controller.session.baseline
-        editor.gpa6Controller.requested.connect(pending.append)
-        editor.gpa6Controller.reload(revision)
+        late = self.owner.session.baseline
+        self.owner.requested.connect(pending.append)
+        self.owner.reload(revision)
         self.picker.select(0)
-        self.assertFalse(editor.loaded)
+        self.assertFalse(self.owner.loaded)
         self.assertTrue(pending[0].cancelled.is_set())
         self.picker.select(1)
-        editor.gpa6Controller.finished(pending[0], late, "late read")
-        self.assertFalse(editor.loaded)
-        editor.gpa6Controller.chooseFile(revision, self.url, False)
+        self.owner.finished(pending[0], late, "late read")
+        self.assertFalse(self.owner.loaded)
+        self.owner.chooseFile(revision, self.url, False)
         self.assertFalse(editor.busy)
         self.assertFalse(self.output.exists())
-        self.assertEqual(editor.message, "")
+        self.assertEqual(self.owner.message, "")
 
     def test_lighting_round_trips_keep_hidden_drafts_and_reset_on_reload(self):
         self.open_editor()
@@ -771,7 +772,7 @@ class VaderGpa6Tests(MockBusTests):
         editor.gpa6.lights.effect = 0
         editor.gpa6.lights.effect = 5
         self.assertEqual(self.palette(), initial)
-        self.assertFalse(editor.dirty)
+        self.assertFalse(self.owner.dirty)
         editor.gpa6.lights.effect = 2
         editor.gpa6.lights.setColour(editor.gpa6.lights.paletteRevision, 0, "#133744")
         editor.gpa6.lights.setColour(editor.gpa6.lights.paletteRevision, 1, "#fea522")
@@ -780,8 +781,8 @@ class VaderGpa6Tests(MockBusTests):
         palette = self.palette()
         editor.gpa6.lights.effect = initial["mode"]
         editor.gpa6.macros.newId = 23
-        self.assertFalse(editor.dirty)
-        editor.gpa6Controller.refresh()
+        self.assertFalse(self.owner.dirty)
+        self.owner.refresh()
         until(lambda: not editor.busy)
         self.assertEqual(editor.gpa6.macros.newId, 23)
         editor.gpa6.lights.effect = 2
@@ -795,11 +796,11 @@ class VaderGpa6Tests(MockBusTests):
             self.assertEqual(self.palette(), palette)
         editor.gpa6.lights.effect = 4
         editor.gpa6.buttons.addAction()
-        editor.gpa6Controller.write(lighting=False, save=False, revision=editor.revision)
+        self.owner.write(lighting=False, save=False, revision=self.owner.revision)
         until(lambda: not editor.busy)
         editor.gpa6.lights.effect = 2
         self.assertEqual(self.palette(), palette)
-        editor.gpa6Controller.reload(editor.revision)
+        self.owner.reload(self.owner.revision)
         until(lambda: not editor.busy)
         self.assertEqual(editor.gpa6.macros.newId, 0)
         editor.gpa6.lights.effect = 2
@@ -810,7 +811,7 @@ class VaderGpa6Tests(MockBusTests):
         editor = self.editor
         editor.gpa6.macros.newId = 23
         self.vader.change_profile(1)
-        editor.gpa6Controller.refresh()
+        self.owner.refresh()
         until(lambda: not editor.busy)
         self.assertTrue(editor.editable)
         self.assertEqual(editor.slot, 2)
@@ -825,23 +826,23 @@ class VaderGpa6Tests(MockBusTests):
         editor = self.editor
         editor.gpa6.buttons.source = editor.gpa6.buttons.sourceNames.index("C")
         editor.gpa6.buttons.addAction()
-        self.assertTrue(editor.profileDirty)
+        self.assertTrue(self.owner.profileDirty)
         editor.gpa6.buttons.resetButton()
-        self.assertFalse(editor.profileDirty)
+        self.assertFalse(self.owner.profileDirty)
         editor.gpa6.macros.create(7)
-        self.assertTrue(editor.profileDirty)
+        self.assertTrue(self.owner.profileDirty)
         editor.gpa6.macros.remove()
-        self.assertFalse(editor.profileDirty)
-        editor.setVibration("grips", "enabled", False)
-        self.assertTrue(editor.profileDirty)
-        editor.setVibration("grips", "enabled", True)
-        self.assertFalse(editor.profileDirty)
+        self.assertFalse(self.owner.profileDirty)
+        editor.gpa6.haptics.grips.enabled = False
+        self.assertTrue(self.owner.profileDirty)
+        editor.gpa6.haptics.grips.enabled = True
+        self.assertFalse(self.owner.profileDirty)
         self.assertEqual(editor.gpa6Config.mapping.blob, old.blob)
         self.vader.history.clear()
-        editor.setVibration("left", "enabled", False)
-        editor.gpa6Controller.write(lighting=False, save=False, revision=editor.revision)
+        editor.gpa6.haptics.left.enabled = False
+        self.owner.write(lighting=False, save=False, revision=self.owner.revision)
         until(lambda: not editor.busy)
-        self.assertFalse(editor.dirty, editor.message)
+        self.assertFalse(self.owner.dirty, self.owner.message)
         self.assertIn(0x53, [cmd for cmd, _ in self.vader.history])
         self.assertNotIn(0xa4, [cmd for cmd, _ in self.vader.history])
         self.assertEqual(self.vader.ram(5), old.blob)
@@ -855,22 +856,22 @@ class VaderGpa6Tests(MockBusTests):
         self.vader.configs[2][5] = bytes(old.blob)
         self.open_editor()
         editor = self.editor
-        self.assertEqual(editor.vibration["grips"]["level"], 3)
+        self.assertEqual(editor.gpa6.haptics.grips.level, 3)
         for target, levels in (("grips", [4, 3]), ("left", [4, 3, 2, 1, 2, 3, 4, 5]), ("right", [3, 5])):
             for level in levels:
-                editor.setVibration(target, "level", level)
-                self.assertEqual(editor.vibration[target]["level"], level, editor.message)
+                getattr(editor.gpa6.haptics, target).level = level
+                self.assertEqual(getattr(editor.gpa6.haptics, target).level, level, self.owner.message)
             self.assertEqual(editor.gpa6Config.mapping.blob, old.blob)
-            self.assertFalse(editor.profileDirty)
+            self.assertFalse(self.owner.profileDirty)
         editor.gpa6.buttons.addAction()
         unrelated = editor.gpa6Config.blocks()
-        editor.setVibration("left", "level", 2)
+        editor.gpa6.haptics.left.level = 2
         direct = editor.gpa6Config.blocks()
         self.assertNotEqual(direct, unrelated)
-        editor.setVibration("left", "level", 1)
-        editor.setVibration("left", "level", 2)
+        editor.gpa6.haptics.left.level = 1
+        editor.gpa6.haptics.left.level = 2
         self.assertEqual(editor.gpa6Config.blocks(), direct)
-        editor.setVibration("left", "level", 5)
+        editor.gpa6.haptics.left.level = 5
         self.assertEqual(editor.gpa6Config.blocks(), unrelated)
 
     def test_zero_strength_recovery_and_undo_trigger_disable(self):
@@ -880,14 +881,14 @@ class VaderGpa6Tests(MockBusTests):
         self.open_editor()
         editor = self.editor
         original = editor.gpa6Config.blocks()
-        self.assertTrue(editor.vibration["left"]["strengthZero"])
-        editor.setVibration("left", "enabled", False)
-        editor.setVibration("left", "enabled", True)
+        self.assertTrue(editor.gpa6.haptics.left.strengthZero)
+        editor.gpa6.haptics.left.enabled = False
+        editor.gpa6.haptics.left.enabled = True
         self.assertEqual(editor.gpa6Config.blocks(), original)
-        self.assertFalse(editor.dirty)
-        editor.setVibration("left", "level", 1)
-        self.assertFalse(editor.vibration["left"]["strengthZero"])
-        self.assertEqual(editor.vibration["left"]["curve"]["end"], (255, 51))
+        self.assertFalse(self.owner.dirty)
+        editor.gpa6.haptics.left.level = 1
+        self.assertFalse(editor.gpa6.haptics.left.strengthZero)
+        self.assertEqual(editor.gpa6Config.vibration("left")["curve"]["end"], (255, 51))
         self.assertEqual(editor.gpa6Config.blocks()[6], original[6])
 
     def test_duplicate_unloadable_targets_can_be_removed_without_losing_valid_output(self):
@@ -901,7 +902,7 @@ class VaderGpa6Tests(MockBusTests):
         buttons.removeAction()
         self.assertEqual(len(buttons.actionNames), 2)
         self.assertTrue(editor.gpa6.mappingIssue)
-        editor.gpa6Controller.write(lighting=False, save=False, revision=editor.revision)
+        self.owner.write(lighting=False, save=False, revision=self.owner.revision)
         self.assertFalse(editor.busy)
         buttons.setField(0, 0)
         self.assertFalse(editor.gpa6.mappingIssue)
@@ -952,12 +953,12 @@ class VaderGpa6Tests(MockBusTests):
         buttons = editor.gpa6.buttons
         buttons.source = buttons.sourceNames.index("M1")
         buttons.resetButton()
-        self.assertTrue(editor.profileDirty)
+        self.assertTrue(self.owner.profileDirty)
         self.assertIsNone(editor.gpa6Config.mapping.activators("m1"))
         self.assertIn("M2", editor.gpa6.mappingIssue)
         self.assertIn("M3", editor.gpa6.mappingIssue)
         for save in (False, True):
-            editor.gpa6Controller.write(lighting=False, save=save, revision=editor.revision)
+            self.owner.write(lighting=False, save=save, revision=self.owner.revision)
             self.assertFalse(editor.busy)
         with self.assertRaises(MappingRefused):
             vader_packages.pack_config(editor.gpa6Config)
@@ -966,10 +967,10 @@ class VaderGpa6Tests(MockBusTests):
         self.assertIn("M2", editor.gpa6.mappingIssue)
         # Lighting stays independently writable against the validated baseline.
         editor.gpa6.lights.effect = 1
-        self.assertTrue(editor.lightingDirty)
-        editor.gpa6Controller.write(lighting=True, save=False, revision=editor.revision)
+        self.assertTrue(self.owner.lightingDirty)
+        self.owner.write(lighting=True, save=False, revision=self.owner.revision)
         until(lambda: not editor.busy)
-        self.assertFalse(editor.lightingDirty)
+        self.assertFalse(self.owner.lightingDirty)
         self.assertEqual(self.vader.ram(5), old.blob)
         self.assertIn("M2", editor.gpa6.mappingIssue)
         buttons.source = buttons.sourceNames.index("M2")
@@ -979,9 +980,9 @@ class VaderGpa6Tests(MockBusTests):
         buttons.source = buttons.sourceNames.index("M3")
         buttons.removeAction()
         self.assertEqual(editor.gpa6.mappingIssue, "")
-        editor.gpa6Controller.write(lighting=False, save=False, revision=editor.revision)
+        self.owner.write(lighting=False, save=False, revision=self.owner.revision)
         until(lambda: not editor.busy)
-        self.assertFalse(editor.dirty, editor.message)
+        self.assertFalse(self.owner.dirty, self.owner.message)
         mapping = inspection.describe(self.vader.ram(5))
         self.assertEqual(mapping["version"], "1.10")
         self.assertEqual(mapping["layers"][0]["overrides"], {"c": "x", "m2": "a"})
@@ -993,16 +994,16 @@ class VaderGpa6Tests(MockBusTests):
         bad.set_activators("m1", [{"type": "simple", "target": "m1"}])
         self.vader.configs[2][5] = bytes(bad.blob)
         self.vader.global_data[42] = 1  # local mapping
-        editor.gpa6Controller.reload(editor.revision)
+        self.owner.reload(self.owner.revision)
         until(lambda: not editor.busy)
-        self.assertIn("Turbo + M1 + A", editor.message)
+        self.assertIn("Turbo + M1 + A", self.owner.message)
         self.assertFalse(editor.editable)
-        self.assertTrue(editor.reloadRequired)
+        self.assertTrue(self.owner.reloadRequired)
         bad.set_activators("m1", [{"type": "simple", "target": "a"}])
         self.vader.configs[2][5] = bytes(bad.blob)
-        editor.gpa6Controller.reload(editor.revision)
+        self.owner.reload(self.owner.revision)
         until(lambda: not editor.busy)
-        self.assertTrue(editor.editable, editor.message)
+        self.assertTrue(editor.editable, self.owner.message)
         self.assertEqual(editor.gpa6Config.mapping.blob, bad.blob)
 
     def test_new_trigger_zones_and_curves_use_the_migrated_layout(self):
@@ -1014,17 +1015,17 @@ class VaderGpa6Tests(MockBusTests):
         editor = self.editor
         editor.gpa6.triggers.setCoordinate(0, 0, 10)
         self.assertEqual(editor.gpa6Config.mapping.blob, old.blob)
-        self.assertFalse(editor.dirty)
+        self.assertFalse(self.owner.dirty)
         editor.gpa6.triggers.addZone()
-        self.assertEqual(editor.gpa6.triggers.start, 64, editor.message)
+        self.assertEqual(editor.gpa6.triggers.start, 64, self.owner.message)
         self.assertEqual(editor.gpa6Config.mapping.response_curve("trigger", "left"),
                          old.response_curve("trigger", "left"))
-        editor.gpa6Controller.reload(editor.revision)
+        self.owner.reload(self.owner.revision)
         until(lambda: not editor.busy)
         self.assertEqual(editor.gpa6Config.mapping.blob, old.blob)
         editor.gpa6.triggers.side = 1
         editor.gpa6.triggers.setCoordinate(0, 0, 10)
-        self.assertEqual(editor.gpa6.triggers.nodes[0]["x"], 10, editor.message)
+        self.assertEqual(editor.gpa6.triggers.nodes[0]["x"], 10, self.owner.message)
         self.assertEqual(editor.gpa6Config.mapping.trigger_zones("right"), old.trigger_zones("right"))
         self.assertEqual(blocks.mapping_header(editor.gpa6Config.mapping.blob)["version"], "1.10")
 
@@ -1039,15 +1040,15 @@ class VaderGpa6Tests(MockBusTests):
         self.assertEqual(editor.gpa6.triggers.zoneNames, [])
         self.assertIn("right trigger", editor.gpa6.mappingIssue)
         self.assertNotIn("response curve", editor.gpa6.mappingIssue)
-        editor.gpa6Controller.write(lighting=False, save=True, revision=editor.revision)
+        self.owner.write(lighting=False, save=True, revision=self.owner.revision)
         self.assertFalse(editor.busy)
         self.assertEqual(self.vader.ram(5), old.blob)
         editor.gpa6.triggers.side = 1
         editor.gpa6.triggers.clearZones()
         self.assertEqual(editor.gpa6.mappingIssue, "")
-        editor.gpa6Controller.write(lighting=False, save=True, revision=editor.revision)
+        self.owner.write(lighting=False, save=True, revision=self.owner.revision)
         until(lambda: not editor.busy)
-        self.assertFalse(editor.dirty, editor.message)
+        self.assertFalse(self.owner.dirty, self.owner.message)
         self.assertEqual(blocks.mapping_header(self.vader.ram(5))["version"], "1.10")
 
     def test_zone_controls_refuse_stuck_and_unreachable_actions(self):
@@ -1080,7 +1081,7 @@ class VaderGpa6Tests(MockBusTests):
         self.open_editor()
         editor, macros = self.editor, self.editor.gpa6.macros
         macros.create(7)
-        editor.gpa6Controller.write(lighting=False, save=False, revision=editor.revision)
+        self.owner.write(lighting=False, save=False, revision=self.owner.revision)
         until(lambda: not editor.busy)
         before = editor.gpa6Config.blocks()
         macros.setField(0, 1)
@@ -1089,7 +1090,7 @@ class VaderGpa6Tests(MockBusTests):
         macros.commit()
         self.assertEqual(macros.stepCount, 2)
         self.assertFalse(macros.draftDirty)
-        self.assertFalse(editor.dirty)
+        self.assertFalse(self.owner.dirty)
         self.assertEqual(editor.gpa6Config.blocks(), before)
 
     def test_multiple_custom_triggers_can_be_repaired_one_at_a_time(self):
@@ -1103,20 +1104,20 @@ class VaderGpa6Tests(MockBusTests):
         editor.gpa6.triggers.clearZones()
         self.assertEqual(editor.gpa6.triggers.zoneNames, [])
         self.assertIn("right", editor.gpa6.mappingIssue)
-        self.assertTrue(editor.profileDirty)
+        self.assertTrue(self.owner.profileDirty)
         with self.assertRaisesRegex(ValueError, "1.10"):
             vader_packages.pack_config(editor.gpa6Config)
         for save in (False, True):
-            editor.gpa6Controller.write(lighting=False, save=save, revision=editor.revision)
+            self.owner.write(lighting=False, save=save, revision=self.owner.revision)
             self.assertFalse(editor.busy)
         self.assertEqual(self.vader.ram(5), old.blob)
         editor.gpa6.triggers.side = 1
         self.assertTrue(editor.gpa6.triggers.zoneNames)
         editor.gpa6.triggers.clearZones()
         self.assertEqual(editor.gpa6.mappingIssue, "")
-        editor.gpa6Controller.write(lighting=False, save=False, revision=editor.revision)
+        self.owner.write(lighting=False, save=False, revision=self.owner.revision)
         until(lambda: not editor.busy)
-        self.assertFalse(editor.dirty, editor.message)
+        self.assertFalse(self.owner.dirty, self.owner.message)
         result = xmul.MappingConfig(self.vader.ram(5))
         self.assertEqual(inspection.describe(result.blob)["version"], "1.10")
         for side in ("left", "right"):
@@ -1127,19 +1128,19 @@ class VaderGpa6Tests(MockBusTests):
         self.open_editor()
         self.editor.gpa6.buttons.addAction()
         self.vader.change_profile(1)
-        self.editor.gpa6Controller.chooseFile(self.editor.revision, self.url, False)
+        self.owner.chooseFile(self.owner.revision, self.url, False)
         until(lambda: not self.editor.busy)
         self.assertFalse(self.output.exists())
-        self.assertTrue(self.editor.reloadRequired)
+        self.assertTrue(self.owner.reloadRequired)
         self.assertFalse(self.editor.editable)
-        self.assertTrue(self.editor.dirty)
+        self.assertTrue(self.owner.dirty)
         self.assertTrue(self.editor.gpa6.buttons.actionNames)
-        self.assertIn("active profile changed", self.editor.message)
+        self.assertIn("active profile changed", self.owner.message)
 
     def test_backup_before_editor_load_uses_the_live_slot(self):
         self.picker.select(1)
-        self.assertFalse(self.editor.loaded)
-        self.editor.gpa6Controller.chooseFile(self.editor.revision, self.url, False)
+        self.assertFalse(self.owner.loaded)
+        self.owner.chooseFile(self.owner.revision, self.url, False)
         until(lambda: not self.editor.busy)
         self.assertEqual(vader_packages.load_config(self.output).cfg_id, 2)
 
@@ -1167,29 +1168,29 @@ class VaderGpa6Tests(MockBusTests):
         editor = self.editor
         editor.gpa6.buttons.addAction()
         draft = editor.gpa6Config.blocks()
-        revision = editor.revision
+        revision = self.owner.revision
         self.vader.change_profile(1)
-        editor.gpa6Controller.write(lighting=False, save=False, revision=revision)
+        self.owner.write(lighting=False, save=False, revision=revision)
         until(lambda: not editor.busy)
-        self.assertIn("slot", editor.message)
-        self.assertTrue(editor.reloadRequired and editor.verifyRequired)
+        self.assertIn("slot", self.owner.message)
+        self.assertTrue(self.owner.reloadRequired and self.owner.verifyRequired)
         self.assertEqual(editor.slot, 0)
-        self.assertTrue(editor.dirty and editor.gpa6.buttons.actionNames)
+        self.assertTrue(self.owner.dirty and editor.gpa6.buttons.actionNames)
         # Check again reads every block. Returning to the original slot
         # with different lighting must not unlock an unrelated button edit.
         self.vader.change_profile(2)
         original = self.vader.ram(4)
         self.vader.configs[2][4] = blocks.encode_lighting({"base": {"mode": 0}})
-        editor.gpa6Controller.refresh()
+        self.owner.refresh()
         until(lambda: not editor.busy)
-        self.assertTrue(editor.verifyRequired and not editor.editable)
+        self.assertTrue(self.owner.verifyRequired and not editor.editable)
         self.vader.configs[2][4] = original
-        editor.gpa6Controller.refresh()
+        self.owner.refresh()
         until(lambda: not editor.busy)
-        self.assertTrue(editor.editable and editor.dirty, editor.message)
+        self.assertTrue(editor.editable and self.owner.dirty, self.owner.message)
         self.assertEqual(editor.slot, 3)
         self.assertEqual(editor.gpa6Config.blocks(), draft)
-        editor.gpa6Controller.write(lighting=False, save=False, revision=revision)  # Previous confirmation is no longer valid.
+        self.owner.write(lighting=False, save=False, revision=revision)  # Previous confirmation is no longer valid.
         self.assertFalse(editor.busy)
         self.assertFalse({0xa4, 0xa0, 0xa2, 0x53, 0xa7}.intersection(cmd for cmd, _ in self.vader.history))
 
@@ -1200,12 +1201,12 @@ class VaderGpa6Tests(MockBusTests):
         editor.gpa6.macros.create(7)
         editor.gpa6.macros.name = "Draft"
         editor.gpa6.lights.effect = 1
-        editor.gpa6Controller.write(lighting=True, save=True, revision=editor.revision)
+        self.owner.write(lighting=True, save=True, revision=self.owner.revision)
         until(lambda: not editor.busy)
-        self.assertFalse(editor.lightingDirty, editor.message)
-        self.assertTrue(editor.profileDirty)
+        self.assertFalse(self.owner.lightingDirty, self.owner.message)
+        self.assertTrue(self.owner.profileDirty)
         self.assertEqual(self.vader.stored_configs[2][5], old)
-        editor.gpa6Controller.settings.gpa6Settings.write("sleep_time", 54)
+        self.owner.settings.gpa6Settings.write("sleep_time", 54)
         until(lambda: not editor.busy)
         self.assertEqual(self.vader.ram(1)[5], 54)
         self.assertEqual(editor.gpa6.macros.name, "Draft")
@@ -1218,23 +1219,23 @@ class VaderGpa6Tests(MockBusTests):
         self.vader.history = deque()
         editor.gpa6.macros.create(1)
         editor.gpa6.macros.name = "Draft"
-        revision = editor.revision
-        editor.gpa6Controller.switch(2, revision)
-        editor.gpa6Controller.switch(4, revision)
-        editor.gpa6Controller.switch(0, revision - 1)
+        revision = self.owner.revision
+        self.owner.switch(2, revision)
+        self.owner.switch(4, revision)
+        self.owner.switch(0, revision - 1)
         self.assertFalse(editor.busy)
         self.vader.faults[0xa2] = deque(["packet_error"])
-        editor.gpa6Controller.switch(0, revision)
+        self.owner.switch(0, revision)
         until(lambda: not editor.busy)
-        self.assertIn("switch", editor.message)
+        self.assertIn("switch", self.owner.message)
         self.assertTrue(editor.gpa6.macros.draftDirty)
         self.assertTrue(editor.editable)
         self.assertEqual(editor.slot, 3)
-        editor.gpa6Controller.switch(1, editor.revision)
+        self.owner.switch(1, self.owner.revision)
         until(lambda: not editor.busy)
-        self.assertEqual(editor.slot, 2, editor.message)
+        self.assertEqual(editor.slot, 2, self.owner.message)
         self.assertEqual(self.vader.slot, 1)
-        self.assertFalse(editor.dirty)
+        self.assertFalse(self.owner.dirty)
         self.assertFalse(editor.gpa6.macros.draftDirty)
         self.assertEqual([cmd for cmd, _ in self.vader.history if cmd in (0xa2, 0xa4, 0xa7)], [0xa2, 0xa2])
         self.assertEqual(editor.gpa6Config.blocks()[5], self.vader.ram(5))
@@ -1243,12 +1244,12 @@ class VaderGpa6Tests(MockBusTests):
         self.open_editor()
         editor = self.editor
         self.vader.faults[0xa2] = deque(["drop"])
-        editor.gpa6Controller.switch(0, editor.revision)
+        self.owner.switch(0, self.owner.revision)
         until(lambda: not editor.busy)
-        self.assertTrue(editor.reloadRequired and not editor.dirty)
-        editor.gpa6Controller.refresh()
+        self.assertTrue(self.owner.reloadRequired and not self.owner.dirty)
+        self.owner.refresh()
         self.assertFalse(editor.busy or editor.editable)
-        editor.gpa6Controller.reload(editor.revision)
+        self.owner.reload(self.owner.revision)
         until(lambda: editor.editable)
         self.assertEqual(editor.slot, 1)
 
@@ -1261,33 +1262,33 @@ class VaderGpa6Tests(MockBusTests):
         editor.gpa6.lights.effect = 1
         staged = editor.gpa6Config.blocks()
         self.vader.faults[0xa2] = deque(["drop"])
-        editor.gpa6Controller.switch(0, editor.revision)
+        self.owner.switch(0, self.owner.revision)
         until(lambda: not editor.busy)
-        self.assertIn("switch unconfirmed", editor.message)
+        self.assertIn("switch unconfirmed", self.owner.message)
         self.assertEqual(self.vader.slot, 0)
-        self.assertTrue(editor.loaded and editor.reloadRequired and editor.canReload)
-        self.assertFalse(editor.verifyRequired)
+        self.assertTrue(self.owner.loaded and self.owner.reloadRequired and self.owner.canReload)
+        self.assertFalse(self.owner.verifyRequired)
         self.assertFalse(editor.editable)
         self.assertEqual(editor.slot, 0)
         editor.gpa6.lights.effect = 2
-        editor.gpa6Controller.settings.gpa6Settings.write("sleep_time", 23)
-        editor.gpa6Controller.write(lighting=True, save=True, revision=editor.revision)
-        editor.gpa6Controller.switch(3, editor.revision)
+        self.owner.settings.gpa6Settings.write("sleep_time", 23)
+        self.owner.write(lighting=True, save=True, revision=self.owner.revision)
+        self.owner.switch(3, self.owner.revision)
         self.live.start("vibration", 0)
         self.assertFalse(editor.busy)
-        self.assertIn("switch unconfirmed", editor.message)
+        self.assertIn("switch unconfirmed", self.owner.message)
         self.vader.faults[0xa3] = deque(["packet_error"])
-        editor.gpa6Controller.reload(editor.revision)
+        self.owner.reload(self.owner.revision)
         until(lambda: not editor.busy)
-        self.assertTrue(editor.reloadRequired)
+        self.assertTrue(self.owner.reloadRequired)
         self.assertEqual(editor.gpa6Config.blocks(), staged)
         self.assertTrue(editor.gpa6.macros.draftDirty)
         self.assertEqual(editor.gpa6.macros.name, "Draft")
-        editor.gpa6Controller.reload(editor.revision)
+        self.owner.reload(self.owner.revision)
         until(lambda: not editor.busy)
-        self.assertTrue(editor.editable, editor.message)
+        self.assertTrue(editor.editable, self.owner.message)
         self.assertEqual(editor.slot, 1)
-        self.assertFalse(editor.dirty)
+        self.assertFalse(self.owner.dirty)
         self.assertEqual([cmd for cmd, _ in self.vader.history if cmd in (0xa0, 0xa2, 0xa4, 0xa7)], [0xa2])
 
     def test_lost_save_ack_does_not_offer_to_resend_applied_changes(self):
@@ -1296,22 +1297,22 @@ class VaderGpa6Tests(MockBusTests):
         self.vader.history = deque()
         editor.gpa6.lights.effect = 1
         self.vader.faults[0xa7] = deque(["drop"])
-        editor.gpa6Controller.write(lighting=True, save=True, revision=editor.revision)
+        self.owner.write(lighting=True, save=True, revision=self.owner.revision)
         until(lambda: not editor.busy)
-        self.assertIn("Save unconfirmed", editor.message)
-        self.assertTrue(editor.reloadRequired and editor.lightingDirty)
-        self.assertFalse(editor.verifyRequired)
-        editor.gpa6Controller.revalidate()
-        editor.gpa6Controller.refresh()
+        self.assertIn("Save unconfirmed", self.owner.message)
+        self.assertTrue(self.owner.reloadRequired and self.owner.lightingDirty)
+        self.assertFalse(self.owner.verifyRequired)
+        self.owner.revalidate()
+        self.owner.refresh()
         self.assertFalse(editor.busy or editor.editable)
         self.assertEqual(editor.gpa6Config.lighting, self.vader.ram(4))
-        editor.gpa6Controller.write(lighting=True, save=True, revision=editor.revision)
-        editor.gpa6Controller.write(lighting=False, save=True, revision=editor.revision)
+        self.owner.write(lighting=True, save=True, revision=self.owner.revision)
+        self.owner.write(lighting=False, save=True, revision=self.owner.revision)
         self.assertFalse(editor.busy)
-        editor.gpa6Controller.reload(editor.revision)
+        self.owner.reload(self.owner.revision)
         until(lambda: not editor.busy)
-        self.assertTrue(editor.editable, editor.message)
-        self.assertFalse(editor.dirty)
+        self.assertTrue(editor.editable, self.owner.message)
+        self.assertFalse(self.owner.dirty)
         self.assertEqual(editor.gpa6.lights.effect, 1)
         self.assertEqual([cmd for cmd, _ in self.vader.history].count(0xa7), 1)
 
@@ -1322,11 +1323,11 @@ class VaderGpa6Tests(MockBusTests):
 
         def poll():
             self.app.selection.poll_pad()
-            until(lambda: not editor._checking and not editor.busy)
+            until(lambda: not editor.gpa6.session.probe and not editor.busy)
 
-        revision = editor.revision
+        revision = self.owner.revision
         poll()
-        self.assertEqual(editor.revision, revision)
+        self.assertEqual(self.owner.revision, revision)
         self.assertEqual([cmd for cmd, _ in self.vader.history if cmd >= 0xa0], [0xa1])
         remapped = editor.gpa6Config.mapping.copy()
         remapped.set_activators("m1", [dict(type="simple", target="a")])
@@ -1335,14 +1336,14 @@ class VaderGpa6Tests(MockBusTests):
         self.assertEqual(editor.gpa6Config.mapping.blob, remapped.blob)
         self.vader.global_data[5] = 23
         poll()
-        self.assertEqual(editor.settings["sleep_time"], 23)
+        self.assertEqual(editor.gpa6Config.settings()["sleep_time"], 23)
         editor.gpa6.buttons.addAction()
-        self.assertTrue(editor.dirty)
+        self.assertTrue(self.owner.dirty)
         draft = editor.gpa6Config.blocks()
         remapped.set_activators("m2", [dict(type="simple", target="b")])
         self.vader.configs[2][5] = bytes(remapped.blob)
         poll()
-        self.assertTrue(editor.reloadRequired)
+        self.assertTrue(self.owner.reloadRequired)
         self.assertEqual(editor.gpa6Config.blocks(), draft)
         self.assertFalse({0xa4, 0xa0, 0xa2, 0x53, 0xa7}.intersection(cmd for cmd, _ in self.vader.history))
 
@@ -1357,18 +1358,18 @@ class VaderGpa6Tests(MockBusTests):
         for change in (False, True):
             with self.subTest(change=change):
                 self.vader.faults[0xa3] = deque(["packet_error"])
-                editor.gpa6Controller.revalidate()
-                until(lambda: not editor._checking)
-                self.assertTrue(editor.verifyRequired)
+                self.owner.revalidate()
+                until(lambda: not editor.gpa6.session.probe)
+                self.assertTrue(self.owner.verifyRequired)
                 self.assertFalse(editor.editable)
                 if change:
                     self.vader.global_data[5] = 23
-                editor.gpa6Controller.revalidate(slot_only=True)
+                self.owner.revalidate(slot_only=True)
                 until(lambda: not editor.busy)
-                self.assertEqual(editor.verifyRequired, change)
+                self.assertEqual(self.owner.verifyRequired, change)
                 self.assertEqual(editor.editable, not change)
-                self.assertEqual(editor.reloadRequired, change)
-                self.assertTrue(editor.gpa6.macros.draftDirty and editor.lightingDirty)
+                self.assertEqual(self.owner.reloadRequired, change)
+                self.assertTrue(editor.gpa6.macros.draftDirty and self.owner.lightingDirty)
                 self.assertEqual(editor.gpa6.macros.name, "Draft")
                 self.assertEqual(editor.gpa6Config.blocks(), draft)
         self.assertFalse({0xa4, 0xa0, 0xa2, 0x53, 0xa7}.intersection(cmd for cmd, _ in self.vader.history))
@@ -1382,25 +1383,25 @@ class VaderGpa6Tests(MockBusTests):
         draft = editor.gpa6Config.blocks()
         self.vader.history = deque()
         self.vader.change_profile(1)
-        editor.gpa6Controller.revalidate(slot_only=True)
-        until(lambda: not editor._checking)
-        self.assertTrue(editor.verifyRequired and not editor.editable)
+        self.owner.revalidate(slot_only=True)
+        until(lambda: not editor.gpa6.session.probe)
+        self.assertTrue(self.owner.verifyRequired and not editor.editable)
         self.vader.change_profile(2)
         # A1 alone would match even after this change to lighting.
         original = self.vader.ram(4)
         self.vader.configs[2][4] = blocks.encode_lighting({"base": {"mode": 0}})
-        editor.gpa6Controller.revalidate(slot_only=True)
-        until(lambda: not editor._checking and not editor.busy)
-        self.assertTrue(editor.verifyRequired and not editor.editable)
+        self.owner.revalidate(slot_only=True)
+        until(lambda: not editor.gpa6.session.probe and not editor.busy)
+        self.assertTrue(self.owner.verifyRequired and not editor.editable)
         self.assertIn(0xa3, [cmd for cmd, _ in self.vader.history])
         self.vader.configs[2][4] = original
         self.vader.history.clear()
-        editor.gpa6Controller.revalidate(slot_only=True)
-        self.assertFalse(editor.busy or editor._checking)
+        self.owner.revalidate(slot_only=True)
+        self.assertFalse(editor.busy or editor.gpa6.session.probe)
         self.assertFalse(editor.editable)
-        editor.gpa6Controller.refresh()
+        self.owner.refresh()
         until(lambda: not editor.busy)
-        self.assertTrue(editor.editable and editor.gpa6.macros.draftDirty and editor.lightingDirty)
+        self.assertTrue(editor.editable and editor.gpa6.macros.draftDirty and self.owner.lightingDirty)
         self.assertEqual(editor.gpa6.macros.name, "Draft")
         self.assertEqual(editor.gpa6Config.blocks(), draft)
         self.assertFalse({0xa4, 0xa0, 0xa2, 0x53, 0xa7}.intersection(cmd for cmd, _ in self.vader.history))
@@ -1409,7 +1410,7 @@ class VaderGpa6Tests(MockBusTests):
         self.open_editor()
         editor = self.editor
         # Return to the same active profile after the controller restarts.
-        editor.gpa6Controller.write(lighting=False, save=True, revision=editor.revision)
+        self.owner.write(lighting=False, save=True, revision=self.owner.revision)
         until(lambda: not editor.busy)
         entries = [self.picker.entry(i) for i in range(self.picker.count)]
         editor.gpa6.macros.create(7)
@@ -1420,22 +1421,22 @@ class VaderGpa6Tests(MockBusTests):
             with self.subTest(unplug_first=unplug_first):
                 self.vader.history = deque()
                 self.vader.faults[0xa4] = deque([None, None, "disconnect"])
-                editor.gpa6Controller.write(lighting=True, save=False, revision=editor.revision)
-                request = editor._pending
+                self.owner.write(lighting=True, save=False, revision=self.owner.revision)
+                request = editor.gpa6.session.request
                 self.assertTrue(request.done.wait(3))
                 self.assertFalse(request.dispatched.is_set())
                 if not unplug_first:
-                    until(lambda: not editor.writing)
-                    self.assertTrue(editor.verifyRequired)
+                    until(lambda: not self.owner.writing)
+                    self.assertTrue(self.owner.verifyRequired)
                 self.picker.devicesReceived([])
                 self.vader.power_cycle()
                 self.vader.present = True
                 self.picker.devicesReceived(entries)
-                editor.gpa6Controller.refresh()
+                self.owner.refresh()
                 if unplug_first:
-                    self.assertFalse(editor.editable or editor.canReload)
-                until(lambda: not editor.writing and not editor.busy)
-                self.assertTrue(editor.editable and editor.gpa6.macros.draftDirty and editor.lightingDirty)
+                    self.assertFalse(editor.editable or self.owner.canReload)
+                until(lambda: not self.owner.writing and not editor.busy)
+                self.assertTrue(editor.editable and editor.gpa6.macros.draftDirty and self.owner.lightingDirty)
                 self.assertEqual(editor.gpa6.macros.name, "Unfinished")
                 self.assertEqual(editor.gpa6Config.blocks(), draft)
                 self.assertEqual([payload[0] for cmd, payload in self.vader.history if cmd == 0xa4], [0, 1, 1])
@@ -1446,29 +1447,29 @@ class VaderGpa6Tests(MockBusTests):
         editor.gpa6.buttons.addAction()
         editor.gpa6.lights.effect = 1
         entries = [self.picker.entry(i) for i in range(self.picker.count)]
-        editor.gpa6Controller.write(lighting=False, save=False, revision=editor.revision)
-        request = editor._pending
+        self.owner.write(lighting=False, save=False, revision=self.owner.revision)
+        request = editor.gpa6.session.request
         self.assertTrue(request.done.wait(3))
         # A real disconnect, unlike a dock visit, invalidates the reply.
         self.picker.devicesReceived([])
-        self.assertTrue(editor.writing and request.cancelled.is_set())
+        self.assertTrue(self.owner.writing and request.cancelled.is_set())
         self.assertFalse(editor.available or editor.busy)
         self.picker.devicesReceived(entries)
-        editor.gpa6Controller.refresh()
-        until(lambda: not editor.writing)
-        self.assertTrue(editor.profileDirty and editor.lightingDirty)
-        self.assertTrue(editor.reloadRequired)
-        self.assertFalse(editor.editable or editor.verifyRequired)
+        self.owner.refresh()
+        until(lambda: not self.owner.writing)
+        self.assertTrue(self.owner.profileDirty and self.owner.lightingDirty)
+        self.assertTrue(self.owner.reloadRequired)
+        self.assertFalse(editor.editable or self.owner.verifyRequired)
 
     def test_shutdown_drains_a_confirmed_save_without_pumping_qt(self):
         self.open_editor()
         self.vader.history = deque()
-        self.editor.gpa6Controller.write(lighting=False, save=True, revision=self.editor.revision)
-        request = self.editor._pending
+        self.owner.write(lighting=False, save=True, revision=self.owner.revision)
+        request = self.editor.gpa6.session.request
         self.assertTrue(request.dispatched.wait(3))
         self.app.shutdown()
         self.assertIsNone(self.app.thread)
-        self.assertFalse(self.editor.writing or request.cancelled.is_set())
+        self.assertFalse(self.owner.writing or request.cancelled.is_set())
         self.assertEqual([cmd for cmd, _ in self.vader.history].count(0xa7), 1)
 
     def test_shutdown_cancels_a_queued_save_without_sending_a7(self):
@@ -1484,12 +1485,12 @@ class VaderGpa6Tests(MockBusTests):
         with patch("gui.jobs.devices.ScanRelays.run", occupied):
             port.refresh_sessions()
             self.assertTrue(blocked.wait(3))
-            self.editor.gpa6Controller.write(lighting=False, save=True, revision=self.editor.revision)
-            request = self.editor._pending
+            self.owner.write(lighting=False, save=True, revision=self.owner.revision)
+            request = self.editor.gpa6.session.request
             self.app.shutdown()
         self.assertIsNone(self.app.thread)
         self.assertTrue(request.done.is_set() and request.cancelled.is_set())
-        self.assertFalse(self.editor.writing or request.dispatched.is_set())
+        self.assertFalse(self.owner.writing or request.dispatched.is_set())
         self.assertNotIn(0xa7, [cmd for cmd, _ in self.vader.history])
 
     def test_shutdown_waits_past_the_normal_thread_timeout_for_a_restore(self):
@@ -1497,12 +1498,12 @@ class VaderGpa6Tests(MockBusTests):
         editor = self.editor
         original = editor.gpa6Config.copy()
         vader_packages.export_config(self.output, original)
-        editor.gpa6Controller.settings.gpa6Settings.write("sleep_time", 23)
+        self.owner.settings.gpa6Settings.write("sleep_time", 23)
         until(lambda: not editor.busy)
         editor.gpa6.lights.effect = 1
-        editor.gpa6Controller.write(lighting=True, save=False, revision=editor.revision)
+        self.owner.write(lighting=True, save=False, revision=self.owner.revision)
         until(lambda: not editor.busy)
-        editor.gpa6Controller.chooseFile(editor.revision, self.url, True)
+        self.owner.chooseFile(self.owner.revision, self.url, True)
         until(lambda: not editor.busy)
         committed = threading.Event()
         send = self.vader.send
@@ -1515,9 +1516,9 @@ class VaderGpa6Tests(MockBusTests):
             return result
 
         with patch.object(self.vader, "send", delayed), patch.object(self.app.thread, "STOP_TIMEOUT_MS", 50):
-            editor.gpa6Controller.restore(editor.revision)
+            self.owner.restore(self.owner.revision)
             self.assertTrue(committed.wait(3))
-            self.assertTrue(editor.writing and not self.app.needsDiscard)
+            self.assertTrue(self.owner.writing and not self.app.needsDiscard)
             self.app.shutdown()
             self.assertIsNone(self.app.thread)
         self.assertEqual({ram: self.vader.ram(ram) for ram in original.blocks()}, original.blocks())
@@ -1525,32 +1526,32 @@ class VaderGpa6Tests(MockBusTests):
     def test_restore_with_failed_final_read_leaves_reload_available(self):
         self.open_editor()
         editor = self.editor
-        editor.gpa6Controller.chooseFile(editor.revision, self.url, False)
+        self.owner.chooseFile(self.owner.revision, self.url, False)
         until(lambda: not editor.busy)
-        editor.gpa6Controller.settings.gpa6Settings.write("sleep_time", 54)
+        self.owner.settings.gpa6Settings.write("sleep_time", 54)
         until(lambda: not editor.busy)
-        editor.gpa6Controller.chooseFile(editor.revision, self.url, True)
+        self.owner.chooseFile(self.owner.revision, self.url, True)
         until(lambda: not editor.busy)
-        self.assertTrue(editor.gpa6Controller.restoreInfo)
+        self.assertTrue(self.owner.restoreInfo)
         self.vader.history = deque()
-        snapshot = vader5.snapshot
+        snapshot = gpa6_capture.read
 
         def lose_final_read(ctrl, **kwargs):
             if any(cmd == 0xa0 for cmd, _ in self.vader.history):
                 raise gpa6.ReplyTimeout("lost read")
             return snapshot(ctrl, **kwargs)
 
-        with patch.object(vader5, "snapshot", lose_final_read):
-            editor.gpa6Controller.restore(editor.revision)
+        with patch.object(gpa6_capture, "read", lose_final_read):
+            self.owner.restore(self.owner.revision)
             until(lambda: not editor.busy)
-        self.assertIn("lost read", editor.message)
+        self.assertIn("lost read", self.owner.message)
         self.assertEqual(sum(cmd == 0xa0 for cmd, _ in self.vader.history), 1)
-        self.assertFalse(editor.gpa6Controller.restoreInfo)
-        self.assertTrue(editor.reloadRequired and editor.canReload)
+        self.assertFalse(self.owner.restoreInfo)
+        self.assertTrue(self.owner.reloadRequired and self.owner.canReload)
         self.assertFalse(editor.editable)
-        editor.gpa6Controller.reload(editor.revision)
+        self.owner.reload(self.owner.revision)
         until(lambda: not editor.busy)
-        self.assertTrue(editor.editable, editor.message)
+        self.assertTrue(editor.editable, self.owner.message)
         self.assertEqual(editor.gpa6Config.blocks(), vader_packages.load_config(self.output).blocks())
 
     def test_record_uses_chosen_free_id_and_rejects_collision_before_capture(self):
@@ -1563,7 +1564,7 @@ class VaderGpa6Tests(MockBusTests):
         with patch("flydigi.drivers.gpa6_live.record", return_value=pair) as capture:
             self.live.start("record", self.live.prepareRecording())
             self.assertFalse(editor.busy)
-            self.assertIn("already used", editor.message)
+            self.assertIn("already used", self.owner.message)
             capture.assert_not_called()
             macros.newId = 33
             self.live.start("record", self.live.prepareRecording())
@@ -1583,10 +1584,10 @@ class VaderGpa6Tests(MockBusTests):
         with patch("flydigi.drivers.gpa6_live.record", return_value=steps):
             self.live.start("record", self.live.prepareRecording())
             until(lambda: not editor.busy)
-        self.assertIn("Review the recorded draft", editor.message)
+        self.assertIn("Review the recorded draft", self.owner.message)
         editor.gpa6.macros.discard()
-        self.assertFalse(editor.dirty)
-        self.assertEqual(editor.message, "")
+        self.assertFalse(self.owner.dirty)
+        self.assertEqual(self.owner.message, "")
 
     def test_rejected_recording_reports_the_editor_error_without_a_success_message(self):
         self.open_editor()
@@ -1597,10 +1598,10 @@ class VaderGpa6Tests(MockBusTests):
             with self.subTest(steps=len(steps)), patch("flydigi.drivers.gpa6_live.record", return_value=steps):
                 self.live.start("record", self.live.prepareRecording())
                 until(lambda: not editor.busy)
-                self.assertFalse(editor.dirty)
+                self.assertFalse(self.owner.dirty)
                 self.assertTrue(editor.gpa6.macros.error)
-                self.assertIn(editor.gpa6.macros.error, editor.message)
-                self.assertNotIn("Review the recorded draft", editor.message)
+                self.assertIn(editor.gpa6.macros.error, self.owner.message)
+                self.assertNotIn("Review the recorded draft", self.owner.message)
                 self.assertEqual(editor.gpa6Config.blocks(), before)
 
     def test_cancel_during_setup_ignores_late_recorder_readiness(self):
@@ -1622,14 +1623,14 @@ class VaderGpa6Tests(MockBusTests):
             self.assertFalse(self.live.ready)
             self.live.stop(self.live.operation)
             until(lambda: not editor.busy)
-            self.assertIn("cancelled before capture", editor.message)
+            self.assertIn("cancelled before capture", self.owner.message)
             self.live.start("record", self.live.prepareRecording())
             self.live.recording_ready(request)
             self.assertFalse(self.live.ready)
             self.live.stop(self.live.operation)
             until(lambda: not editor.busy)
         self.assertFalse(any(states))
-        self.assertFalse(editor.dirty)
+        self.assertFalse(self.owner.dirty)
 
     def test_record_stop_produces_an_unbound_draft_and_vibration_stops_when_switching(self):
         self.open_editor()
@@ -1640,7 +1641,7 @@ class VaderGpa6Tests(MockBusTests):
         stopped = threading.Event()
 
         def run(ctrl, *, driver, expected_uid, expected_slot, stop, seconds, ready=None):
-            self.assertEqual(driver, editor.gpa6Controller.driver)
+            self.assertEqual(driver, self.owner.driver)
             self.assertEqual(seconds, 30)
             self.assertIs(ctrl, self.vader)
             self.assertEqual((expected_uid, expected_slot), (self.vader.uid, 2))
@@ -1655,14 +1656,14 @@ class VaderGpa6Tests(MockBusTests):
             self.live.start("record", self.live.prepareRecording())
             until(lambda: started.is_set() and self.live.ready)
             self.assertEqual(self.live.running, "record")
-            editor.gpa6Controller.switch(3, editor.revision)
+            self.owner.switch(3, self.owner.revision)
             self.assertEqual(editor.slot, 3)
             self.live.stop(self.live.operation)
             until(lambda: not editor.busy)
             self.assertTrue(stopped.is_set())
             self.assertFalse(self.live.ready)
-            self.assertTrue(editor.gpa6.macros.draftDirty, editor.message)
-            self.assertIn("Review the recorded draft", editor.message)
+            self.assertTrue(editor.gpa6.macros.draftDirty, self.owner.message)
+            self.assertIn("Review the recorded draft", self.owner.message)
             self.assertEqual(editor.gpa6.macros.stepCount, 2)
             self.assertFalse(editor.gpa6Config.mapping.macros())
             editor.gpa6.macros.commit()
@@ -1681,7 +1682,7 @@ class VaderGpa6Tests(MockBusTests):
             until(started.is_set)
             self.picker.select(0)
             until(stopped.is_set)
-            self.assertFalse(editor.loaded)
+            self.assertFalse(self.owner.loaded)
             self.assertFalse(self.live.running)
         self.assertFalse(any(cmd in (0xa2, 0xa4, 0xa7, 0x53) for cmd, _ in self.vader.history))
 
@@ -1760,12 +1761,12 @@ class VaderGpa6Tests(MockBusTests):
             self.app.selectDevice(0, False)
             self.assertEqual(prompts, [(selector, False)])
             self.assertEqual(self.picker.pad, original)
-            self.assertTrue(self.editor.lightingDirty)
+            self.assertTrue(self.owner.lightingDirty)
             self.app.confirmPad(selector, False, self.app.draftRevision)
             until(lambda: not self.app.selection.pending_selections)
             self.assertEqual(self.picker.pad, selector)
             self.assertTrue(self.app.dsmode.running)
-            self.assertFalse(self.app.padReady or self.editor.loaded or self.app.dsmode.canStart)
+            self.assertFalse(self.app.padReady or self.owner.loaded or self.app.dsmode.canStart)
             self.assertEqual(self.app.thread.worker.executor._selector, "")
             self.assertEqual(self.desktop.value("desktop/lastPad"), original)
 
@@ -2185,7 +2186,7 @@ class DesktopBacklogTests(MockBusTests):
         self.addCleanup(env.stop)
         self.configure(("k6", "k6"), (True, True))
         self.launch()
-        self.library = self.app.apexLibrary
+        self.library = self.app.profile.gpa6.library
         self.selector = self.app.devices.pad
         self.pad = mock.instance("mock:pad0")
 

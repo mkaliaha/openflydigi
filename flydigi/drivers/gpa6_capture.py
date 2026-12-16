@@ -86,8 +86,10 @@ def qualify(ctrl: Any, driver: Driver, *, expected_uid: str | None = None,
     return Reader(protocol, uid, found, versions)
 
 
-def read(ctrl: Any, *, expected_uid: str | None, driver: Driver, schema: str,
+def read(ctrl: Any, *, expected_uid: str | None, driver: Driver,
          recheck_info: bool = True, operation: Operation | None = None) -> Capture:
+    if driver is Driver.VADER5 and expected_uid is None:
+        raise identity.WrongDevice("Expected the selected Vader 5 Pro UUID")
     if operation is not None and (expected_uid is None or not valid_uid(expected_uid, driver)):
         raise identity.WrongDevice("Expected a full device identity")
     with ctrl.claim(timeout=0):
@@ -95,7 +97,10 @@ def read(ctrl: Any, *, expected_uid: str | None, driver: Driver, schema: str,
         if operation is not None and expected_uid is not None:
             verified_target(ctrl, reader.found, reader.uid, driver=driver, expected_uid=expected_uid,
                             operation=operation, versions=reader.versions)
-        capture = _read_snapshot(reader, schema, recheck_info)
+        model = "vader5" if driver is Driver.VADER5 else "apex6"
+        capture = _read_snapshot(reader, f"openflydigi.{model}.snapshot.v1", recheck_info)
+        if driver is Driver.VADER5 and any(not block["length"] for block in capture["blocks"].values()):
+            raise gpa6.ProtocolError("empty Vader 5 Pro configuration block")
         capture["mock"] = bus.is_mock(getattr(ctrl, "path", ""))
         return capture
 

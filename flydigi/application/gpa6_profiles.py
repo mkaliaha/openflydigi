@@ -12,6 +12,7 @@ from ..domain import builds, models, vader5
 from ..domain.devices import Driver, Observation, Operation, driver_for, support
 from ..domain.gpa6_plan import plan_blocks
 from ..domain.gpa6_profile import Plan, RestoreScope, Snapshot
+from ..domain.vader5_profile import Profile as VaderProfile
 
 
 def _check_edit(before: Snapshot, after: Snapshot, permitted: tuple[int, ...]) -> None:
@@ -159,22 +160,70 @@ def draft(driver: Driver, snapshot: Snapshot) -> profiles.ProfileConfig | vader5
     raise ValueError("Expected a GPA6 profile driver")
 
 
+def _apex_transfer(current: profiles.ProfileConfig, wanted: profiles.ProfileConfig, *,
+                   portable: bool) -> None:
+    """Check Apex editions and the one compatible XMUL protocol upgrade."""
+    origin, target = wanted.source, current.source
+    if "mock" in origin and origin["mock"] != target.get("mock"):
+        raise ProtocolError("Cannot transfer profiles between mock and physical controllers")
+    source_type, target_type = origin["device_type"], target["device_type"]
+    siblings = source_type in models.APEX6_PRO_SKUS and target_type in models.APEX6_PRO_SKUS
+    if source_type != target_type and not (portable and siblings):
+        raise ProtocolError("backup device_type is incompatible with the selected controller")
+    old, new = origin["format_versions"], target["format_versions"]
+    if old != new and not (old == [22, 19, 10] and new == [25, 110, 10]):
+        raise ProtocolError("backup format_versions is incompatible with the selected controller")
+    # IMU, lighting, trigger haptics/vibration and grip technology affect profiles.
+    if (origin["features_raw"] ^ target["features_raw"]) & 0xb3:
+        raise ProtocolError("backup capabilities are incompatible with the selected controller")
+
+
+def plan_profile(scope: RestoreScope, baseline: Snapshot, candidate: Snapshot, *,
+                 save: bool = False, restore: bool = True) -> Plan:
+    """Check a complete backup or project a portable profile onto the active slot."""
+    if not isinstance(scope, RestoreScope):
+        raise ValueError("Unknown GPA6 restore scope")
+    if scope.full:
+        return _plan_slot(scope.driver, baseline, candidate, save=save, include_globals=True,
+                          restore=scope if restore else None)
+
+    current = draft(scope.driver, baseline)
+    current.validate()
+    wanted: profiles.ProfileConfig | vader5.Config
+    if isinstance(current, vader5.Config):
+        wanted = VaderProfile.thaw(candidate).project(current)
+    else:
+        wanted = profiles.ProfileConfig.thaw(candidate)
+        wanted.validate()
+        _apex_transfer(current, wanted, portable=restore)
+        bind_mapping(current, wanted, review_unchanged=True, restore=scope if restore else None)
+        wanted.observed_global = current.observed_global
+        wanted.source = current.source
+        wanted.cfg_id = wanted.mapping.cfg_id = baseline.slot
+    wanted.validate()
+    return plan_blocks(baseline, wanted.freeze(), save=save)
+
+
 def plan_active(driver: Driver, edit: EditorWrite | BatchWrite) -> Plan:
     """Apply the same reviewed edit contract to any qualified live loader."""
-    before, after = edit.baseline, edit.candidate
+    return _plan_slot(driver, edit.baseline, edit.candidate, save=edit.save,
+                      include_globals=isinstance(edit, BatchWrite) and edit.edit_globals,
+                      lighting=isinstance(edit, EditorWrite) and edit.lighting)
+
+
+def _plan_slot(driver: Driver, before: Snapshot, after: Snapshot, *, save: bool,
+               include_globals: bool, lighting: bool = False, restore: RestoreScope | None = None) -> Plan:
+    """Active edits and full backups must already belong to this controller and slot."""
     current, wanted = draft(driver, before), draft(driver, after)
     current.validate()
     wanted.validate()
-    include_globals = isinstance(edit, BatchWrite) and edit.edit_globals
     if include_globals:
         check_full_source(before, after)
-    lighting = isinstance(edit, EditorWrite) and edit.lighting
-    bind_mapping(current, wanted, review_unchanged=edit.save or not (lighting or include_globals))
+    bind_mapping(current, wanted, review_unchanged=save or not (lighting or include_globals), restore=restore)
     if wanted.mapping.blob != after.block(5):
         wanted.validate()
         after = wanted.freeze()
-    triggers = rules.from_info(current.source).triggers(current.source["features_raw"])
-    return plan_blocks(before, after, triggers=triggers, save=edit.save, allow_globals=include_globals)
+    return plan_blocks(before, after, save=save, allow_globals=include_globals)
 
 
 @dataclass(frozen=True)

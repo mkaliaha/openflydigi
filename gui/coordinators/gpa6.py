@@ -66,6 +66,18 @@ class Gpa6Controller(QObject):
         self._available = lambda: True
         self.settings = None
 
+    def connect_worker(self, worker):
+        self.settings.connect_worker(worker)
+        self.live.connect_worker(worker)
+        self.requested.connect(worker.gpa6_job)
+        self.previewRequested.connect(worker.preview_backup)
+        worker.backup_previewed.connect(self.previewed)
+        worker.gpa6_finished.connect(self.finished)
+        library = self.profile.library
+        library.requested.connect(worker.profile_library)
+        worker.library_finished.connect(library.receive)
+        worker.gpa6_finished.connect(library.settled)
+
     def bind_editors(self, settings, lights):
         """Project the same session into both controls and the profile editor."""
         lights.controller = self

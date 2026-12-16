@@ -32,18 +32,19 @@ class VaderButtonTests(MockBusTests):
         self.launch()
         self.assertEqual(self.app.profile.gpa6Buttons.fixedLongPress, 0)
         self.editor = self.app.vader5
+        self.owner = self.editor.gpa6Controller
         self.app.devices.select(1)
-        self.editor.gpa6Controller.reload(self.editor.revision)
+        self.owner.reload(self.owner.revision)
         until(lambda: not self.editor.busy)
-        self.assertTrue(self.editor.editable, self.editor.message)
+        self.assertTrue(self.editor.editable, self.owner.message)
         self.buttons = self.editor.gpa6.buttons
         self.buttons.source = self.buttons.sourceNames.index("C")
 
     def load_mapping(self, mapping):
         self.pad.configs[0][5] = bytes(mapping.blob)
-        self.editor.gpa6Controller.reload(self.editor.revision)
+        self.owner.reload(self.owner.revision)
         until(lambda: not self.editor.busy)
-        self.assertTrue(self.editor.editable, self.editor.message)
+        self.assertTrue(self.editor.editable, self.owner.message)
 
     def test_stuck_outputs_refused_in_either_edit_order(self):
         b = self.buttons
@@ -242,15 +243,15 @@ class VaderButtonTests(MockBusTests):
                     struct.pack("<BBBxxH", event, 0, button, ms) for event, button, ms in events)
                 blob = blocks.wrap_blob(data[:start] + record + data[end:])
                 self.pad.configs[slot - 1][5] = self.pad.stored_configs[slot - 1][5] = blob
-                self.editor.gpa6Controller.switch(slot - 1, self.editor.revision)
+                self.owner.switch(slot - 1, self.owner.revision)
                 until(lambda: not self.editor.busy)
-                self.assertEqual(self.editor.slot, slot, self.editor.message)
+                self.assertEqual(self.editor.slot, slot, self.owner.message)
                 self.assertTrue(self.editor.editable)
                 saved = backup.unpack_config(backup.pack_config(self.editor.gpa6Config))
                 self.assertEqual(saved.blocks()[5], blob)
                 self.assertIn(reason, m.playbackWarning)
                 self.buttons.doublePress = 350
-                self.editor.gpa6Controller.write(lighting=False, save=True, revision=self.editor.revision)
+                self.owner.write(lighting=False, save=True, revision=self.owner.revision)
                 until(lambda: not self.editor.busy)
                 self.assertEqual(self.pad.ram(5), xmul.timing(blob, double_ms=350))
                 m.duplicate(1)
@@ -263,13 +264,13 @@ class VaderButtonTests(MockBusTests):
                 self.assertIn(reason, m.playbackWarning)
                 self.assertTrue(m.canCommit, m.validation)
                 m.commit()
-                self.editor.gpa6Controller.write(lighting=False, save=True, revision=self.editor.revision)
+                self.owner.write(lighting=False, save=True, revision=self.owner.revision)
                 until(lambda: not self.editor.busy)
                 result = xmul.MappingConfig(self.pad.ram(5))
                 self.assertEqual(result.macro(0), saved.mapping.macro(0))
                 self.assertEqual(result.macro(1)["steps"][-1]["delay"], 1 + result.macro(0)["steps"][-1]["delay"])
         # A capped recording remains repairable.
-        self.editor.gpa6Controller.switch(1, self.editor.revision)
+        self.owner.switch(1, self.owner.revision)
         until(lambda: not self.editor.busy)
         m.step = 31
         m.removeStep()
@@ -295,11 +296,11 @@ class VaderButtonTests(MockBusTests):
             self.assertFalse(m.draftDirty)
             if i == 0:
                 self.assertTrue(self.editor.gpa6.mappingIssue)
-                self.editor.gpa6Controller.write(lighting=False, save=True, revision=self.editor.revision)
+                self.owner.write(lighting=False, save=True, revision=self.owner.revision)
                 self.assertFalse(self.editor.busy)
                 self.assertEqual(self.pad.ram(5), mapping.blob)
         self.assertFalse(self.editor.gpa6.mappingIssue)
-        self.editor.gpa6Controller.write(lighting=False, save=True, revision=self.editor.revision)
+        self.owner.write(lighting=False, save=True, revision=self.owner.revision)
         until(lambda: not self.editor.busy)
         saved = xmul.MappingConfig(self.pad.ram(5))
         for i, key in enumerate(("m1", "m2")):
@@ -318,7 +319,7 @@ class VaderButtonTests(MockBusTests):
         m.current = m.step = 1
         for add in (m.duplicate, m.create):
             add(2)
-            self.assertIn("refused", self.editor.message)
+            self.assertIn("refused", self.owner.message)
             self.assertEqual((m.current, m.step), (1, 1))
         b.source = b.sourceNames.index("C")
         b.action = 1
@@ -327,7 +328,7 @@ class VaderButtonTests(MockBusTests):
         t.zone = 0
         t.addZone()
         self.assertEqual(t.zone, 0)
-        self.assertFalse(self.editor.dirty)
+        self.assertFalse(self.owner.dirty)
         self.assertEqual(self.editor.gpa6Config.mapping.blob, mapping.blob)
         b.source = b.sourceNames.index("M1")
         b.resetButton()
@@ -360,7 +361,7 @@ class VaderButtonTests(MockBusTests):
             self.assertEqual(b.field(0)["storedLabel"], name)
             self.assertNotIn(name, b.field(0)["choices"])
             self.assertIn(name, b.field(0)["warning"])
-        self.assertFalse(self.editor.dirty)
+        self.assertFalse(self.owner.dirty)
         self.assertEqual(mapping.blob, self.editor.gpa6Config.mapping.blob)
         for index, field, value in ((0, 1, 2), (1, 1, 65530), (2, 0, 0), (3, 0, 1)):
             b.action = index
@@ -407,7 +408,7 @@ class VaderButtonTests(MockBusTests):
             b.target = b.targetNames.index(f"{mode} Shift layer")
             sticks.target = sticks.targetNames.index(f"{side} trigger")
             triggers.target = triggers.targetNames.index(f"{side} stick")
-            self.editor.gpa6Controller.write(lighting=False, save=True, revision=self.editor.revision)
+            self.owner.write(lighting=False, save=True, revision=self.owner.revision)
             until(lambda: not self.editor.busy)
             saved = xmul.MappingConfig(self.pad.stored_configs[0][5])
             self.assertEqual(saved.activators("c")[0]["target"], dict(type=f"layer_{mode.lower()}", layer_id=3))
@@ -435,7 +436,7 @@ class VaderButtonTests(MockBusTests):
             m.target = m.targetNames.index("Right trigger")
             self.assertEqual(m.fields[0]["value"], value)
         m.commit()
-        self.editor.gpa6Controller.write(lighting=False, save=True, revision=self.editor.revision)
+        self.owner.write(lighting=False, save=True, revision=self.owner.revision)
         until(lambda: not self.editor.busy)
         saved = xmul.MappingConfig(self.pad.stored_configs[0][5])
         for action in (saved.activators("c")[0], saved.stick_zones("left")["zones"][0],
@@ -450,15 +451,15 @@ class VaderButtonTests(MockBusTests):
         tilt.setFlag("invert_x", True)
         mouse.setChoice("source", "left_stick")
         mouse.setFlag("suspend_native_output", True)
-        self.editor.gpa6Controller.write(lighting=False, save=True, revision=self.editor.revision)
+        self.owner.write(lighting=False, save=True, revision=self.owner.revision)
         until(lambda: not self.editor.busy)
         saved = self.pad.stored_configs[0][5]
         tilt.active = mouse.active = False
         tilt.active = mouse.active = True
         self.assertEqual(self.editor.gpa6Config.mapping.blob, saved)
-        self.assertFalse(self.editor.dirty)
+        self.assertFalse(self.owner.dirty)
         tilt.active = mouse.active = False
-        self.editor.gpa6Controller.write(lighting=False, save=True, revision=self.editor.revision)
+        self.owner.write(lighting=False, save=True, revision=self.owner.revision)
         until(lambda: not self.editor.busy)
         self.assertEqual(xmul.MappingConfig(self.pad.stored_configs[0][5]).mapping_features(), {})
         tilt.active = mouse.active = True
@@ -466,7 +467,7 @@ class VaderButtonTests(MockBusTests):
         self.assertEqual(mouse.settings["source"], "right_stick")
         mouse.setChoice("source", "left_stick")
         mouse.active = False
-        self.editor.gpa6Controller.switch(1, self.editor.revision)
+        self.owner.switch(1, self.owner.revision)
         until(lambda: not self.editor.busy)
         self.assertEqual(self.editor.slot, 2)
         mouse.active = True
@@ -489,9 +490,9 @@ class VaderButtonTests(MockBusTests):
         self.assertEqual(self.buttons.fixedLongPress, 300)
         self.assertEqual(self.buttons.longPress, 725)
         self.buttons.longPress = 120
-        self.assertFalse(self.editor.dirty)
+        self.assertFalse(self.owner.dirty)
         self.buttons.doublePress = 170
-        self.editor.gpa6Controller.write(lighting=False, save=False, revision=self.editor.revision)
+        self.owner.write(lighting=False, save=False, revision=self.owner.revision)
         until(lambda: not self.editor.busy)
         header = blocks.mapping_header(self.pad.ram(5))
         self.assertEqual((header["long_press_ms"], header["double_press_ms"]), (725, 170))
@@ -518,20 +519,20 @@ class VaderButtonTests(MockBusTests):
         saved.mapping.set_activators("c", [{"type": "toggle", "target": key} for key in "abx"])
         path = self.bus.with_name("backup.json")
         backup.export_config(path, saved)
-        self.editor.gpa6Controller.chooseFile(self.editor.revision, QUrl.fromLocalFile(str(path)), True)
+        self.owner.chooseFile(self.owner.revision, QUrl.fromLocalFile(str(path)), True)
         until(lambda: not self.editor.busy)
-        self.assertIn("leave an output held", self.editor.gpa6Controller.restoreInfo)
-        self.assertIn("repeated presses", self.editor.gpa6Controller.restoreInfo)
-        self.editor.gpa6Controller.cancelRestore()
+        self.assertIn("leave an output held", self.owner.restoreInfo)
+        self.assertIn("repeated presses", self.owner.restoreInfo)
+        self.owner.cancelRestore()
         entry = vader5_library.Library().add(saved)
-        self.editor.library.refresh()
-        until(lambda: not self.editor.library.busy)
-        review = self.editor.library.reviewRestore("uid:" + self.pad.uid, 0, entry)
-        warnings = self.editor.library.reviewWarnings(review)
+        self.editor.gpa6.library.refresh()
+        until(lambda: not self.editor.gpa6.library.busy)
+        review = self.editor.gpa6.library.reviewRestore("uid:" + self.pad.uid, 0, entry)
+        warnings = self.editor.gpa6.library.reviewWarnings(review)
         self.assertIn("leave an output held", warnings)
         self.assertIn("repeated presses", warnings)
-        self.editor.library.restore(review)
-        until(lambda: not self.editor.busy and not self.editor.library.busy)
+        self.editor.gpa6.library.restore(review)
+        until(lambda: not self.editor.busy and not self.editor.gpa6.library.busy)
         self.assertEqual(self.editor.gpa6Config.mapping.macro(0), saved.mapping.macro(0))
         self.buttons.source = self.buttons.sourceNames.index("C")
         self.assertEqual(len(self.buttons.actionNames), 3)

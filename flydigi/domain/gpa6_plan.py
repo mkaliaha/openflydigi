@@ -4,7 +4,7 @@
 """Plan reversible changes between validated, destination-bound GPA6 snapshots."""
 from __future__ import annotations
 
-from ..codecs.gpa6 import blocks, feedback
+from ..codecs.gpa6 import blocks, feedback, rules
 from ..codecs.gpa6.motors import MotorConfig, SIDES
 from ..codecs.gpa6.rules import Triggers as Triggers
 from ..codecs.gpa6.wire import ProtocolError
@@ -26,9 +26,12 @@ def _globals(current: bytes, wanted: bytes) -> list[Step]:
     return steps
 
 
-def plan_blocks(before: Snapshot, wanted: Snapshot, *, triggers: Triggers,
+def plan_blocks(before: Snapshot, wanted: Snapshot, *, triggers: Triggers | None = None,
                 save: bool, allow_globals: bool = False) -> Plan:
     """Reject opaque changes and prove each intermediate step can be reversed."""
+    if triggers is None:
+        info = before.source()
+        triggers = rules.from_info(info).triggers(info["features_raw"])
     old, new = before.blocks(), wanted.blocks()
     steps: list[Step] = []
     if allow_globals:

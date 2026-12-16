@@ -2,9 +2,8 @@
 # SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
 # SPDX-License-Identifier: MIT
 
-"""One global field on a synthetic Apex, with an independent settings record."""
+"""Verify the full GPA6 recovery backup and guarded rollback for a single global field."""
 from collections import deque
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -17,12 +16,12 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from flydigi import gpa6, identity
-from flydigi.application.settings import PendingSettings, SettingCancelled, SettingChange, set_setting
+from flydigi.application.settings import PendingSettings, SettingChange, set_setting
 from flydigi.domain.devices import SettingsRoute
 from flydigi.drivers import journal
-from flydigi.drivers.settings import ApexSettings
+from tests.apex6_cli import settings_port
 from flydigi.mock.apex6 import FakeApex6
-from flydigi.storage import apex6, gpa6_settings, packages
+from flydigi.storage import apex6, packages
 
 
 class PendingSettingsTests(unittest.TestCase):
@@ -56,13 +55,13 @@ class GlobalRecoveryTests(unittest.TestCase):
         home = patch.dict(os.environ, XDG_DATA_HOME=directory.name)
         home.start()
         self.addCleanup(home.stop)
-        self.root = Path(directory.name) / "openflydigi/apex6/settings-recovery"
+        self.root = Path(directory.name) / "openflydigi/apex6/recovery"
         self.pad = FakeApex6()
         self.retired = Event()
 
-    def change(self, value=False, *, publisher=gpa6_settings.publish_recovery):
+    def change(self, value=False, *, publisher=apex6.publish_recovery):
         change = SettingChange(self.pad.uid, "quick_switch", value)
-        return set_setting(change, ApexSettings(self.pad, cancelled=self.retired, publish_recovery=publisher))
+        return set_setting(change, settings_port(self.pad, cancelled=self.retired, publish_recovery=publisher))
 
     def mutations(self):
         return [(cmd, data) for cmd, data in self.pad.history if cmd not in (1, 4, 7, 0xa1, 0xa3)]
@@ -78,7 +77,7 @@ class GlobalRecoveryTests(unittest.TestCase):
 
                 def publish(record):
                     self.assertFalse(self.mutations())
-                    paths.append(gpa6_settings.publish_recovery(record))
+                    paths.append(apex6.publish_recovery(record))
                     self.assertFalse(self.mutations())
                     return paths[-1]
 
@@ -93,24 +92,23 @@ class GlobalRecoveryTests(unittest.TestCase):
                 self.assertEqual(doc["source"]["device_type"], sku)
                 self.assertEqual(doc["source"]["firmware"][0], firmware)
                 self.assertEqual(doc["source"]["format_versions"], list(self.pad.versions))
-                self.assertEqual(doc["setting"], "quick_switch")
-                self.assertIs(doc["settings"]["quick_switch"], True)
-                self.assertEqual(doc["global_hex"], before.hex())
-                self.assertEqual(doc["global_sha256"], hashlib.sha256(before).hexdigest())
+                backup = apex6.load_backup(path)
+                self.assertIs(backup.settings()["quick_switch"], True)
+                self.assertEqual(backup.observed_global, before)
+                self.assertEqual(backup.blocks(), {ram: self.pad.ram(ram) for ram in (4, 5, 6)})
                 with self.assertRaises(ValueError):
                     apex6.load_config(path)
                 self.assertFalse(apex6.Library().list())
                 self.assertTrue(result.confirmed)
                 self.assertFalse(result.save_acknowledged)
                 self.assertEqual(self.mutations(), [(0xa0, b"\x14\0")])
-                self.assertEqual({p[1] for cmd, p in self.pad.history if cmd == 0xa3}, {1})
+                self.assertEqual({p[1] for cmd, p in self.pad.history if cmd == 0xa3}, {1, 4, 5, 6})
 
-    def test_noop_and_command_line_defaults_never_create_a_file(self):
-        self.assertTrue(self.change(True).confirmed)
-        self.assertFalse(self.mutations())
-        result = set_setting(SettingChange(self.pad.uid, "quick_switch", False), ApexSettings(self.pad))
+    def test_noop_never_creates_a_recovery_file(self):
+        result = self.change(True)
+        self.assertTrue(result.confirmed)
         self.assertIsNone(result.recovery_path)
-        self.assertFalse(self.root.exists())
+        self.assertFalse(self.mutations() or self.root.exists())
 
     def test_unrestorable_field_and_unknown_format_refuse_before_publication(self):
         for reason in ("format", "field"):
@@ -140,7 +138,7 @@ class GlobalRecoveryTests(unittest.TestCase):
                 self.retired.clear()
 
                 def changed(record):
-                    path = gpa6_settings.publish_recovery(record)
+                    path = apex6.publish_recovery(record)
                     if reason == "setting":
                         self.pad.global_data[6] = 0
                     elif reason == "unrelated":
@@ -155,22 +153,24 @@ class GlobalRecoveryTests(unittest.TestCase):
                         self.retired.set()
                     return path
 
-                with self.assertRaises((gpa6.ReloadRequired, identity.WrongDevice, SettingCancelled)):
-                    self.change(publisher=changed)
+                if reason == "retired":
+                    with self.assertRaisesRegex(gpa6.ProtocolError, "cancelled before transmission"):
+                        self.change(publisher=changed)
+                else:
+                    with self.assertRaises((gpa6.ReloadRequired, identity.WrongDevice)):
+                        self.change(publisher=changed)
                 self.assertFalse(self.mutations())
 
-    def test_unknown_switch_is_never_projected_to_a_false_recovery_value(self):
+    def test_unknown_switch_is_preserved_byte_for_byte_in_recovery(self):
         self.pad.global_data[41] = 2
         record = self.change().recovery_path
-        doc = json.loads(record.read_bytes())
-        self.assertNotIn("stick_center_auto_adjust", doc["settings"])
-        self.assertEqual(bytes.fromhex(doc["global_hex"])[41], 2)
+        self.assertEqual(apex6.load_backup(record).observed_global[41], 2)
 
     def test_invalid_global_prefix_refuses_the_record_and_write(self):
         ram = self.pad.ram
         for prefix in (b"\x02\0", b"\x01\x04", b"\x01\x02"):
             with self.subTest(prefix=prefix):
-                with patch.object(self.pad, "ram", lambda number: prefix + ram(number)[2:]):
+                with patch.object(self.pad, "ram", lambda number: prefix + ram(1)[2:] if number == 1 else ram(number)):
                     with self.assertRaises(gpa6.ReloadRequired):
                         self.change()
                 self.assertFalse(self.mutations() or self.root.exists())
