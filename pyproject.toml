@@ -66,6 +66,7 @@ files = [
     "gui/qml/components/Gpa6Gyro.qml",
     "gui/qml/components/Gpa6Sticks.qml",
     "gui/qml/components/Gpa6Slots.qml",
+    "gui/qml/components/Gpa6DeviceCard.qml",
     "gui/qml/components/Gpa6Triggers.qml",
     "gui/qml/components/Gpa6Backups.qml",
     "gui/qml/components/LightingEditorCard.qml",

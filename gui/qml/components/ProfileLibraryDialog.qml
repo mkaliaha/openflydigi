@@ -14,10 +14,13 @@ Kirigami.Dialog {
     id: library
     objectName: "profileLibraryDialog"
     title: "Profile library"
-    standardButtons: Kirigami.Dialog.Close
-    preferredWidth: Kirigami.Units.gridUnit * 29
+    standardButtons: Kirigami.Dialog.NoButton
+    preferredWidth: Kirigami.Units.gridUnit * 28
+    padding: Kirigami.Units.largeSpacing + Kirigami.Units.smallSpacing
 
     readonly property var entry: App.library.entries[entries.currentIndex] ?? ({})
+    readonly property string familyName: App.library.families[App.library.familyIndex] ?? ""
+
     // A native file picker may still deliver its result after close().
     // Keep each request pinned to the original library and controller.
     function retireRequests() {
@@ -48,69 +51,180 @@ Kirigami.Dialog {
     }
 
     ColumnLayout {
-        spacing: Kirigami.Units.smallSpacing
+        spacing: Kirigami.Units.largeSpacing
 
-        Controls.ComboBox {
-            id: family
-            objectName: "libraryFamily"
-            Layout.fillWidth: true
+        RowLayout {
+            visible: App.library.slot > 0
+            spacing: Kirigami.Units.largeSpacing
+            Kirigami.Icon {
+                source: "input-gaming"
+                implicitWidth: Kirigami.Units.iconSizes.smallMedium
+                implicitHeight: width
+            }
+            Kirigami.Heading {
+                level: 4
+                Layout.fillWidth: true
+                Layout.preferredWidth: 0
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                text: App.devices.currentLabel + " · Profile " + App.library.slot
+            }
+        }
+
+        RowLayout {
+            visible: App.library.slot > 0
+            spacing: Kirigami.Units.largeSpacing
+            Controls.TextField {
+                id: name
+                objectName: "libraryBackupName"
+                Layout.fillWidth: true
+                Accessible.name: "Backup name"
+                placeholderText: "Backup name (optional)"
+                maximumLength: 120
+                enabled: App.library.canBackup && !App.library.busy
+            }
+            Controls.Button {
+                objectName: "libraryBackup"
+                text: "Back up active slot"
+                icon.name: "document-save-as"
+                enabled: App.library.canBackup && !App.library.busy
+                onClicked: App.library.backup(App.library.epoch, name.text)
+            }
+        }
+
+        RowLayout {
             visible: App.library.canChoose
-            enabled: !App.library.busy
-            Accessible.name: "Controller family"
-            wheelEnabled: false
-            model: App.library.families
-            Binding on currentIndex { value: App.library.familyIndex; restoreMode: Binding.RestoreNone }
-            onActivated: index => App.library.selectFamily(index)
+            spacing: Kirigami.Units.largeSpacing
+            Controls.Label { text: "Controller family" }
+            Controls.ComboBox {
+                id: family
+                objectName: "libraryFamily"
+                Layout.fillWidth: true
+                enabled: !App.library.busy
+                Accessible.name: "Controller family"
+                wheelEnabled: false
+                model: App.library.families
+                Binding on currentIndex { value: App.library.familyIndex; restoreMode: Binding.RestoreNone }
+                onActivated: index => App.library.selectFamily(index)
+            }
         }
+
         Controls.Label {
             Layout.fillWidth: true
-            font.bold: true
-            visible: !family.visible
-            text: App.library.families[App.library.familyIndex] ?? ""
-        }
-        Controls.Label {
-            Layout.fillWidth: true
-            Layout.preferredWidth: Kirigami.Units.gridUnit * 26
+            Layout.preferredWidth: 0
             wrapMode: Text.Wrap
-            visible: text !== ""
-            text: App.library.note
+            color: Kirigami.Theme.disabledTextColor
+            visible: App.library.slot === 0
+            text: "Connect a compatible controller and load its active profile to back up or restore."
         }
-        Controls.Label { text: "Saved profiles"; font.bold: true }
-        Controls.ComboBox {
-            id: entries
-            objectName: "libraryEntries"
+
+        Kirigami.InlineMessage {
             Layout.fillWidth: true
-            wheelEnabled: false
-            model: App.library.entries
-            textRole: "label"
-            enabled: count > 0 && !App.library.busy
-            displayText: count > 0 ? currentText : "No saved profiles"
+            visible: App.library.dirty
+            type: Kirigami.MessageType.Warning
+            text: "Backups read the slot on the controller. Apply or discard your pending edits before restoring."
         }
-        Controls.Label {
+
+        Kirigami.Separator {
             Layout.fillWidth: true
-            wrapMode: Text.WrapAnywhere
-            textFormat: Text.PlainText
-            text: library.entry.error || (library.entry.source
-                  ? "Profile " + (library.entry.source.slot + 1) + " · " + library.entry.source.uid
-                    + (library.entry.source.mock ? " · Simulated" : "")
-                    + "\nCaptured " + library.entry.source.captured_at : "")
-            visible: text !== ""
+            Layout.topMargin: Kirigami.Units.smallSpacing
+            Layout.bottomMargin: Kirigami.Units.smallSpacing
         }
-        Flow {
-            Layout.fillWidth: true
-            spacing: Kirigami.Units.smallSpacing
+
+        RowLayout {
+            Kirigami.Heading {
+                level: 4
+                Layout.fillWidth: true
+                text: App.library.canChoose ? "Saved profiles" : "Saved profiles · " + library.familyName
+            }
             Controls.Button {
                 objectName: "libraryImport"
                 text: "Import…"
+                icon.name: "document-import"
                 enabled: !App.library.busy
                 onClicked: {
                     importFile.epoch = App.library.epoch
                     importFile.open()
                 }
             }
+        }
+
+        Controls.Label {
+            Layout.fillWidth: true
+            Layout.preferredWidth: 0
+            wrapMode: Text.Wrap
+            visible: text !== ""
+            color: Kirigami.Theme.disabledTextColor
+            text: App.library.note
+        }
+
+        Controls.Label {
+            Layout.fillWidth: true
+            Layout.margins: Kirigami.Units.largeSpacing
+            visible: entries.count === 0 && !App.library.busy
+            horizontalAlignment: Text.AlignHCenter
+            color: Kirigami.Theme.disabledTextColor
+            text: "No saved profiles yet"
+        }
+
+        Controls.ComboBox {
+            id: entries
+            objectName: "libraryEntries"
+            Layout.fillWidth: true
+            Layout.preferredWidth: 0
+            Accessible.name: "Saved profiles"
+            wheelEnabled: false
+            model: App.library.entries
+            textRole: "label"
+            displayText: entryMetrics.elidedText
+            visible: count > 0
+            enabled: !App.library.busy
+            Controls.ToolTip.visible: hovered && displayText !== currentText
+            Controls.ToolTip.text: currentText
+
+            TextMetrics {
+                id: entryMetrics
+                font: entries.font
+                text: entries.currentText
+                elide: Text.ElideMiddle
+                elideWidth: Math.max(0, entries.availableWidth - Kirigami.Units.gridUnit)
+            }
+        }
+
+        Controls.Label {
+            Layout.fillWidth: true
+            Layout.preferredWidth: 0
+            wrapMode: Text.Wrap
+            textFormat: Text.PlainText
+            color: library.entry.error ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.disabledTextColor
+            visible: text !== ""
+            text: {
+                if (!library.entry.source)
+                    return library.entry.error || ""
+                const source = library.entry.source
+                const date = new Date(source.captured_at)
+                const captured = isNaN(date.getTime()) ? source.captured_at
+                    : Qt.formatDateTime(date, "d MMM yyyy, hh:mm:ss")
+                return "Profile " + (source.slot + 1) + (source.mock ? " (simulated)" : "")
+                    + " · Captured " + captured + "\nuid:" + source.uid
+            }
+        }
+
+        RowLayout {
+            visible: entries.count > 0
+            spacing: Kirigami.Units.largeSpacing
+            Controls.Button {
+                objectName: "libraryRestore"
+                text: "Restore selected profile…"
+                icon.name: "edit-undo"
+                visible: App.library.slot > 0
+                enabled: App.library.canRestore && !!library.entry.name && !App.library.busy
+                onClicked: restorePrompt.request()
+            }
             Controls.Button {
                 objectName: "libraryExport"
                 text: "Export…"
+                icon.name: "document-export"
                 enabled: !App.library.busy && !!library.entry.name
                 onClicked: {
                     exportFile.epoch = App.library.epoch
@@ -118,9 +232,11 @@ Kirigami.Dialog {
                     exportFile.open()
                 }
             }
+            Item { Layout.fillWidth: true }
             Controls.Button {
                 objectName: "libraryRemove"
                 text: "Remove…"
+                icon.name: "edit-delete"
                 enabled: !App.library.busy && !!library.entry.id
                 onClicked: {
                     removePrompt.epoch = App.library.epoch
@@ -130,44 +246,12 @@ Kirigami.Dialog {
                 }
             }
         }
-        Kirigami.Separator { Layout.fillWidth: true }
-        Controls.Label {
-            Layout.fillWidth: true
-            wrapMode: Text.Wrap
-            textFormat: Text.PlainText
-            text: App.library.slot > 0 ? App.devices.currentLabel + " · Profile " + App.library.slot
-                : "Connect a compatible controller and load its active profile to back up or restore."
-        }
-        Controls.TextField {
-            id: name
-            objectName: "libraryBackupName"
-            Layout.fillWidth: true
-            placeholderText: "Name for a new backup"
-            maximumLength: 120
-            enabled: App.library.canBackup && !App.library.busy
-        }
-        Controls.Button {
-            objectName: "libraryBackup"
-            text: "Back up active slot"
-            enabled: App.library.canBackup && !App.library.busy
-            onClicked: App.library.backup(App.library.epoch, name.text)
-        }
-        Controls.Button {
-            objectName: "libraryRestore"
-            text: "Restore selected profile…"
-            enabled: App.library.canRestore && !!library.entry.name && !App.library.busy
-            onClicked: restorePrompt.request()
-        }
-        Controls.Label {
-            Layout.fillWidth: true
-            wrapMode: Text.Wrap
-            visible: App.library.dirty
-            text: "Backups read the slot on the controller. Apply or discard your pending edits before restoring."
-        }
+
         Controls.Label {
             objectName: "libraryMessage"
             Layout.fillWidth: true
-            wrapMode: Text.WrapAnywhere
+            Layout.preferredWidth: 0
+            wrapMode: Text.Wrap
             textFormat: Text.PlainText
             text: App.library.busy ? "Working…" : App.library.message
             visible: text !== ""

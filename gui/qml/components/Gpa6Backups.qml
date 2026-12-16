@@ -8,13 +8,14 @@ import QtQuick.Controls as Controls
 import QtQuick.Dialogs as Dialogs
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
+import org.kde.kirigamiaddons.formcard as FormCard
 import OpenFlydigi
 
 ColumnLayout {
     id: root
     required property Gpa6Controller controller
-    readonly property bool restoring: controller.restoreInfo !== ""
-    spacing: Kirigami.Units.largeSpacing
+    readonly property bool preview: controller.restoreInfo !== ""
+    spacing: 0
 
     Dialogs.FileDialog {
         id: file
@@ -32,40 +33,64 @@ ColumnLayout {
         onAccepted: root.controller.chooseFile(revision, selectedFile, restore)
     }
 
-    Flow {
-        Layout.fillWidth: true
-        spacing: Kirigami.Units.smallSpacing
-        visible: !root.restoring
+    FormCard.FormHeader {
+        visible: !root.controller.restoring || root.preview
+        title: root.preview ? "Review restore" : "Backups"
+    }
+
+    FormCard.FormCard {
+        visible: !root.controller.restoring
         enabled: root.controller.connected && root.controller.canReload
-        Controls.Button {
+        FormCard.FormButtonDelegate {
             objectName: "gpa6Backup"
             enabled: !root.controller.reloadRequired
             text: "Back up from pad…"
+            description: "Save the active profile and controller-wide settings to a file."
             icon.name: "document-save-as"
             onClicked: file.choose(false)
         }
-        Controls.Button {
+
+        FormCard.FormDelegateSeparator {}
+
+        FormCard.FormButtonDelegate {
             objectName: "gpa6Restore"
             text: "Restore…"
+            description: "Replace the active profile and controller-wide settings from a backup."
             enabled: root.controller.editable && !root.controller.reloadRequired && !root.controller.dirty
             icon.name: "document-open"
             onClicked: file.choose(true)
         }
     }
 
-    ColumnLayout {
+    ProfileLibraryCard {
         Layout.fillWidth: true
-        visible: root.restoring
+        Layout.topMargin: Kirigami.Units.largeSpacing
+        visible: !root.controller.restoring
         enabled: !root.controller.busy
-        Controls.Label {
-            Layout.fillWidth: true
-            textFormat: Text.PlainText
-            wrapMode: Text.Wrap
-            text: root.controller.restoreInfo + "\nRestore to profile " + root.controller.slot
-                + " and replace the controller-wide settings? "
-                + "A recovery copy will be saved first. Restore can persist without an explicit Save."
+    }
+
+    FormCard.FormCard {
+        visible: root.preview
+        enabled: !root.controller.busy
+        FormCard.AbstractFormDelegate {
+            background: null
+            focusPolicy: Qt.NoFocus
+            contentItem: Controls.Label {
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                text: root.controller.restoreInfo
+            }
         }
-        RowLayout {
+        FormCard.FormDelegateSeparator {}
+        FormCard.FormTextDelegate {
+            text: "Restore to Profile " + root.controller.slot + "?"
+            description: "This replaces the profile and controller-wide settings. A recovery copy will be saved first. "
+                + "Restore can persist without an explicit Save."
+        }
+        Flow {
+            Layout.fillWidth: true
+            Layout.margins: Kirigami.Units.largeSpacing
+            spacing: Kirigami.Units.smallSpacing
             Controls.Button {
                 objectName: "gpa6CancelRestore"
                 text: "Cancel"
@@ -76,13 +101,13 @@ ColumnLayout {
                 objectName: "gpa6ConfirmRestore"
                 property int review
                 function reviewPreview(revision: int) {
-                    if (visible && root.restoring && root.controller.revision === revision)
+                    if (visible && root.preview && root.controller.revision === revision)
                         review = App.navigation.reviewGpa6Restore(root.controller, revision)
                 }
                 function updateReview() {
                     // Finish notifying the draft coordinator before capturing
                     // the preview. Returning to this page can start visible.
-                    if (visible && root.restoring)
+                    if (visible && root.preview)
                         Qt.callLater(restoreButton.reviewPreview, root.controller.revision)
                     else
                         App.navigation.cancel(review)

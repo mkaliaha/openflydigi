@@ -68,6 +68,21 @@ TestCase {
         tryVerify(() => Fixture.gpa6Settings.usb_report_rate_hz === 125, 5000);
     }
 
+    function test_controller_rows_share_the_profile_column() {
+        let page = createTemporaryObject(controller, suite)
+        waitForRendering(page)
+        compare(findChild(page, "gpa6Identity").description, App.devices.pad)
+        verify(findChild(page, "batteryRow").description.length > 0)
+        const slot = findChild(page, "profileSlot0")
+        verify(slot.width > 0)
+        for (const name of ["gpa6Read", "profileSlot3", "gpa6Backup", "gpa6Restore", "openProfileLibrary"]) {
+            const row = findChild(page, name)
+            verify(row.visible, name)
+            compare(row.mapToItem(page, 0, 0).x, slot.mapToItem(page, 0, 0).x, name)
+            compare(row.width, slot.width, name)
+        }
+    }
+
     function test_dirty_slot_switch_waits_for_confirmation() {
         let page = createTemporaryObject(controller, suite)
         waitForRendering(page)
@@ -99,7 +114,9 @@ TestCase {
         tryCompare(App.library, "busy", false, 5000)
         verify(findChild(dialog.contentItem, "libraryImport").enabled)
         verify(findChild(dialog.contentItem, "libraryBackup").enabled)
-        dialog.close()
+        findChild(dialog.contentItem, "libraryBackupName").forceActiveFocus()
+        keyClick(Qt.Key_Escape)
+        tryCompare(dialog, "visible", false)
     }
 
     function test_profiles_switch_and_save_without_legacy_actions() {
