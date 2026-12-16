@@ -14,6 +14,7 @@ from flydigi import screen_stock
 from flydigi.codecs import panel
 from flydigi.domain.models import SKU_NAMES
 from flydigi.host.environment import ROOT
+from flydigi.storage.files import read
 from flydigi.application.screens import (APEX6_STOCK_MS as FACTORY_PREVIEW_MS,
                                          LEGACY_MAX_FRAMES as MAX_FRAMES,
                                          MAX_INTERVAL_MS, TICK_MS, OtaError, Picture,
@@ -37,6 +38,8 @@ class ScreenModel(QObject):
     """Project the draft, panel status and progress through cached Qt properties."""
 
     changed = Signal()
+    progressChanged = Signal()
+    stockCacheChanged = Signal()
     uploadRequested = Signal(list, int, bool)
     settingRequested = Signal(str, bool)
 
@@ -45,6 +48,7 @@ class ScreenModel(QObject):
         self._has_panel = False
         self._device_type = self._download_type = None
         self._download = None
+        self._cached = {}
         self.draft = ScreenDraft()
         self.destroyed.connect(self.draft.close)
         # What the stage's bindings read, refreshed by `_notify`.
@@ -133,9 +137,23 @@ class ScreenModel(QObject):
     def downloading(self):
         return self._download is not None
 
-    @Property(list, constant=True)
+    @Slot()
+    def refreshStockCache(self):
+        """Check local files when the page opens and after a download."""
+        cached = screen_stock.cached_files()
+        if self._cached != cached:
+            self._cached = cached
+            self.stockCacheChanged.emit()
+            self._notify()
+
+    @Property(list, notify=stockCacheChanged)
     def stockEditions(self):
-        return [SKU_NAMES[sku] for sku in STOCK_TYPES]
+        return [SKU_NAMES[sku] + (" · Downloaded" if sku in self._cached else "")
+                for sku in STOCK_TYPES]
+
+    @Property(bool, notify=changed)
+    def stockDownloaded(self):
+        return self._download_type in self._cached
 
     @Property(int, notify=changed)
     def stockIndex(self):
@@ -152,14 +170,21 @@ class ScreenModel(QObject):
         image = screen_stock.IMAGES.get(self._download_type)
         if image is None:
             return ""
-        size = image.download_size / (1 << 20)
         kind = "Factory" if image == screen_stock.IMAGES.get(self._device_type) else "Custom"
-        return f"{SKU_NAMES[self._download_type]} · {size:.1f} MiB · {kind} animation"
+        hint = f"{SKU_NAMES[self._download_type]} · {kind} animation"
+        if not self.stockDownloaded:
+            hint += f" · {image.download_size / (1 << 20):.1f} MiB"
+        return hint
 
     @Slot()
     def downloadStock(self):
-        """Fetch using the CLI in a separate process. Only upload() can write to a pad."""
+        """Open verified files locally. Fetch missing images in a separate process."""
         if self._download_type not in screen_stock.IMAGES or self._busy or self.downloading:
+            return
+        if self.stockDownloaded:
+            # A local Open action must never silently turn into a network request.
+            if not self._open_stock():
+                self.refreshStockCache()
             return
         self.clear()
         process = QProcess(self)
@@ -180,11 +205,18 @@ class ScreenModel(QObject):
         if process is not self._download:
             return
         self._download = None
+        self.refreshStockCache()
         if code or status != QProcess.NormalExit:
             error = bytes(process.readAllStandardError()).decode(errors="replace").strip()
             self._file_error("Stock download failed. " + (error.splitlines()[-1] if error else process.errorString()))
             return
-        self._open_binary(str(screen_stock.path_for(self._download_type)), downloaded_for=self._download_type)
+        self._open_stock()
+
+    def _open_stock(self):
+        path = self._cached.get(self._download_type)
+        if path is None:
+            return self._file_error("Stock image is missing or failed SHA-256 verification.")
+        return self._open_binary(str(path), downloaded_for=self._download_type)
 
     def _cancel_download(self, *, wait=False):
         process, self._download = self._download, None
@@ -196,10 +228,8 @@ class ScreenModel(QObject):
     def _open_binary(self, path, *, downloaded_for=None):
         spec = self.draft.panel
         try:
-            with open(path, "rb") as stream:
-                data = stream.read(spec.max_frames * panel.FRAME_LEN + 1)
-            if len(data) > spec.max_frames * panel.FRAME_LEN:
-                raise ValueError(f"Screen images can contain at most {spec.max_frames} frames.")
+            data = read(path, maximum=spec.max_frames * panel.FRAME_LEN,
+                        label=f"screen image (maximum {spec.max_frames} frames)")
             editions = screen_stock.matching_editions(data, downloaded_for=downloaded_for)
             frames = Picture(spec.driver, panel.split_frames(data)).frames
         except (OSError, ValueError, panel.ScreenError, OtaError) as exc:
@@ -501,11 +531,11 @@ class ScreenModel(QObject):
     def busy(self):
         return self._busy
 
-    @Property(float, notify=changed)
+    @Property(float, notify=progressChanged)
     def progress(self):
         return (self._done / self._total) if self._total else 0.0
 
-    @Property(str, notify=changed)
+    @Property(str, notify=progressChanged)
     def progressText(self):
         if not self._busy:
             return ""
@@ -552,7 +582,7 @@ class ScreenModel(QObject):
         if not self.canUpload:
             return
         self._busy = True
-        self._done = self._total = 0
+        self.progressReceived(0, 0)
         self._notify()
         interval = self.draft.panel.stock_interval_ms if self.stock else self.draft.interval
         self.uploadRequested.emit(list(self.draft.frames), interval, self.stock)
@@ -606,10 +636,10 @@ class ScreenModel(QObject):
     @Slot(int, int)
     def progressReceived(self, done, total):
         self._done, self._total = done, total
-        self._notify()
+        self.progressChanged.emit()
 
     @Slot(bool)
     def uploadFinished(self, _ok):
         self._busy = False
-        self._done = self._total = 0
+        self.progressReceived(0, 0)
         self._notify()

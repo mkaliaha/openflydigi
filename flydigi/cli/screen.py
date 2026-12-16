@@ -4,7 +4,7 @@
 
 """Drive Apex 5 and experimental Apex 6 160x80 screens.
 
-Download the stock file by device type without opening a controller:
+Find or download the verified stock file by device type without opening a controller:
 
     tools/flydigi-screen fetch-stock 128
 
@@ -412,7 +412,7 @@ def command(argv, context):
                          default=screen.DEFAULT_DIALECT,
                          help="--via hid only: packet envelope, as reported by `probe`")
 
-    p = sub.add_parser("fetch-stock", help="download and verify the edition’s stock animation from Flydigi")
+    p = sub.add_parser("fetch-stock", help="reuse a verified stock animation or download it from Flydigi")
     p.add_argument("device_type", type=int, choices=sorted(screen_stock.IMAGES))
     register(p, do_fetch_stock, Effect.FILE)
 

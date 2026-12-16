@@ -56,7 +56,7 @@ editor loads images with Qt. The CLI's `check` command uses only the backend.
 
 | Subcommand | Behavior |
 |---|---|
-| `fetch-stock TYPE` | Download and verify the stock animation for a device type. Prints the local path. Requires `curl` and no controller. |
+| `fetch-stock TYPE` | Print the path to a verified stock animation. Downloads it with `curl` if missing or invalid. Works without a controller. |
 | `check FILE` | Decode and re-encode every frame of a `.bin` and compare bytes. |
 | `preview FILE OUT.png` | Decode a `.bin` to a vertical frame sheet, or one frame with `--frame N`. |
 | `convert IMAGE OUT.bin` | Convert offline with `--mode` set to `fill`, `fit` or `stretch`. |
@@ -119,18 +119,19 @@ it. OpenFlydigi ships no Flydigi artwork. Downloading and previewing an
 animation leave the controller untouched.
 
 1. Select the wired controller and open **Screen**.
-2. **Animation to download** defaults to your edition. Choose **Download
-   stock from Flydigi** to verify and open it in the editor. If you already
-   have the matching `.bin`, open it with **Choose picture…**.
+2. **Stock animation** defaults to your edition. Choose **Download from
+   Flydigi** to verify and open it in the editor. Entries marked **Downloaded**
+   offer **Open downloaded image** and work offline. To use a `.bin` stored
+   elsewhere, select **Choose picture…**.
 3. Check the preview and choose **Restore stock image**. The app sends the
    original frames with [Space Station’s restore flag and raw rate of zero](../../PROTOCOL.md#apex-5-stock-animation-timing).
    The preview uses 40 ms per frame. Actual playback speed with the stock
    rate has yet to be measured.
 
-Downloads use `curl` and save only the verified `.bin` in
-`$XDG_DATA_HOME/openflydigi/screen/` (usually
-`~/.local/share/openflydigi/screen/`). If Flydigi changes a file and
-verification fails, the previous download stays in place.
+The desktop and CLI reuse files in `$XDG_DATA_HOME/openflydigi/screen/`
+(usually `~/.local/share/openflydigi/screen/`) after checking size and
+SHA-256. One standard file covers Apex 5, Apex 6 and Apex 6 Pro. Downloads
+use `curl`. If verification fails, the previous files stay in place.
 
 | Apex 5 edition | Type | Source |
 |---|---:|---|
@@ -143,14 +144,14 @@ verification fails, the previous download stays in place.
 
 For the five special editions, OpenFlydigi requests the first 28 MiB of
 [Space Station 4.2.3.1](https://tencent-android.cdn.flydigi.com/PC/SpaceStation4.0/Flydigi%20Space%20Station_setup_4.2.3.1.exe)
-and extracts the selected animation in memory on Linux. It never runs the
-installer. If you have Space Station on Windows, you can also copy
+once and verifies all five animations before saving them. It never saves
+or runs the installer. If you have Space Station on Windows, you can also copy
 `Configs/Controller/k5/default/default_screen_image_<deviceType>.bin`
 from its installation directory.
 
 ### Use another edition’s animation
 
-Select any Apex 5 or Apex 6 edition under **Animation to download**, or
+Select any Apex 5 or Apex 6 edition under **Stock animation**, or
 open a local `.bin` with **Choose picture…**. Both routes use the same
 editor. A `.bin` contains only frames. OpenFlydigi compares its size and
 SHA-256 with known factory images for the connected controller. Renaming a

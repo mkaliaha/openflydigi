@@ -27,6 +27,13 @@ Kirigami.ScrollablePage {
     // than shown as its first frame, because the upload takes minutes and is
     // far too expensive to be how you find out what you picked.
     property int previewFrame: 0
+    // Each encode publishes unique URLs. Progress and other UI changes leave
+    // the same frames in place and must not rewind the animation.
+    readonly property string firstFrame: App.screen.previewSource
+    onFirstFrameChanged: previewFrame = 0
+
+    Component.onCompleted: App.screen.refreshStockCache()
+    onVisibleChanged: if (visible) App.screen.refreshStockCache()
 
     Timer {
         objectName: "screenPreviewTimer"
@@ -35,13 +42,6 @@ Kirigami.ScrollablePage {
         repeat: true
         onTriggered: page.previewFrame =
             (page.previewFrame + 1) % Math.max(1, App.screen.frameCount)
-    }
-
-    Connections {
-        target: App.screen
-        // A new picture, or a different fit, restarts the loop -- otherwise the
-        // index would point into the middle of something else, or past its end.
-        function onChanged() { page.previewFrame = 0; }
     }
 
     Dialogs.FileDialog {
@@ -151,7 +151,7 @@ Kirigami.ScrollablePage {
                 objectName: "screenStockEdition"
                 visible: App.screen.acceptsStock
                 enabled: !App.screen.busy && !App.screen.downloading
-                text: "Animation to download"
+                text: "Stock animation"
                 model: App.screen.stockEditions
                 currentIndex: App.screen.stockIndex
                 onActivated: index => App.screen.stockIndex = index
@@ -161,8 +161,9 @@ Kirigami.ScrollablePage {
                 objectName: "screenDownloadStock"
                 Layout.fillWidth: true
                 visible: App.screen.stockDownloadHint !== ""
-                icon.name: "download"
-                text: App.screen.downloading ? "Downloading stock image…" : "Download stock from Flydigi"
+                icon.name: App.screen.stockDownloaded ? "document-open" : "download"
+                text: App.screen.downloading ? "Downloading stock image…"
+                    : App.screen.stockDownloaded ? "Open downloaded image" : "Download from Flydigi"
                 description: App.screen.stockDownloadHint
                 enabled: !App.screen.busy && !App.screen.downloading
                 onClicked: App.screen.downloadStock()

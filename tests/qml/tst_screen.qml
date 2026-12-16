@@ -109,11 +109,20 @@ TestCase {
         compare(editions.model.length, 10);
         const download = findChild(page, "screenDownloadStock");
         verify(download.visible && download.enabled);
+        compare(download.text, "Download from Flydigi");
         verify(download.description.includes("Apex 5"));
         editions.activated(1);
         verify(download.description.includes("Custom"));
-        editions.activated(0);
+        editions.activated(7);
         verify(Fixture.loadStockImage());
+        compare(editions.currentIndex, 7);
+        compare(download.text, "Open downloaded image");
+        for (let i = 0; i < editions.model.length; ++i)
+            compare(editions.model[i].includes("Downloaded"), [0, 6, 7].includes(i));
+        editions.activated(1);
+        compare(download.text, "Download from Flydigi");
+        editions.activated(0);
+        compare(download.text, "Open downloaded image");
         tryCompare(App.screen, "frameCount", 2);
         verify(findChild(page, "screenStockTiming").visible);
         verify(!findChild(page, "screenInterval").visible);
@@ -135,6 +144,25 @@ TestCase {
         verify(findChild(page, "screenInterval").label.includes("8.33 FPS"));
         compare(findChild(page, "screenPreviewTimer").interval, 120);
         compare(uploadSpy.count, 0);
+    }
+
+    function test_upload_progress_does_not_rewind_the_preview() {
+        verify(App.screen.open(Fixture.testImage(4)));
+        tryCompare(App.screen, "frameCount", 4);
+        page.previewFrame = 2;
+        for (let packet = 1; packet <= 50; ++packet)
+            App.screen.progressReceived(packet, 200);
+        compare(findChild(page, "screenProgress").value, 0.25);
+        compare(page.previewFrame, 2);
+        compare(findChild(page, "screenPreview").source.toString(), App.screen.previewFrames[2]);
+        App.screen.stockIndex = 1;
+        compare(page.previewFrame, 2);
+        tryCompare(page, "previewFrame", 3);
+        App.screen.uploadFinished(true);
+        compare(page.previewFrame, 3);
+        App.screen.stockIndex = 0;
+        App.screen.clear();
+        compare(page.previewFrame, 0);
     }
 
     function test_changing_the_fit_re_encodes_rather_than_reloading() {
