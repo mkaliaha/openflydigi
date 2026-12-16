@@ -203,9 +203,11 @@ restore, download the file for your edition from Flydigi.
 | Apex 6 Pro Phantom Blade Zero (152) | [PBZ animation, 11 frames](https://space_station.flydigi.com/assets/default_screen_image_152-DseUPZv5.bin) |
 | Apex 6 Pro Zenless Zone Zero (153) | [ZZZ animation, 109 frames](https://space_station.flydigi.com/assets/default_screen_image_153-jnkQHoFE.bin) |
 
-To restore the animation, use **Choose stock file…**. Set **Milliseconds
-per frame** to **40** to match Flydigi Space Station. OpenFlydigi defaults
-to 100 ms. Preview the animation, then choose **Restore stock image**.
+The `.bin` files contain frames only. OpenFlydigi starts at **100 ms per
+frame**. Flydigi’s web app used **40 ms per frame** for all three downloads
+on December 16, 2026. To match that speed, use **Choose stock file…**, set
+**Milliseconds per frame** to **40**, preview the animation, then choose
+**Restore stock image**.
 
 For a CLI restore, replace `STOCK_FILE.bin` with the downloaded filename.
 Check the frames offline and compare the file’s SHA-256 with the
@@ -216,7 +218,8 @@ tools/flydigi-screen check STOCK_FILE.bin
 sha256sum STOCK_FILE.bin
 ~~~
 
-If both checks pass, send the stock file to the selected pad.
+If both checks pass, send the file to the selected pad. The example uses
+Flydigi’s 40 ms interval. Omit `--interval 40` to use OpenFlydigi’s default.
 
 ~~~bash
 tools/flydigi-screen send STOCK_FILE.bin --interval 40 --restore-default --experimental-apex6 --device uid:YOUR_UUID
@@ -248,9 +251,10 @@ You must supply the file yourself.
 
 On the standard Apex 6 Pro with firmware 9.0.6.8, a still image, a two-frame
 animation and the stock animation all displayed correctly and preserved the
-original configuration. The 137-frame stock upload took about four minutes,
-followed by synchronization and restart. The PBZ and ZZZ files passed
-offline checks. Restoring them on the respective pads still needs testing.
+original configuration. That stock test used 100 ms per frame. The 137-frame
+upload took about four minutes, followed by synchronization and restart.
+The PBZ and ZZZ files passed offline checks. Playback at 40 ms and restores
+on both special editions still need hardware testing.
 
 The app does not edit LCD animation or status-bar flags or Apex 6 nicknames.
 Legacy Apex 5 commands refuse Apex 6 controllers. See [Apex 6 findings](../research/apex6.md)
