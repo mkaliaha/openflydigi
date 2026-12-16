@@ -67,13 +67,18 @@ class Receiver:
             assert path == NODE
             return self
 
+        def register(fd, events):
+            assert fd is self and events == 0
+
+        # The synthetic descriptor remains connected for this entire claim.
+        poller = SimpleNamespace(register=register, poll=lambda timeout: [])
         files = SimpleNamespace(path=os.path, O_RDWR=os.O_RDWR, O_NONBLOCK=os.O_NONBLOCK,
                                 open=open_node, close=lambda fd: None, write=self.write,
                                 read=lambda fd, size: self.pending.popleft())
         locks = SimpleNamespace(LOCK_UN=8, LOCK_EX=2, LOCK_NB=4, flock=lambda fd, op: None)
         clock = SimpleNamespace(time=lambda: self.now, monotonic=lambda: self.now)
         with patch.multiple(device, create=True, os=files, fcntl=locks, time=clock,
-                            select=SimpleNamespace(select=self.select),
+                            select=SimpleNamespace(select=self.select, poll=lambda: poller),
                             hid_ids=lambda node: (device.VID, 0x2401),
                             hid_name=lambda node: "Flydigi Vader 5 Pro",
                             open=lambda path, mode: BytesIO(DESCRIPTOR)), \

@@ -108,7 +108,9 @@ use A3 to check the slot, length and CRC32 against the reviewed bytes
 and verify each changed block. On builds with verified staging support,
 the editor queries the upload target, globals and mapping before Commit,
 checking each distinct block once. A7 keeps the combined A1 check.
-Rollback requires full byte comparisons.
+After a single edit times out, reload before writing again. A commit
+consumes the staged data. Only an interrupted upload needs an abort.
+Rollback of a multi-step edit requires full byte comparisons.
 
 **Slot numbering.** The wire uses 0–3. Both CLIs use 1–4 for `slot NUMBER`.
 The optional Apex 6 `restore --slot` and `library restore --slot` guards
@@ -359,17 +361,17 @@ zones, curves and names are preserved byte for byte. Reads expose unknown target
 bytes; typed writes refuse unknown types/fields and out-of-range values. Setters
 validate the complete edit before mutating the profile object. This API extends
 the existing Apex 6 profile object; it is not a legacy key-table/Qt adapter.
-Writes still go through `drivers.apex_profiles.edit_ram`, with its UUID/slot checks and
-conditional rollback. The legacy `map` command remains a simple replacement.
+Writes go through `drivers.apex_profiles.edit_ram`, which verifies the selected
+controller, active slot and resulting bytes. The legacy `map` command remains a simple replacement.
 
 `tests/fixtures/apex6-activators.json` contains 56 independent complete before/after
 XMUL bodies from the pinned current vendor encoder, covering both versions,
 all seven activators, the target kinds, repeated activators, insertion, removal,
 empty entries and layer creation. The fixture records the encoder SHA-256 and
 minimal harness adaptation. Production tests use only those output facts; no
-vendor implementation is checked in. Seventeen focused tests also cover
+vendor implementation is checked in. Focused tests also cover
 preservation, invalid references, atomic failure, CLI opt-in and fake-pad
-write/save/rollback/restoration. See `tests/test_apex6_activators.py`.
+write, save and restoration. See `tests/test_apex6_activators.py`.
 
 On the user's SKU 150 / firmware 9.0.6.8, seven bounded cases passed exact
 write/read-back and restoration: timed actions, pulses, toggle, simultaneous
@@ -454,17 +456,17 @@ CLI commands are `trigger-zones SIDE` and `stick-zones SIDE`. A trigger takes
 repeated `--zone START STOP TARGET`; a stick adds the leading `DIR` argument
 and optional `--mode`. `--clear` removes the selected section. Both support
 `--layer` and `--save`, read without opt-in, and require `--experimental` for
-writes. Changes go through the existing guarded RAM-5 write/verify/rollback path.
+writes. The driver verifies each RAM 5 write.
 The editor does not synthesize response-curve changes or WASD/mouse presets.
 
 `tests/fixtures/apex6-zones.json` records 88 complete before/after bodies from
 independent execution of the pinned vendor encoder: both XMUL versions, both
 sides, layers 0/1, trigger capacity, all stick modes, eight directions, insertion,
 replacement, clearing and mode-only edits. Source SHA-256 and harness adaptations
-are recorded in the fixture. No vendor code is checked in. Nineteen focused
-tests additionally cover unused/reserved bytes, resizing, unknown target/direction
+are recorded in the fixture. No vendor code is checked in. Focused tests
+also cover unused/reserved bytes, resizing, unknown target/direction
 preservation, overlapping ranges, bad inputs, reference checks, CLI opt-in and
-fake-pad write/save/power-cycle/rollback/restoration.
+writing, saving, power cycling and restoring on a fake pad.
 
 See `tests/test_apex6_zones.py` for the software checks.
 
@@ -511,6 +513,12 @@ receiver test with SI 0.1.1.3 wrote and read an XMUL 1.10 timing change,
 changed global sleep from 15 to 16, then restored both raw blocks. The
 final global, mapping, motor and lighting bytes and slot checksums matched
 the originals. A separate set of 24 receiver reads completed without a timeout.
+
+[Desktop replay](../development/testing.md#desktop-jobs-on-firmware)
+tested both stored layouts on the same 9.0.8.6 image using base and Pro
+board flags. The advertised protocol controls new mapping features. The
+stored layout describes the bytes of each individual slot. Both models
+can keep an unchanged 1.9 mapping when saving other settings.
 
 Types 33 and 34 each carry a nine-byte curve with start X/Y, end X/Y, midpoint
 count and two X/Y slots. Tilt also carries two accelerometer axis selectors,
@@ -617,7 +625,7 @@ to every active slot, matching the web control.
 
 `tools/flydigi-apex6 gyro` reads without opt-in. Target/activation/key, curve,
 inversion, radius and save edits require `--experimental` and use the existing
-UUID/slot/fingerprint checks, read-back and exact-candidate rollback. A composed
+controller, slot, fingerprint and readback checks. A composed
 CLI edit validates its full candidate before a write. `--save` explicitly saves;
 omitting it is not a temporary-preview guarantee on the tested firmware.
 
@@ -628,8 +636,7 @@ function without importing the Python implementation. The 104 complete-profile
 fixtures cover both XMUL versions, all target transitions, all 24 activation
 buttons, hold/toggle and secondary activation, inversion, radius boundaries,
 curves and absent-extension insertion. Focused tests also cover Roll, atomic
-refusal, lossless preservation, prefix-first records, CLI composition, save and
-lost-commit-ACK rollback. See `tests/test_apex6_gyro.py` and
+refusal, lossless preservation, prefix-first records, CLI composition and save. See `tests/test_apex6_gyro.py` and
 `tests/test_apex6_gyro_gui.py`.
 
 Six hardware storage cases passed on the same Pro 9.0.6.8: right-hold,
@@ -740,8 +747,8 @@ only cleaned button and trigger-zone references.
 `tools/flydigi-apex6` exposes `macros` and `macro ID`, repeated `--step`, a
 shared-format `--steps-file`, `--mode`, `--interval`, `--name`, `--empty`,
 `--copy-from`, `--clear`, `--bind`, `--layer` and `--save`. Creation plus binding
-is one `drivers.apex_profiles.edit_ram` transaction with UUID/slot checks, full read-back
-and exact-candidate rollback. Writes require `--experimental`; A4 persistence
+is one `drivers.apex_profiles.edit_ram` transaction with controller and slot
+checks and full readback. Writes require `--experimental`. A4 persistence
 rules are unchanged. No legacy write path or GUI allowlist was widened.
 
 `tools/gen-apex6-macro-fixtures` executes pinned vendor code offline, without
@@ -749,9 +756,9 @@ importing the Python implementation. `tests/fixtures/apex6-macros.json` contains
 43 complete-profile comparisons across v1.8/v1.9, both layers, all four modes,
 all supported target kinds, timestamps, names, insertion, edits and deletion.
 It also captures the web's sequence validator results and editor limits.
-The 23 focused tests cover these plus reserved/unknown bytes, duplicate and
+Focused tests cover these plus reserved/unknown bytes, duplicate and
 malformed data, atomic failures, binding cleanup, recorder compatibility,
-guarded writes, lost commit ACK rollback and CLI opt-in.
+guarded writes and CLI opt-in.
 
 [Hardware results for macro playback](../research/apex6.md#macro-playback)
 
@@ -806,8 +813,7 @@ The implementation has 24 independent before/after cases from the pinned vendor
 encoder in `tests/fixtures/apex6-config.json`: v1.8/v1.9, both controls, both sides
 and zero/one/two midpoints. `tests/test_apex6_response.py` also checks complex
 layer preservation, reserved bytes, UI facade units, malformed data, CLI gating,
-verified transactions, lost-commit rollback and exact restoration with the fake
-pad. The Qt model suite also exercises existing `StickModel` controls and the
+verified transactions and exact restoration with the fake pad. The Qt model suite also exercises existing `StickModel` controls and the
 travel properties of `TriggerModel` over this facade. The native desktop
 adapter handles editing and writes through the GPA6 profile package.
 

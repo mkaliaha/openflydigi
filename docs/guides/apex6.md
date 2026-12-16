@@ -128,13 +128,14 @@ On-device renaming and copying to the Switch profile are unavailable.
 [Two-pad tests](../research/apex6.md#two-pad-desktop-acceptance)
 cover selection, reconnects, slot changes and lighting on an Apex 5 and a Pro.
 
-## Apex 6 Pro firmware 9.0.8.6
+## Apex 6 and Pro firmware 9.0.8.6
 
 The pad’s advertised mapping protocol controls which features are available.
 XMUL 1.10 adds **Gyro → Tilt to stick**, **Sticks → Stick to mouse** and
 per-layer control of native stick and trigger output in action zones.
-Saving the whole slot, even from Lighting, can convert an older mapping to
-XMUL 1.10.
+After a firmware update your slots may still hold XMUL 1.9. On protocol
+110, editing the mapping converts it to 1.10. Force write keeps an
+unchanged mapping in its original layout on both models.
 [See the firmware requirements and migration limits](../reference/apex6-cli.md#xmul-110-mappings).
 
 ## Apex 6 command line

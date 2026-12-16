@@ -37,6 +37,7 @@ class _OneShot(ReadOnly):
 
     def __init__(self, ctrl: Any, frame: bytes) -> None:
         super().__init__(ctrl)
+        self.check_connected = ctrl.check_connected
         self._allowed: bytes | None = self.report_layout.wrap(frame)
 
     def send(self, report: bytes, wait: float, until: Any = None) -> list[bytes]:
@@ -50,32 +51,23 @@ class _Selection(gpa6.Protocol):
     """Run the last checks inside select_slot, immediately before its sole A2."""
 
     def __init__(self, transport: Any, after_backup: Capture | None, check_cancelled: Check | None,
-                 dispatched: Event | None, connection: gpa6_capture.Connection | None) -> None:
+                 dispatched: Event | None) -> None:
         super().__init__(transport)
         self.after_backup = after_backup
         self.cancel = check_cancelled
         self.signal = dispatched
-        self.connection = connection
         self.sent = False
 
     def check_destination(self, when: str = "before dispatch", *, staging: bool = False) -> None:
         if self.after_backup is not None:
             self._recheck_after_backup(self.after_backup)
-        if self.connection is not None:
-            self.connection.ctrl.check_connected()
+        self.ctrl.check_connected()
 
     def _recheck_after_backup(self, capture: Capture) -> None:
         gpa6_write.check_ram(self, capture["active_slot"], ram(capture))
-        if self.connection is None:
-            if self.versions() != tuple(capture["format_versions"]):
-                raise gpa6.ReloadRequired("Profile formats changed after recovery backup")
-            if build_id(self.info()) != build_id(capture["info"]):
-                raise identity.WrongDevice("Controller or firmware changed before profile switch")
         # A physical shortcut can complete during the RAM checks. Keep A1 last.
         if self.config_state() != active_state(capture):
             raise gpa6.ReloadRequired("Profile state changed after recovery backup")
-        if self.connection is None and self.uid() != capture["uid"]:
-            raise identity.WrongDevice("Controller changed before profile switch")
 
     def check_dispatch(self, *, staging: bool = False) -> None:
         if self.cancel is not None:
@@ -376,8 +368,6 @@ class Gpa6Pad(ABC, Generic[C]):
         # A7 may already be queued. A failed or mismatched final read can never
         # justify repeating it or reversing the preceding verified RAM changes.
         try:
-            if self.connection is None:
-                editor.verify_identity()
             final = self.snapshot()
             verified = self.from_snapshot(final)
             state = active_state(final)
@@ -413,11 +403,9 @@ class Gpa6Pad(ABC, Generic[C]):
             if verify_crc:
                 gpa6.check_mapping_crc(active_state(capture), mapping, "before switch")
             publish_recovery(before.copy())
-            after_backup = (capture if self.connection is not None else
-                            self._recheck_after_backup(capture, baseline, Operation.SWITCH))
 
             outgoing = capture["active_slot"]
-            with self._selection(slot, check_cancelled, dispatched, after_backup=after_backup) as protocol:
+            with self._selection(slot, check_cancelled, dispatched, after_backup=capture) as protocol:
                 ack = protocol.select_slot(slot, previous=outgoing)
                 # A2 can acknowledge before the outgoing profile is flushed.
                 # A zero inactive CRC is ambiguous on a factory slot.
@@ -466,7 +454,7 @@ class Gpa6Pad(ABC, Generic[C]):
                    *, after_backup: Capture | None = None) -> Iterator[_Selection]:
         """Only an explicit A2 rejection can rule out a switch after dispatch."""
         transport = _OneShot(self.ctrl, gpa6.frame(0xa2, bytes([slot])))
-        protocol = _Selection(transport, after_backup, check_cancelled, dispatched, self.connection)
+        protocol = _Selection(transport, after_backup, check_cancelled, dispatched)
         try:
             yield protocol
         except Exception as exc:

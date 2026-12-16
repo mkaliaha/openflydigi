@@ -209,9 +209,9 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(p.read_ram(6), changed[:32] + original[32:])
         self.assertEqual(pad.trigger_runtime[0], (2, b"\x00\x40\x06"))
 
-    def test_pro_motor_refusals_are_specific_to_runtime_and_firmware(self):
-        cases = [(149, 0x9086, False, False), (150, 0x7010, False, False)]
-        for sku in (150, 152, 153):
+    def test_apex_motor_refusals_are_specific_to_runtime_and_firmware(self):
+        cases = [(150, 0x7010, False, False)]
+        for sku in (149, 150, 152, 153):
             cases.extend([(sku, 0x9041, True, False), (sku, 0x9068, True, True), (sku, 0x9086, True, True)])
         for sku, firmware, refuses_grip, refuses_trigger in cases:
             with self.subTest(sku=sku, firmware=firmware):
@@ -221,7 +221,7 @@ class ProtocolTests(unittest.TestCase):
                 binding = bytes((0, 64, 6))
                 p.configure_trigger(2, 2, binding)
                 before = bytes(pad.maps[0])
-                p.grip_stream(True, triggers=True)
+                p.grip_stream(True, triggers=True, linear_grips=sku != 149)
                 for side in (0, 1):
                     if refuses_trigger:
                         with self.assertRaisesRegex(gpa6.CommandRejected, "error 1"):
@@ -229,6 +229,8 @@ class ProtocolTests(unittest.TestCase):
                         self.assertEqual(pad.trigger_runtime[side], (3, b"\x00\x40"))
                     else:
                         p.mode(side, 2, binding)
+                    if sku == 149:
+                        continue
                     if refuses_grip:
                         with self.assertRaisesRegex(gpa6.CommandRejected, "error 1"):
                             p.mode(side + 16, 1, b"\x40")
@@ -1432,7 +1434,7 @@ class IntegrationTests(unittest.TestCase):
                     xhaptics.FusionSession(pad, experimental=True, stream_grips=True).start()
                 self.assertFalse(any(cmd == 0x53 for cmd, _ in pad.history))
 
-    def test_mock_json_pro_firmware_defaults_and_overrides(self):
+    def test_mock_json_apex_firmware_defaults_and_overrides(self):
         devices = [
             {"code": "k6", "device_type": 150, "firmware": "9.0.6.8"},
             {"code": "k6", "device_type": 150, "firmware": "9.0.8.6"},
@@ -1450,13 +1452,13 @@ class IntegrationTests(unittest.TestCase):
                 protocols = [gpa6.Protocol(mock.instance(f"mock:pad{i}")) for i in range(len(devices))]
                 info = [p.info() for p in protocols]
                 self.assertEqual([i["firmware"][0] for i in info], [0x9068, 0x9086, 0x9086, 0x9086, 0x9041])
-                self.assertEqual([i["features_raw"] for i in info], [0x9f, 0x9f, 0x7f, 0xf7, 0x9f])
-                self.assertEqual([p.versions() for p in protocols], [(22, 19, 10), (25, 110, 10)] + [(22, 19, 10)] * 3)
+                self.assertEqual([i["features_raw"] for i in info], [0x9f, 0x9f, 0x7f, 0x1f, 0x9f])
+                self.assertEqual([p.versions() for p in protocols], [(22, 19, 10), (25, 110, 10)] * 2 + [(22, 19, 10)])
                 capture = json.loads((ROOT / "tests/fixtures/apex6-hardware.json").read_text())
                 for p in protocols[:2]:
                     self.assertEqual(p.motor_map()[1].hex(), capture["ram"]["6"]["hex"])
                 self.assertEqual(info[3]["device_type"], 149)
-                self.assertEqual(protocols[3].motor_map()[1][1], 0)
+                self.assertEqual(protocols[3].motor_map(), protocols[1].motor_map())
 
     def test_cli_tone_succeeds_when_firmware_refuses_saved_mode_replay(self):
         pad = FakeApex6()

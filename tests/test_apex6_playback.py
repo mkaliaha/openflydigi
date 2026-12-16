@@ -2,11 +2,12 @@
 # SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
 # SPDX-License-Identifier: MIT
 
-"""Playback guards for Vader 7.2.2.8 and Pro 9.0.8.6, separate from the wire codec."""
+"""Playback guards for Vader 7.2.2.8 and Apex 6 firmware 9.0.8.6, separate from the wire codec."""
 from dataclasses import replace
 from functools import partial
 import json
 import unittest
+from unittest.mock import patch
 
 from test_apex6_firmware import pad_for, run_cli
 from flydigi.application import gpa6_edit
@@ -42,7 +43,7 @@ class PlaybackTests(unittest.TestCase):
         self.assertNotEqual(first.identity, second.identity)
         self.assertEqual(first.repair_identity, second.repair_identity)
         self.assertEqual(first.identity, replace(first, message="translated").identity)
-        self.assertFalse(inspection.activation_issues(config.blob, rules=rules.APEX_PRO_9086))
+        self.assertFalse(inspection.activation_issues(config.blob, rules=rules.APEX_9086))
         shown = inspection.describe(config.blob, rules=rules.VADER_7228)
         self.assertEqual(shown["activation_warnings"], [first.message])
         config.set_activators("m1", [dict(type="toggle", target=key) for key in ("a", "b")])
@@ -58,19 +59,18 @@ class PlaybackTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             rules.from_info(info)
         revision = replace(rules.VADER_7228, long_press_ms=350, evidence="synthetic timing")
-        builds = {**rules.QUALIFIED_BUILDS, (130, 0x7229): revision}
-        selected = rules.from_info(info, builds=builds)
-        self.assertEqual(inspection.describe(self.current.mapping.blob, rules=selected)["effective_long_press_ms"], 350)
-        with self.assertRaises(ValueError):
-            rules.from_info(dict(info, firmware=[0x7230]), builds=builds)
+        with patch.object(rules, "VADER_BUILDS", {**rules.VADER_BUILDS, (130, 0x7229): revision}):
+            selected = rules.from_info(info)
+            self.assertEqual(inspection.describe(self.current.mapping.blob, rules=selected)["effective_long_press_ms"], 350)
+            with self.assertRaises(ValueError):
+                rules.from_info(dict(info, firmware=[0x7230]))
         with self.assertRaises(ValueError):
             rules.from_info(info)
-        self.assertIs(rules.from_info(dict(device_type=149, firmware=[0x9086])), rules.APEX)
 
-    def test_pro_editions_share_rules_only_for_matching_firmware(self):
-        for version, expected in ((0x9041, rules.APEX), (0x9068, rules.APEX_PRO_9068),
-                                  (0x9086, rules.APEX_PRO_9086), (0x9087, rules.APEX)):
-            for sku in (150, 152, 153):
+    def test_apex_editions_share_rules_only_for_matching_firmware(self):
+        for version, expected in ((0x9041, rules.APEX), (0x9068, rules.APEX_9068),
+                                  (0x9086, rules.APEX_9086), (0x9087, rules.APEX)):
+            for sku in (149, 150, 152, 153):
                 with self.subTest(sku=sku, version=version):
                     self.assertIs(rules.from_info(dict(device_type=sku, firmware=[version])), expected)
 
@@ -517,13 +517,13 @@ class PlaybackTests(unittest.TestCase):
 
     def test_trigger_bypass_and_second_pull_advice(self):
         zone = dict(start=64, stop=180)
-        for build in (rules.VADER_7228, rules.APEX_PRO_9086):
+        for build in (rules.VADER_7228, rules.APEX_9086):
             bypass = dict(start=(125, 70), end=(125, 90), points=[(125, 40)])
             self.assertEqual(playback.trigger_zone_limits(bypass, rules=build), (6, 250, -1))
             self.assertFalse(playback.zone_playback_warning("trigger", zone, curve=bypass, rules=build))
             self.assertFalse(playback.zone_playback_warning("stick", dict(zone, dir="up"), curve=bypass))
         for build, curve, low, limit in (
-                (rules.APEX_PRO_9086, dict(start=(0, 176), end=(255, 255), points=[]), 64, 181),
+                (rules.APEX_9086, dict(start=(0, 176), end=(255, 255), points=[]), 64, 181),
                 (rules.VADER_7228, dict(start=(59, 0), end=(64, 255), points=[]), 22, 56)):
             for stop in (limit - 1, limit):
                 interval = dict(start=low, stop=stop)
@@ -539,7 +539,7 @@ class PlaybackTests(unittest.TestCase):
             changed = gpa6_edit.edited(self.current, dict(
                 curves=[dict(control="trigger", side="left", **curve)],
                 zones=[dict(control="trigger", side="left", zones=[zone])]))
-            for build in (rules.VADER_7228, rules.APEX_PRO_9086):
+            for build in (rules.VADER_7228, rules.APEX_9086):
                 self.assertFalse(playback.zone_playback_warnings(
                     changed.mapping, previous=self.current.mapping, rules=build))
                 reported = playback.zone_playback_warnings(changed.mapping, rules=build)

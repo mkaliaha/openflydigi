@@ -427,11 +427,10 @@ class DeviceQueueTests(unittest.TestCase):
         self.assertNotIn(0xa7, [cmd for cmd, _ in pad.history])
         self.assertEqual(pad.ram(4), before)
 
-    def test_retirement_after_commit_does_not_cancel_rollback_of_a_lost_reply(self):
+    def test_retirement_after_a_lost_commit_never_undoes_or_saves(self):
         port = self.delayed()
         pad = FakeApex6()
         bind_worker(port, pad)
-        before = pad.ram(4)
         after = blocks.encode_lighting({"base": dict(mode=5, config=dict(brightness=25, speed=40))})
         baseline = apex_profiles.read_config(pad, expected_uid=pad.uid).freeze()
         port.gpa6_job(apex_job(EditorWrite.for_lighting(baseline, after, save=True)))
@@ -447,9 +446,9 @@ class DeviceQueueTests(unittest.TestCase):
 
         with patch.object(pad, "send", interrupt):
             port._queue.execute(job)
-        self.assertEqual(sum(cmd == 0xa4 and body[0] == 2 for cmd, body in pad.history), 2)
+        self.assertEqual(sum(cmd == 0xa4 and body[0] == 2 for cmd, body in pad.history), 1)
         self.assertNotIn(0xa7, [cmd for cmd, _ in pad.history])
-        self.assertEqual(pad.ram(4), before)
+        self.assertEqual(pad.ram(4), after)
 
     def test_worker_progress_and_completion_run_on_the_gui_thread(self):
         thread = DeviceThread()
@@ -2535,7 +2534,9 @@ class ApexQuickSwitchTests(MockBusTests):
                     lights.write(True)
                     self.assertTrue(lights.writing)
                     until(lambda: not lights.writing)
-                    self.assertFalse({0x53, 0xa2, 0xa4, 0xa7}.intersection(cmd for cmd, _ in pad.history))
+                    self.assertFalse(any(c in (0x53, 0xa2, 0xa7) or (c == 0xa4 and b[0] == 2)
+                                         for c, b in pad.history))
+                    self.assertIsNone(pad.transfer)
                     self.assertEqual(pad.ram(4), original.block(4))
                     self.assertTrue(profile.reviewedSnapshot.same_baseline(original))
                     self.assertEqual(lights.dirty, dirty)

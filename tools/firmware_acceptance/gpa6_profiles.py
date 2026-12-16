@@ -76,15 +76,12 @@ class ApexProfiles(ApexLoader):
         cpu.reg_write(arm.UC_ARM_REG_PC, cpu.reg_read(arm.UC_ARM_REG_LR))
 
     def boot(self):
-        linear = self.sku != 149
-        seed = build_pad(self.path, 0, dict(code="k6", device_type=self.sku, firmware="9.0.8.6",
-                                            features=0x9f if linear else 0x1f, versions=(25, 110, 10)))
-        self.board = seed
+        seed = self.board = build_pad(self.path, 0, dict(code="k6", device_type=self.sku, firmware="9.0.8.6"))
         self.reset()
         self.store.clear()
         self.writes.clear()
         self.cpu.mem_write(SRAM + 0x24, b"\1\0\0")
-        self.cpu.mem_write(SRAM + 0x5b43, bytes([linear]))
+        self.cpu.mem_write(SRAM + 0x5b43, bytes([bool(seed.features & 0x80)]))
         self.cpu.mem_write(SRAM + 0xa960, seed.ram(1))
         self.cpu.mem_write(SRAM + 0x254, struct.pack("<HH", 0, len(seed.ram(5))))
         self.cpu.mem_write(SRAM + 0x264, seed.ram(5))
@@ -622,15 +619,18 @@ def _factory_reset_ack(chip):
 
 
 def run(apex, vader):
-    _exercise(ApexProfiles(apex), index_key=21, global_key=31, mapping_key=lambda n: 3 + n,
-              lighting_key=lambda n: 12 + n, motor_key=lambda n: 22 + n)
+    base, pro = ApexProfiles(apex, sku=149), ApexProfiles(apex)
+    for chip in (base, pro):
+        _exercise(chip, index_key=21, global_key=31, mapping_key=lambda n: 3 + n,
+                  lighting_key=lambda n: 12 + n, motor_key=lambda n: 22 + n)
     _exercise(Firmware(vader), index_key=b"fdg_cfg_index", global_key=b"sys.gcfg", mapping_key=lambda n: f"dev_map_{n}".encode(),
               lighting_key=lambda n: f"dev_lit_{n}".encode(), motor_key=lambda n: f"dev_aud_{n}".encode())
-    for chip in (ApexProfiles(apex), Firmware(vader)):
+    for chip in (base, pro, Firmware(vader)):
         _restore_scopes(chip)
         _abort(chip)
         settings(chip)
         _factory_reset_ack(chip)
-    _motor_records(ApexProfiles(apex), linear=True)
+    _motor_records(base, linear=False)
+    _motor_records(pro, linear=True)
     _motor_records(Firmware(vader), linear=False)
-    print("Both stored the scene record. Only Pro accepted the linear grip streaming command.")
+    print("All three stored the scene record. Only Pro accepted the linear grip streaming command.")

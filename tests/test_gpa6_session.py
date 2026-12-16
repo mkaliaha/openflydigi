@@ -126,16 +126,9 @@ class SessionCases:
         editor = self.owner.featureProperties("device")["editor"]
         self.app.pollProfile()
         self.finish(gpa6.Poll)
-        before = editor.values["sleep_time"]
         self.pad.global_data[5] = 28
         self.app.pollProfile()
-        if self.pad.device_type == 149:  # no qualified global fingerprint
-            self.finish(gpa6.Poll)
-            self.assertEqual(editor.values["sleep_time"], before)
-            self.owner.reload(self.owner.revision)
-            self.finish(gpa6.Read)
-        else:
-            self.finish(gpa6.Poll, gpa6.Read)
+        self.finish(gpa6.Poll, gpa6.Read)
         self.assertFalse(requests)
         self.assertEqual(editor.values["sleep_time"], 28)
         self.assert_running()
@@ -198,7 +191,7 @@ class SessionCases:
     def test_full_reload_reopens_settings_after_uncertain_write_and_partial_refresh(self):
         editor = self.owner.featureProperties("device")["editor"]
         wanted = not editor.values["quick_switch"]
-        self.pad.faults[0xa0] = deque(["drop", "packet_error"])
+        self.pad.faults[0xa0] = deque(["drop"])
         editor.write("quick_switch", wanted)
         until(lambda: not editor.pending and not self.worker._pending)
         self.assertEqual(self.owner.session.recovery, Recovery.RELOAD)
@@ -216,7 +209,7 @@ class SessionCases:
         self.assert_running()
         self.assertTrue(editor.editable)
         self.assertEqual(editor.values["quick_switch"], wanted)
-        self.assertEqual([cmd for cmd, _ in self.pad.history if cmd in (0xa0, 0xa7)], [0xa0, 0xa0])
+        self.assertEqual([cmd for cmd, _ in self.pad.history if cmd in (0xa0, 0xa7)], [0xa0])
 
     def test_verified_setting_rebases_globals_only_then_allows_a_reviewed_save(self):
         self.buttons.addAction()

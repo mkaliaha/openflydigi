@@ -381,20 +381,6 @@ def test_a_failed_readback_never_redispatches_the_setting():
           setter.call_count == 1 and settings.read_status(pad)["quick_switch"] is False)
 
 
-def test_gpa6_setting_requires_a_restorable_original_field():
-    # Decoding 2 for display yields False. Neither a false no-op nor a
-    # rollback that writes 0 would correctly represent this unknown value.
-    for wanted in (False, True):
-        pad = FakeApex6()
-        pad.global_data[6] = 2
-        try:
-            set_setting(SettingChange(pad.uid, "quick_switch", wanted), settings_port(pad))
-            check(f"refuse unrecognized source byte before setting {wanted}", False)
-        except gpa6.ProtocolError:
-            check(f"refuse unrecognized source byte before setting {wanted}",
-                  pad.global_data[6] == 2 and not any(cmd == 0xa0 for cmd, _ in pad.history))
-
-
 def test_retired_selection_cancels_dispatch_after_verification():
     retired = Event()
     legacy = FakePad()
@@ -434,10 +420,9 @@ def test_retired_selection_cancels_dispatch_after_verification():
                   and not any(cmd == 0xa0 for cmd, _ in apex.history))
 
 
-def test_retiring_after_a_lost_reply_never_cancels_rollback():
+def test_retired_setting_with_a_lost_reply_is_sent_once():
     retired = Event()
     pad = FakeApex6()
-    before = bytes(pad.global_data)
     pad.faults[0xa0] = deque(["drop"])
     write = gpa6.Protocol.set_global
 
@@ -452,10 +437,11 @@ def test_retiring_after_a_lost_reply_never_cancels_rollback():
             set_setting(SettingChange(pad.uid, "quick_switch", False),
                         settings_port(pad, cancelled=retired))
             check("lost ACK surfaced after retirement", False)
-        except gpa6.ReplyTimeout:
-            check("lost ACK surfaced after retirement", retired.is_set())
-    check("retirement allows exact rollback without repeating the edit",
-          bytes(pad.global_data) == before and sum(cmd == 0xa0 for cmd, _ in pad.history) == 2)
+        except gpa6.ReplyTimeout as exc:
+            check("lost ACK requires reload after retirement",
+                  retired.is_set() and isinstance(exc, gpa6.ReloadRequired))
+    check("retirement leaves the attempted edit alone",
+          pad.global_data[6] == 0 and sum(cmd == 0xa0 for cmd, _ in pad.history) == 1)
 
 
 def main():
@@ -463,9 +449,8 @@ def main():
                  test_screen_only_features_follow_verified_model,
                  test_setting_operation_checks_intent_and_identity_before_writing,
                  test_a_failed_readback_never_redispatches_the_setting,
-                 test_gpa6_setting_requires_a_restorable_original_field,
                  test_retired_selection_cancels_dispatch_after_verification,
-                 test_retiring_after_a_lost_reply_never_cancels_rollback,
+                 test_retired_setting_with_a_lost_reply_is_sent_once,
                  test_the_reply_a_real_pad_gave_decodes_feature_by_feature,
                  test_precision_is_in_declaration_order_not_by_bit_depth,
                  test_sensitivity_and_report_rate_read_as_words,

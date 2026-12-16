@@ -157,7 +157,7 @@ class MappingExtension(unittest.TestCase):
     def test_model_and_playback_restrictions_apply_in_every_authoring_mode(self):
         for mode in edits.Mode:
             with self.subTest(mode=mode):
-                apex = edits.EditPolicy(rules.APEX_PRO_9086, mode)
+                apex = edits.EditPolicy(rules.APEX_9086, mode)
                 vader = edits.EditPolicy(rules.VADER_7228, mode)
                 self.assertIn(FEATURE, apex.target_types())
                 self.assertNotIn(FEATURE, vader.target_types())
@@ -240,28 +240,6 @@ class MappingExtension(unittest.TestCase):
         self.assertEqual(self.pad.ram(1), self.original.observed_global)
         self.assertEqual(self.pad.ram(5), wanted.blocks()[5])
         self.assertEqual([copy.blocks() for copy in self.copies], [self.original.blocks()])
-
-    def test_lost_commit_ack_rolls_back_exact_bytes_without_saving(self):
-        wanted = self.imported()
-        review = preview(self.package(wanted), self.original.freeze(), save=True)
-        send = self.pad.send
-        applied = []
-
-        def lost(report, **kwargs):
-            result = send(report, **kwargs)
-            if report[3] == 0xa4 and report[5] == 2:
-                applied.append(self.pad.ram(5))
-                if len(applied) == 1:
-                    return []
-            return result
-
-        self.pad.history = deque()
-        with patch.object(self.pad, "send", side_effect=lost), self.assertRaises(gpa6.ReplyTimeout):
-            self.execute(review)
-        self.assertEqual(applied, [wanted.blocks()[5], self.original.blocks()[5]])
-        self.assertEqual(apex_profiles.read_config(self.pad).blocks(), self.original.blocks())
-        self.assertFalse(any(cmd == 0xa7 for cmd, _ in self.pad.history))
-        self.assertEqual(len(self.copies), 1)
 
     def test_restricted_target_blocks_older_and_retained_mapping_restore(self):
         with self.install(replace(self.feature, loaders=frozenset({rules.Loader.VADER}))):

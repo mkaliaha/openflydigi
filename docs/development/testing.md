@@ -95,11 +95,11 @@ the Pro and Vader versions used for the [mapping replay](../research/vader5.md).
 }
 ~~~
 
-All Pro editions (150, 152 and 153) default to versions 25/110/10 on
+All Apex 6 editions (149, 150, 152 and 153) default to versions 25/110/10 on
 9.0.8.6 and 22/19/10 on 9.0.6.8 and 9.0.4.1. Explicit `versions` and
 `features` override these defaults. The mock shares [observed motor replies](../research/apex6.md#native-engine-restoration-investigation)
 across editions by firmware. The generic `k6` entry retains synthetic behavior.
-On Vader 7.2.2.8 and Pro 9.0.8.6, use `auto_advance=False` and
+On Vader 7.2.2.8 and Apex 6 firmware 9.0.8.6, use `auto_advance=False` and
 `run_tasks()` to separate A2 or A7 acknowledgement from execution. The desktop mock
 advances the tasks automatically. Mock profiles use synthetic data.
 Use `tools/replay-vader5` for actual loader and button output checks.
@@ -165,21 +165,29 @@ identity, UUID and format replies. Vader boots its dispatcher. Both use
 in-memory storage and explicitly scheduled tasks. This check needs no Qt
 session and does not measure USB latency.
 
-Each board uses one connection and a private profile library. The test
+The main sequence uses one connection and a private library per board. The test
 changes the sleep timer, saves portable and full backups, restores settings,
 lighting and mappings, forces a write, switches away and back and edits a
 trigger. It compares each successful job with an independent download of all
 four RAM blocks and checks that the firmware loads the mapping. It verifies
 recovery files against the outgoing bytes. A stale review or a slot change
-during recovery must stop the restore. A lost lighting commit reply must
-roll back both lighting and the earlier settings change.
+during recovery must stop the restore. A lost lighting commit reply during
+a two-step restore must roll back both lighting and the earlier settings
+change. Separate runs drop the A0 and A4 Commit replies after the firmware
+handles a single edit. The worker must stop immediately and leave that edit
+in place. Reload must show the applied value. Another run completes the M1 + Turbo + A shortcut
+during a mapping upload. The editor must abort staging and preserve the
+firmware's remap.
 
 `desktop_requests` counts only the worker's reports. Opening the connection,
 test setup, independent RAM reads and injected failures are excluded.
-An unchanged backup takes four reports. The mapping restore in this run
-takes 20 on Pro, 21 on the base board and 29 on Vader. The base board
-converts the 46-byte XMUL 1.9 mapping to 50-byte XMUL 1.10. Vader restores
-its 182-byte factory mapping. See the [transaction details](gpa6-session.md#profile-backups-and-restores).
+An unchanged backup takes four reports. Base and Pro run the same jobs on
+9.0.8.6, first with a retained 46-byte XMUL 1.9 mapping and again with a
+50-byte XMUL 1.10 mapping stored through the firmware. Both runs advertise
+protocol 110. Request counts must match across models. Force write takes
+six reports for either unchanged mapping. Mapping restore takes 19 or 20
+respectively. Vader restores its 182-byte factory mapping in 28 reports.
+See the [transaction details](gpa6-session.md#profile-backups-and-restores).
 
 ### Firmware coverage and limits
 
@@ -190,7 +198,7 @@ trigger-only output with neutral grip columns on the base board and checks
 linear grip samples on all three Pro editions. The Fusion exercise uses mock
 RAM before the firmware loads and plays the edited bytes. A separate
 [paired profile replay](../../tools/firmware_acceptance/gpa6_profiles.py)
-runs the actual Pro command handlers on seeded RAM and the Vader dispatcher
+runs the Apex handlers with base and Pro board flags and the Vader dispatcher
 from boot. It compares all eight A0 fields, LGHT, XMUL, A2 and A7 before
 and after their storage tasks, plus selected motor commands. On both builds
 the Factory Reset check verifies the early AF FF acknowledgement before

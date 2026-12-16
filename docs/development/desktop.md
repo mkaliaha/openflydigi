@@ -65,7 +65,7 @@ Reconnect and Reload read the running profile without selecting another slot.
 | The controller switched away from a draft | Keep it on its original slot and block profile and lighting writes. Device settings remain available. On return, verify the full baseline before unlocking. |
 | A passive read failed or a draft conflicts with live bytes | Preserve edits. Use **Check again** to verify the original state or explicitly discard and reload. A failed reload retires the discard approval. |
 | The controller explicitly refused A2 | Keep the reviewed profile available. The user can retry selection. |
-| Slot selection, Save or rollback is uncertain | Block writes until an explicit Reload succeeds. Do not retry the operation or automatically switch back. |
+| An edit, slot selection, Save or rollback is uncertain | Block writes until an explicit Reload succeeds. Do not retry the operation or automatically switch back. |
 
 Only deliberate slot selection can send A2. Ask for confirmation only
 when the switch would discard an unapplied draft. The desktop skips
@@ -77,7 +77,7 @@ before replacing the drafts.
 On [Pro firmware 9.0.6.8](../research/apex6.md#apex-6-pro-hardware-findings-2026-11-07),
 a mapping survived a slot switch and a controller/receiver restart after
 Apply. To undo a trial, reapply the original values or restore a backup to
-the original active slot. On Pro 9.0.8.6, the restore review includes
+the original active slot. On Apex 6 firmware 9.0.8.6, the restore review includes
 destination playback warnings. Explicit approval permits recovery of a
 profile with those warnings. The worker rechecks them before writing.
 

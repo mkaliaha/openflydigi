@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Apex Device edits and rollback on the isolated device queue."""
+"""Apex Device edits and reload on the isolated device queue."""
 from collections import deque
 from pathlib import Path
 import sys
@@ -43,21 +43,12 @@ class SettingsQueueTests(MockBusTests):
         self.assertEqual({p[1] for c, p in self.pad.history if c == 0xa3}, {1})
         self.assertEqual(sum(c == 0xa0 for c, _ in self.pad.history), 1)
 
-    def test_verified_rollback_keeps_authority_without_a_recovery_file(self):
+    def test_lost_reply_blocks_save_until_complete_reread(self):
         self.pad.faults[0xa0] = deque(["drop"])
         failed = self.change()
-        self.assertFalse(failed.confirmed)
         self.assertFalse(failed.recovery_path)
-        self.assertIn("rollback", failed.error.lower())
-        self.assertEqual(sum(c == 0xa0 for c, _ in self.pad.history), 2)
-        self.assertFalse(self.app.profile.reloadRequired)
-        self.assertTrue(self.app.settings.loaded and self.app.settings.quickSwitch)
-
-    def test_failed_rollback_blocks_save_until_complete_reread(self):
-        self.pad.faults[0xa0] = deque(["drop", "packet_error"])
-        failed = self.change()
-        self.assertFalse(failed.recovery_path)
-        self.assertIn("rollback", failed.error.lower())
+        self.assertIn("unconfirmed", failed.error.lower())
+        self.assertEqual(sum(cmd == 0xa0 for cmd, _ in self.pad.history), 1)
         self.assertEqual(self.pad.global_data[6], 0)
         self.assertTrue(self.app.profile.reloadRequired)
         self.assertFalse(self.app.settings.loaded or self.app.profile.canApply or self.app.lighting.canWrite)
@@ -76,17 +67,12 @@ class SettingsQueueTests(MockBusTests):
         self.assertTrue(self.app.profile.reloadRequired)
         self.assertFalse(self.app.settings.loaded)
 
-        read = self.pad.ram
-        def wrong_slot(number):
-            data = read(number)
-            return b"\x01\x02" + data[2:] if number == 1 else data
-
+        self.pad.faults[0xa3] = deque(["packet_error"])
         complete = []
         worker.gpa6_finished.connect(
             lambda job, observed, *_: complete.append(observed) if isinstance(job.operation, Read) else None)
-        with patch.object(self.pad, "ram", wrong_slot):
-            self.app.reload()
-            until(lambda: complete)
+        self.app.reload()
+        until(lambda: complete)
         self.assertEqual(complete, [None])
         self.assertTrue(self.app.profile.reloadRequired)
         self.assertIn(self.pad.uid, worker.executor._unverified_profiles)

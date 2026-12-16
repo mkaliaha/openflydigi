@@ -3,7 +3,6 @@
 # SPDX-License-Identifier: MIT
 
 """Independent encoder, lossless editing and transactional response checks."""
-from collections import deque
 import json
 import os
 from pathlib import Path
@@ -214,17 +213,6 @@ class TransactionTests(unittest.TestCase):
         apex_profiles.edit_ram(pad, 5, lambda _: before[5], save=True)
         pad.power_cycle()
         self.assertEqual(pad.ram(5), before[5])
-
-    def test_lost_commit_ack_restores_all_original_response_bytes(self):
-        pad = captured_pad()
-        before = pad.ram(5)
-        wanted = self.edit(before)
-        chunks = (len(wanted) + 15) // 16
-        pad.faults[0xa4] = deque([None] * (1 + chunks) + ["drop"])
-        with self.assertRaises(gpa6.ReplyTimeout):
-            apex_profiles.edit_ram(pad, 5, self.edit)
-        self.assertEqual(pad.ram(5), before)
-        self.assertIsNone(pad.transfer)
 
     def test_invalid_edit_sends_no_write_and_releases_claim(self):
         pad = captured_pad()

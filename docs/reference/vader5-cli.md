@@ -200,8 +200,10 @@ is printed before writing. The default directory is
 `$XDG_DATA_HOME/openflydigi/vader5/recovery` or
 `~/.local/share/openflydigi/vader5/recovery`. Use `--recovery NEW_FILE` to
 choose another path. A redundant apply or restore without `--save` skips
-both the write and the recovery file. If an edit fails, automatic rollback
-requires an exact match to the expected state on the same controller and slot.
+both the write and the recovery file. If a single edit times out, read the
+current value before editing again. Automatic rollback of a multi-step
+change requires an exact match to the expected state on the same controller
+and slot.
 If Save fails, persistence is uncertain. Check the controller again before
 using a recovery file.
 

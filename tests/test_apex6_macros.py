@@ -3,7 +3,6 @@
 # SPDX-License-Identifier: MIT
 
 """Independent web encoder fixtures, lossless editing and macro transactions."""
-from collections import deque
 from contextlib import redirect_stdout, redirect_stderr
 import io
 import json
@@ -186,7 +185,7 @@ class MacroTests(unittest.TestCase):
         raw = bytearray(data)
         raw[start + 6:end:7] = b"\x01\x00" * 16
         raw[start + 5], raw[start + 9] = 0xa5, 0x7f
-        for build in (rules.APEX, rules.APEX_PRO_9086):
+        for build in (rules.APEX, rules.APEX_9086):
             cfg = profile.MappingConfig(gpa6_blocks.wrap_blob(raw))
             cfg.set_macro(8, copy_of=7, rules=build)
             cfg.set_macro(9, copy_of=7, macro_type="press_once", interval=125,
@@ -366,16 +365,6 @@ class TransactionTests(unittest.TestCase):
         apex_profiles.edit_ram(pad, 5, lambda _: before[5], save=True)
         pad.power_cycle()
         self.assertEqual({ram: pad.ram(ram) for ram in before}, before)
-
-    def test_lost_commit_ack_rolls_back_definition_name_and_binding(self):
-        pad = captured_pad()
-        before = pad.ram(5)
-        chunks = (len(self.edit(before)) + 15) // 16
-        pad.faults[0xa4] = deque([None] * (1 + chunks) + ["drop"])
-        with self.assertRaises(gpa6.ReplyTimeout):
-            apex_profiles.edit_ram(pad, 5, self.edit)
-        self.assertEqual(pad.ram(5), before)
-        self.assertIsNone(pad.transfer)
 
     def test_invalid_macro_never_writes(self):
         pad = captured_pad()

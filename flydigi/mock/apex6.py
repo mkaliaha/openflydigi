@@ -22,7 +22,7 @@ import zlib
 
 from ..codecs.gpa6 import blocks, layout as xmul
 from ..device import DeviceBusy
-from ..domain.models import APEX6_PRO_SKUS
+from ..domain.models import APEX6_PRO_SKUS, APEX6_SKUS
 from ..gpa6 import ReportLayout
 
 
@@ -120,13 +120,19 @@ class FakeApex6:
         size = widths[mode] if mode < len(widths) else 0
         return mode, bytes(mapping[offset + 1:offset + 1 + size])
 
-    @property
-    def _pro_firmware(self):
-        return self.main_firmware if self.device_type in APEX6_PRO_SKUS else None
+    def set_firmware(self, version):
+        self.main_firmware = version
+        if self._apex_firmware in (0x9041, 0x9068, 0x9086):
+            self.features = 0x9f if self.device_type in APEX6_PRO_SKUS else 0x1f
+            self.versions = (25, 110, 10) if version == 0x9086 else (22, 19, 10)
 
     @property
-    def _pro9086(self):
-        return self._pro_firmware == 0x9086
+    def _apex_firmware(self):
+        return self.main_firmware if self.device_type in APEX6_SKUS else None
+
+    @property
+    def _apex9086(self):
+        return self._apex_firmware == 0x9086
 
     @property
     def _vader7228(self):
@@ -135,11 +141,11 @@ class FakeApex6:
     @property
     def _paired_dispatcher(self):
         """The two exact builds checked by tools/firmware_acceptance/parity.py."""
-        return self._pro9086 or self._vader7228
+        return self._apex9086 or self._vader7228
 
     @property
     def _queued_profiles(self):
-        return self._pro9086
+        return self._apex9086
 
     def _init_profile_state(self):
         self._factory_globals = bytes(self.global_data)
@@ -236,9 +242,9 @@ class FakeApex6:
 
     def _commit_ram(self, ram_id, data):
         self.configs[self.slot][ram_id] = data
-        # A4 alone queues no storage task on Pro 9.0.8.6. Keep the
+        # A4 alone queues no storage task on Apex 6 firmware 9.0.8.6. Keep the
         # conservative immediate persistence assumption on older builds.
-        if not self._pro9086:
+        if not self._apex9086:
             self.stored_configs[self.slot][ram_id] = data
 
     def _transfer_reply(self, payload):
@@ -339,7 +345,7 @@ class FakeApex6:
     def config_state(self):
         # A1 exposes the XMUL envelope CRCs, independent of lighting and
         # motors. The global checksum uses the same magic in place of the
-        # two RAM 1 prefix bytes (Vader 7.2.2.8 and Pro 9.0.6.8/9.0.8.6).
+        # two RAM 1 prefix bytes (Vader 7.2.2.8 and Apex 6 9.0.6.8/9.0.8.6).
         crcs = [int.from_bytes(self._slot_mapping(slot)[2:4], "little") for slot in range(4)]
         global_crc = binascii.crc_hqx(b"XMUL" + self.global_data[2:], 0xffff)
         return struct.pack("<B5H", self.slot, *crcs, global_crc)
@@ -374,9 +380,9 @@ class FakeApex6:
         if area == 1:
             if measured and (mode == 1 or (mode == 2 and (trigger or self._vader7228))):
                 return self._packet_error(0x53)
-            if self._pro_firmware in (0x9041, 0x9068) and target in (16, 17) and mode == 1:
+            if self._apex_firmware in (0x9041, 0x9068) and target in (16, 17) and mode == 1:
                 return self._packet_error(0x53)
-            if self._pro_firmware == 0x9068 and target in (0, 1) and mode == 2 and params == b"\x00\x40\x06":
+            if self._apex_firmware == 0x9068 and target in (0, 1) and mode == 2 and params == b"\x00\x40\x06":
                 return self._packet_error(0x53)
 
         if trigger:
@@ -704,16 +710,13 @@ def build_pad(path, index, entry, *, entry_for=None):
         parts = (entry["firmware"] or "0.0.0.0").split(".")
         if len(parts) != 4 or any(len(part) != 1 for part in parts):
             raise ValueError("expected four firmware nibbles")
-        pad.main_firmware = int("".join(parts), 16)
-    if entry.get("code") == "k6" and pad._pro_firmware in (0x9041, 0x9068, 0x9086):
-        pad.features = 0x9f
-        pad.versions = (25, 110, 10) if pad.main_firmware == 0x9086 else (22, 19, 10)
-        if pad._pro_firmware in (0x9068, 0x9086):
-            # Both captured SKU 150 profiles used the same RAM 6 motor records.
-            for motors in pad.maps:
-                motors[1:5] = motors[12:16] = bytes((2, 0, 64, 6))
-                motors[24] = motors[26] = 64
-            pad._init_profile_state()
+        pad.set_firmware(int("".join(parts), 16))
+    if pad._apex_firmware in (0x9068, 0x9086):
+        # Both captured SKU 150 profiles used the same RAM 6 motor records.
+        for motors in pad.maps:
+            motors[1:5] = motors[12:16] = bytes((2, 0, 64, 6))
+            motors[24] = motors[26] = 64
+        pad._init_profile_state()
     pad.features = int(entry.get("features", pad.features))
     pad.versions = tuple(entry.get("versions", pad.versions))
     pad._entry_for = entry_for

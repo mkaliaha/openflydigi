@@ -519,8 +519,10 @@ class Protocol:
                     except ReplyTimeout:
                         if payload[0] != 1 or attempt == 2:
                             raise
-                if ack[:4] != bytes([payload[0], 0, ram_id, slot]):
-                    raise ProtocolError(f"A4 status, RAM or slot mismatch: {ack.hex()}")
+                if ack[:3] != bytes([payload[0], 0, ram_id]):
+                    raise ProtocolError(f"A4 status or RAM mismatch: {ack.hex()}")
+                if ack[3] != slot:
+                    raise ReloadRequired(f"A4 slot mismatch: {ack.hex()}")
                 return struct.unpack_from("<HI", ack, 4)
 
             # A preflight refusal cannot own a staging buffer to abort.
@@ -538,9 +540,6 @@ class Protocol:
                     before_commit()
                 self.check_commit(ram_id, expected, previous_mapping, reviewed=before_commit is not None)
                 self.check_dispatch()
-                if exchange(bytes([2]) + struct.pack("<HI", len(data), crc)) != (len(data), crc):
-                    raise ProtocolError("A4 commit length/CRC mismatch")
-                self.verify_written(ram_id, data, (slot, len(data), crc))
             except BaseException as exc:
                 # Begin passed both guards. A lost ACK can still leave staging active.
                 try:
@@ -551,6 +550,12 @@ class Protocol:
                 except Exception as cleanup:
                     raise ReloadRequired(f"{exc}; transfer abort failed: {cleanup}") from exc
                 raise
+
+            # Commit consumes the upload. A missing reply or failed readback
+            # cannot be fixed by sending an abort after the commit.
+            if exchange(bytes([2]) + struct.pack("<HI", len(data), crc)) != (len(data), crc):
+                raise ProtocolError("A4 commit length/CRC mismatch")
+            self.verify_written(ram_id, data, (slot, len(data), crc))
 
     def mode(self, target, mode, params=b"", *, wait_for_ack=True, timeout=0.5):
         """Set a runtime motor mode; the native lifecycle uses no ACKs.

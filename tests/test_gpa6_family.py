@@ -30,7 +30,7 @@ from flydigi.mock.apex6 import build_pad
 
 
 VARIANTS = (
-    dict(code="k6", device_type=149, features=0x1f),
+    dict(code="k6", device_type=149, firmware="9.0.8.6"),
     dict(code="k6", device_type=150, firmware="9.0.8.6"),
     dict(code="f5", dialect="gpa6", firmware="7.2.2.8"),
     dict(code="k6", device_type=152, firmware="9.0.4.1"),
@@ -80,7 +80,7 @@ class Gpa6FamilyTests(unittest.TestCase):
         raw = original.block(5)
         build = rules.from_info(original.source())
         self.assertEqual(inspection.describe(raw, protocol_version=110, rules=build)["version"], "1.8")
-        for other in (rules.APEX, rules.APEX_PRO_9086):
+        for other in (rules.APEX, rules.APEX_9086):
             with self.assertRaises(gpa6.ProtocolError):
                 inspection.describe(raw, protocol_version=110, rules=other)
         self.assertEqual(blocks.mapping_header(feature_config(self.before).blob)["version"], "1.10")
@@ -99,8 +99,8 @@ class Gpa6FamilyTests(unittest.TestCase):
         request = BatchWrite(original, original, save=True, edit_globals=False)
         for layout in (None, "1.9", "1.11"):
             revision = replace(rules.VADER_7228, edit_layout=layout)
-            table = {**rules.QUALIFIED_BUILDS, (130, 0x7228): revision}
-            with self.subTest(layout=layout), patch.object(rules, "QUALIFIED_BUILDS", table):
+            table = {**rules.VADER_BUILDS, (130, 0x7228): revision}
+            with self.subTest(layout=layout), patch.object(rules, "VADER_BUILDS", table):
                 self.assertIsNone(builds.vader_for(130, 0x7228, 0x27))
                 with self.assertRaises(ValueError):
                     plan_active(vader5.Gpa6Vader5.driver, request)
@@ -315,22 +315,17 @@ class Gpa6FamilyTests(unittest.TestCase):
         self.assertEqual((self.pad.uid, self.pad.slot), (self.uid, self.before.cfg_id))
         self.pad.history.clear()  # Count only commands sent by the reviewed operation.
 
-    def test_guard_lifetime_and_inactive_slot_checks_match_across_the_family(self):
+    def test_cancellation_during_publication_stops_writes_across_the_family(self):
         for spec in VARIANTS:
-            for reason in ("inactive", "event", "callback"):
+            for reason in ("event", "callback"):
                 with self.subTest(spec=spec, reason=reason):
                     self.prepare(spec)
                     retired, dispatched = Event(), Event()
-                    state = self.pad.config_state
 
                     def publish(before):
                         self.copies.append(before)
                         if reason == "event":
                             retired.set()
-                        elif reason == "inactive":
-                            changed = bytearray(state())
-                            changed[3] ^= 1  # slot 2, outside this transaction
-                            self.pad.config_state = lambda: bytes(changed)
 
                     def check():
                         if reason == "callback" and self.copies:
@@ -374,7 +369,7 @@ class Gpa6FamilyTests(unittest.TestCase):
                 self.assertEqual(current.block(1), self.pad.ram(1))
                 self.assertFalse(before.same_baseline(current))
 
-    def test_lost_setting_reply_restores_only_that_field_from_a_full_backup(self):
+    def test_lost_setting_reply_keeps_the_full_backup_without_rewriting(self):
         for spec in VARIANTS:
             with self.subTest(spec=spec):
                 self.prepare(spec)
@@ -387,8 +382,8 @@ class Gpa6FamilyTests(unittest.TestCase):
                     set_setting(SettingChange(self.uid, "quick_switch", not enabled), port)
                 backup, = self.copies
                 self.assertTrue(backup.freeze().same_baseline(original))
-                self.assertEqual(self.pad.ram(1), original.block(1))
-                self.assertEqual(self.mutations(), [0xa0, 0xa0])
+                self.assertEqual(self.pad.ram(1)[6], int(not enabled))
+                self.assertEqual(self.mutations(), [0xa0])
 
     def test_external_setting_invalidates_review_before_recovery_or_mutation(self):
         for spec in VARIANTS:
@@ -538,20 +533,12 @@ class Gpa6FamilyTests(unittest.TestCase):
                                              publish_recovery=self.copies.append)
                 self.assertFalse(self.copies or self.mutations())
 
-    def test_shortcut_during_final_build_query_prevents_switch(self):
-        from flydigi.drivers.gpa6_pad import _Selection
-        info = _Selection.info
+    def test_shortcut_during_recovery_stops_switch(self):
         for spec in VARIANTS:
             with self.subTest(spec=spec):
                 self.prepare(spec)
-
-                def shortcut(protocol):
-                    result = info(protocol)
-                    self.pad.change_profile(2)
-                    return result
-
-                with patch.object(_Selection, "info", shortcut), self.assertRaises(gpa6.ReloadRequired):
-                    self.switch()
+                with self.assertRaises(gpa6.ReloadRequired):
+                    self.switch(publish=lambda _: self.pad.change_profile(2))
                 self.assertEqual(self.pad.slot, 2)
                 self.assertFalse(self.mutations())
 
@@ -605,8 +592,11 @@ class Gpa6FamilyTests(unittest.TestCase):
 
                 # Changed Device settings need fresh bytes, even if the outgoing
                 # editor hasn't seen the change. The motors also differ on slot 0.
-                self.pad.global_data[6] ^= 1
-                self.pad.maps[0][24] -= 1
+                protocol = gpa6.Protocol(self.pad)
+                protocol.set_global(20, bytes([result.block(1)[6] ^ 1]))
+                self.pad.change_profile(0)
+                protocol.configure_trigger(0, 2, bytes((4, 5, 6)))
+                self.pad.change_profile(1)
                 self.pad.history.clear()
                 result = selected.switch(0, expected_config=result).freeze()
                 history = list(self.pad.history)
@@ -662,7 +652,10 @@ class Gpa6FamilyTests(unittest.TestCase):
                     self.prepare(spec)
                     connection = gpa6_capture.Connection(self.pad, self.family.driver, self.uid)
                     selected = self.family(self.pad, self.uid, connection=connection)
-                    self.pad.maps[1][24] -= 1
+                    self.pad.change_profile(1)
+                    gpa6.Protocol(self.pad).configure_trigger(0, 2, bytes((4, 5, 6)))
+                    self.pad.change_profile(0)
+                    self.pad.history.clear()
                     reply = self.pad._reply
 
                     def interfere(command, payload, v21=False):

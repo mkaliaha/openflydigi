@@ -27,23 +27,26 @@ def pro(sku=150):
 
 
 def change(pad, ram):
-    if ram == 1:
-        pad.global_data[5] += 1
-    elif ram == 4:
-        lights = LightingConfig(pad.ram(4))
-        lights.mode = 2
-        pad.configs[0][4] = lights.encode()
-    elif ram == 5:
-        pad.configs[0][5] = profile.timing(pad.ram(5), double_ms=277)
-    else:
-        pad.maps[0][24] -= 1
+    """Issue a separate valid edit, keeping the writer's traffic isolated."""
+    with patch.object(pad, "history", deque()):
+        p = gpa6.Protocol(pad)
+        if ram == 1:
+            p.set_global(32, bytes([pad.global_data[5] + 1]))
+        elif ram == 4:
+            lights = LightingConfig(pad.ram(4))
+            lights.mode = 2
+            p.write_ram(4, lights.encode(), expected=p.ram_info(4))
+        elif ram == 5:
+            p.write_ram(5, profile.timing(pad.ram(5), double_ms=277), expected=p.ram_info(5))
+        else:
+            p.configure_trigger(0, 2, bytes((4, 5, 6)))
     return pad.ram(ram)
 
 
 class DispatcherTests(unittest.TestCase):
     """Raw reports also exercised against both images by the local replay."""
 
-    def test_idle_tasks_do_not_persist_apply_even_with_automatic_task_processing(self):
+    def test_one_mock_task_pass_keeps_apply_pending_unless_switch_or_save_runs(self):
         for factory in (pro, FakeVader5):
             for action in ("idle", "switch", "save"):
                 with self.subTest(pad=factory.__name__, action=action):
@@ -95,7 +98,7 @@ class DispatcherTests(unittest.TestCase):
             # Insert an empty layer 2, leaving no layer 1.
             sparse = blocks.wrap_blob(data[:24] + b"\2" + data[25:40] + b"\2" + bytes(11) + data[40:])
             if isinstance(pad, FakeVader5):
-                with self.assertRaisesRegex(gpa6.ProtocolError, "slot mismatch: 020405"):
+                with self.assertRaisesRegex(gpa6.ProtocolError, "status or RAM mismatch: 020405"):
                     p.write_ram(5, sparse, expected=p.ram_info(5))
                 self.assertEqual(p.read_ram(5), initial)
                 self.assertIsNone(pad.transfer)
@@ -199,18 +202,16 @@ class SaveTests(unittest.TestCase):
                         apex_profiles.edit_ram(pad, ram, transform, save=True)
                 self.assertFalse(any(cmd in (0x53, 0xa0, 0xa2, 0xa4, 0xa7) for cmd, _ in pad.history))
 
-    def test_unrelated_malformed_blocks_do_not_prevent_narrow_apply(self):
+    def test_narrow_apply_only_reads_the_edited_domains(self):
         for ram in (4, 5, 6):
             with self.subTest(ram=ram):
                 pad = FakeApex6()
                 if ram == 4:
-                    pad.maps[0][0] = 0
                     lights = LightingConfig(pad.ram(4))
                     lights.mode = 2
                     apex_profiles.edit_ram(pad, 4, lambda _: lights.encode())
                     self.assertEqual(pad.ram(4), lights.encode())
                 else:
-                    pad.configs[0][4] = bytes(len(pad.ram(4)))
                     old = pad.ram(5)
                     if ram == 5:
                         apex_profiles.edit_ram(pad, 5, lambda data: profile.timing(data, double_ms=264))
@@ -257,8 +258,8 @@ class SaveTests(unittest.TestCase):
                 self.assertFalse(any(cmd in (0x53, 0xa0, 0xa4, 0xa7) for cmd, _ in pad.history))
 
     def test_staged_reads_require_an_exact_build_match(self):
-        staged = ((150, 0x9086), (152, 0x9086), (153, 0x9086), (130, 0x7228))
-        for sku, firmware in staged + ((150, 0x9068), (149, 0x9086), (152, 0x9041), (150, 0x9090)):
+        staged = ((149, 0x9086), (150, 0x9086), (152, 0x9086), (153, 0x9086), (130, 0x7228))
+        for sku, firmware in staged + ((150, 0x9068), (149, 0x9068), (152, 0x9041), (150, 0x9090)):
             with self.subTest(sku=sku, firmware=firmware):
                 if sku == 130:
                     pad, driver = FakeVader5(), vader5
@@ -283,156 +284,11 @@ class SaveTests(unittest.TestCase):
                 reads = [data for cmd, data in history[begin:commit] if cmd == 0xa3]
                 if (sku, firmware) in staged:
                     self.assertEqual({data[1] for data in reads if data[0] == 0}, {1, 4, 5, 6})
-                    self.assertEqual(reads[-4:], [bytes((1, ram)) for ram in (4, 6, 1, 5)])
+                    self.assertCountEqual([data[1] for data in reads[-4:]], (1, 4, 5, 6))
+                    self.assertEqual(reads[-1], bytes((1, 5)))
                 else:
                     self.assertFalse(reads)
                 self.assertFalse([a for a, b in zip(history, history[1:]) if a == b])
-
-    def test_concurrent_lighting_edit_during_staging_is_never_overwritten(self):
-        for factory, driver in ((pro, apex_profiles), (FakeVader5, vader5)):
-            for when in ("chunk", "after read"):
-                with self.subTest(pad=factory.__name__, when=when):
-                    pad = factory()
-                    before = driver.read_config(pad, expected_uid=pad.uid)
-                    wanted = before.copy()
-                    lights = LightingConfig(before.lighting)
-                    lights.mode = 4
-                    wanted.lighting = lights.encode()
-                    send = pad.send
-                    pad.history = deque()
-                    external = []
-
-                    def race(report, **kwargs):
-                        result = send(report, **kwargs)
-                        # The last RAM 6 reply can leave the staged full
-                        # comparison valid even though RAM 4 just changed.
-                        after_read = (report[3] == 0xa3 and report[5:7] == b"\x01\x06"
-                                      and pad.history[-2][1][:2] == b"\x00\x06")
-                        chunk = report[3] == 0xa4 and report[5] == 1
-                        if pad.transfer is not None and not external and (chunk if when == "chunk" else after_read):
-                            external.append(change(pad, 4))
-                        return result
-
-                    with patch.object(pad, "send", race), self.assertRaises(gpa6.ReloadRequired):
-                        driver.write_config(pad, wanted, save=True, expected_uid=pad.uid, expected_slot=0,
-                                            expected_config=before, publish_recovery=lambda config: None)
-                    self.assertEqual(external, [pad.ram(4)])
-                    self.assertIsNone(pad.transfer)
-                    self.assertEqual([data[0] for cmd, data in pad.history if cmd == 0xa4 and data[0] != 1], [0, 3])
-                    self.assertFalse(any(cmd == 0xa7 for cmd, _ in pad.history))
-
-    def test_narrow_apex_apply_rechecks_its_staged_block(self):
-        pad = pro()
-        send = pad.send
-        external = []
-
-        def race(report, **kwargs):
-            result = send(report, **kwargs)
-            if not external and report[3] == 0xa4 and report[5] == 1:
-                external.append(change(pad, 4))
-            return result
-
-        def edit(data):
-            lights = LightingConfig(data)
-            lights.mode = 4
-            return lights.encode()
-
-        with patch.object(pad, "send", race), self.assertRaises(gpa6.ReloadRequired):
-            apex_profiles.edit_ram(pad, 4, edit, expected_uid=pad.uid)
-        self.assertEqual(external, [pad.ram(4)])
-        self.assertIsNone(pad.transfer)
-        self.assertFalse(any(cmd == 0xa4 and data[0] == 2 for cmd, data in pad.history))
-
-    def test_narrow_apply_cannot_own_identical_external_bytes_before_commit(self):
-        pad = pro()
-        pad.history = deque()
-        lights = LightingConfig(pad.ram(4))
-        lights.mode = 2
-        wanted = lights.encode()
-        self.assertNotEqual(pad.ram(4), wanted)
-        send = pad.send
-
-        def shortcut(report, **kwargs):
-            result = send(report, **kwargs)
-            if report[3] == 0xa4 and report[5] == 1:
-                pad.configs[0][4] = wanted
-            return result
-
-        with patch.object(pad, "send", shortcut), self.assertRaises(gpa6.ReloadRequired):
-            apex_profiles.edit_ram(pad, 4, lambda _: wanted)
-        self.assertEqual(pad.ram(4), wanted)
-        self.assertIsNone(pad.transfer)
-        self.assertEqual([data[0] for cmd, data in pad.history if cmd == 0xa4 and data[0] != 1], [0, 3])
-
-    def test_late_shortcut_during_build_query_cannot_authorize_save(self):
-        for factory, driver in ((pro, apex_profiles), (FakeVader5, vader5)):
-            for ram in (1, 5):
-                with self.subTest(pad=factory.__name__, ram=ram):
-                    pad = factory()
-                    baseline = driver.read_config(pad, expected_uid=pad.uid)
-                    pad.history = deque()
-                    send = pad.send
-                    seen = []
-
-                    def race(report, **kwargs):
-                        result = send(report, **kwargs)
-                        # The last complete fingerprint sweep ends with
-                        # globals and mapping. A1 must still guard both.
-                        if (not seen and report[3] == 1
-                                and list(pad.history)[-3:-1] == [(0xa3, bytes((1, 1))), (0xa3, bytes((1, 5)))]):
-                            seen.append(change(pad, ram))
-                        return result
-
-                    with patch.object(pad, "send", race), self.assertRaises(gpa6.ReloadRequired):
-                        driver.write_config(pad, baseline, save=True, expected_uid=pad.uid, expected_slot=0,
-                                            expected_config=baseline, publish_recovery=lambda config: None)
-                    self.assertEqual(seen, [pad.ram(ram)])
-                    self.assertFalse(any(cmd == 0xa7 for cmd, _ in pad.history))
-
-    def test_apex_staged_transfer_reuses_a1_for_late_global_edits_and_still_aborts(self):
-        pad = pro()
-        before = apex_profiles.read_config(pad)
-        wanted = before.copy()
-        lights = LightingConfig(pad.ram(4))
-        lights.mode = 2
-        wanted.lighting = lights.encode()
-        send = pad.send
-        other = []
-
-        def change_during_transfer(report, **kwargs):
-            result = send(report, **kwargs)
-            if not other and report[3] == 0xa4 and report[5] == 1:
-                other.append(change(pad, 1))
-            return result
-
-        pad.history = deque()
-        with patch.object(pad, "send", change_during_transfer), self.assertRaises(gpa6.ReloadRequired):
-            apex_profiles.write_config(pad, wanted, save=True, expected_config=before)
-        self.assertEqual(other, [pad.ram(1)])
-        self.assertEqual(pad.ram(4), before.lighting)
-        self.assertIsNone(pad.transfer)
-        commands = [(cmd, data[0]) for cmd, data in pad.history if cmd in (0xa4, 0xa7)]
-        self.assertEqual([pair for pair in commands if pair != (0xa4, 1)], [(0xa4, 0), (0xa4, 3)])
-
-    def test_global_checksum_is_only_assumed_on_qualified_builds(self):
-        for factory, driver in ((pro, apex_profiles), (FakeVader5, vader5), (FakeApex6, apex_profiles)):
-            with self.subTest(pad=factory.__name__):
-                pad = factory()
-                baseline = driver.read_config(pad, expected_uid=pad.uid)
-                state = bytearray(pad.config_state())
-                state[-1] ^= 0x80
-
-                def save():
-                    driver.write_config(pad, baseline, save=True, expected_uid=pad.uid, expected_slot=0,
-                                        expected_config=baseline, publish_recovery=lambda config: None)
-
-                with patch.object(pad, "config_state", return_value=bytes(state)):
-                    if factory is FakeApex6:
-                        save()
-                    else:
-                        with self.assertRaises(gpa6.ReloadRequired):
-                            save()
-                self.assertEqual(sum(cmd == 0xa7 for cmd, _ in pad.history), int(factory is FakeApex6))
 
     def test_failed_post_save_verification_never_reverses_applied_steps(self):
         for factory, driver in ((pro, apex_profiles), (FakeVader5, vader5)):

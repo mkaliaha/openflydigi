@@ -36,10 +36,11 @@ review because a forced write or slot selection can persist them.
 
 [EditorWrite](../../flydigi/application/gpa6_profiles.py) enforces the
 submission scope. Its `save` flag corresponds to **Force write** in the
-desktop. A forced write can require conversion of an unchanged XMUL 1.9
-mapping to 1.10, even from Lighting. The Pro 9.0.8.6 loader allows an
-unchanged 1.9 layout. Use the [firmware rules](../../flydigi/codecs/gpa6/rules.py)
-to decide which layout to send.
+desktop. All Apex 6 editions use the same [mapping rules](../../flydigi/codecs/gpa6/rules.py)
+for each firmware version. On 9.0.8.6 a controller advertising protocol 110
+can have a stored XMUL 1.9 or 1.10 profile. Force write leaves either layout
+alone when the mapping is unchanged. Editing a 1.9 mapping upgrades it to
+1.10. Grip output follows the controller's feature flags.
 
 The desktop asks for confirmation only when switching would discard a
 draft. A2 selects an absolute slot, so a shortcut on the pad before
@@ -75,11 +76,11 @@ The [write journal](../../flydigi/drivers/journal.py) rechecks the
 destination after file I/O and verifies each changed block. The final
 check covers the other three blocks. A failed final check requires a
 reload and never repeats the restore. In the [desktop tests](../../tests/test_gpa6_desktop_gui.py),
-restoring a 46-byte mapping takes 20 requests on Apex 6 and Pro.
-The 182-byte Vader mapping takes 29. Restoring just the sleep timer
-from a full backup takes 15 on all three. The [firmware acceptance run](testing.md#desktop-jobs-on-firmware)
-also covers a base board advertising XMUL 1.10. Its 50-byte conversion
-requires one additional upload chunk, for 21 requests.
+both Apex 6 models restore a 46-byte mapping in 19 requests. In firmware
+replay, a 50-byte mapping takes 20. The 182-byte Vader mapping takes 28.
+Restoring just the sleep timer from a full backup takes 15 on all three.
+[Desktop firmware acceptance](testing.md#desktop-jobs-on-firmware)
+checks the same actions with both stored Apex layouts.
 
 ## Device settings
 
@@ -91,12 +92,12 @@ include the current two-byte header and the full
 80-byte settings payload, including unknown fields. The bank number in
 that header does not select a profile for A0.
 
-An initial read or a checksum mismatch requires the full settings block.
-After a lost acknowledgement, compare the actual bytes before attempting
-rollback. Undo only the exact attempted edit. If verification fails, keep
-the reload requirement. Only the verified shared payload advances in a
-profile draft. Profile and lighting writes still recheck their full reviews.
-CLI profile transactions retain their backup and verification path.
+The initial read downloads the full settings block. A checksum mismatch
+stops the edit and requires a reload. If A0 or its readback times out,
+leave the setting alone until the user reloads. Only a verified settings
+payload advances in a profile draft. Profile and lighting writes still
+check their full reviews. CLI profile transactions retain their backup
+and verification path.
 
 ## Profile writes from click to readback
 
@@ -124,9 +125,11 @@ CLI profile transactions retain their backup and verification path.
    before Commit. Force write retains A1 before and after the whole-slot A7.
    The editor verifies each changed block with A3 and checks cancellation
    until the first mutation. After dispatch, the [journal](../../flydigi/drivers/journal.py)
-   finishes verification even if the request retires. On failure it reads
-   the actual bytes and reverses only exact attempted changes. An uncertain
-   A7 leaves verified RAM intact.
+   finishes verification even if the request retires. A missing reply
+   after a single edit requires Reload. The app leaves the attempted edit
+   alone. For a failed multi-step transaction, the journal compares the
+   actual bytes with each intermediate state before undoing that step.
+   An uncertain A7 leaves verified RAM intact.
 6. [Factory Reset](../../flydigi/runtime/gpa6_reset.py) can acknowledge
    before the controller changes storage. Retire the handle and find the
    same UUID again. Only reads may repeat. Report what changed after two
@@ -136,14 +139,14 @@ CLI profile transactions retain their backup and verification path.
    against the submitted draft and preserve later edits, including edits
    in another domain. A conflicting change requires a fresh review.
 
-On the [mock Pro 9.0.8.6](../../tests/test_gpa6_job.py), an unchanged
-mapping lets the editor replace one trigger scene in six requests. A
-26-byte lighting change takes eleven. Three A3 queries check the review,
-A4 starts the upload and sends two chunks, three A3 queries check the
-destination, A4 commits and A3 verifies the result. A 50-byte mapping
-takes twelve requests because the target and mapping are the same block.
-Force write adds five requests in each case. Larger mappings need one
-chunk per 16 bytes, rounded up.
+On [Apex 6 firmware 9.0.8.6](../../tests/test_gpa6_job.py), replacing one trigger scene
+takes six requests. A 26-byte lighting change takes nine. The editor checks
+motors, starts the upload and sends two chunks. It checks lighting, globals
+and mapping before Commit, then verifies lighting. A stale review can reach
+the temporary upload buffer. The editor aborts that upload before Commit.
+A 50-byte mapping takes eleven requests because the target and mapping
+are the same block. Force write adds five requests in each case.
+Larger mappings need one chunk per 16 bytes, rounded up.
 
 An uncertain mutation blocks further writes for that UUID across all slots,
 including after reconnect. A successful explicit Reload verifies global
@@ -153,7 +156,7 @@ See [editor recovery states](desktop.md#common-gpa6-editor-rules).
 ## Evidence and limits
 
 [Paired replay](../../tools/firmware_acceptance/gpa6_profiles.py) exercises
-Apex 6 Pro 9.0.8.6 with seeded RAM and Vader 5 Pro 7.2.2.8 from the
+Apex 6 and Pro 9.0.8.6 with seeded RAM and Vader 5 Pro 7.2.2.8 from the
 dispatcher boot. Both can save global settings with the active profile.
 Both preserve staged A4 data across A3 reads, allowing a final check before
 commit. Each query reports the active slot, but the four replies are

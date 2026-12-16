@@ -138,11 +138,13 @@ class HapticTests(unittest.TestCase):
         self.assertIn((0x53,b'\0\0\0'),pad.history)
         self.assertFalse(any(cmd==0x53 and payload[0]==1 for cmd,payload in pad.history))
 
-    def test_lost_motor_ack_rolls_back_exactly(self):
-        pad=captured_pad();before=pad.ram(6);pad.faults[0x53]=deque(['drop'])
+    def test_missing_trigger_reply_never_sends_an_inverse_command(self):
+        pad = captured_pad()
+        pad.faults[0x53] = deque(["drop"])
         with self.assertRaises(gpa6.ReplyTimeout):
-            haptics.edit(pad,lambda c:c.set_vibration('left',enabled=False))
-        self.assertEqual(pad.ram(6),before)
+            haptics.edit(pad, lambda c: c.set_vibration("left", enabled=False))
+        self.assertEqual(pad.ram(6)[1:12], bytes(11))
+        self.assertEqual(sum(cmd == 0x53 for cmd, _ in pad.history), 1)
 
     def test_mapping_failure_rolls_back_prior_motor_step(self):
         pad=captured_pad();before={ram:pad.ram(ram) for ram in (5,6)}
@@ -151,51 +153,19 @@ class HapticTests(unittest.TestCase):
             haptics.edit(pad,lambda c:c.set_vibration('left',enabled=False,level=2))
         self.assertEqual({ram:pad.ram(ram) for ram in (5,6)},before)
 
-    def test_concurrent_motor_edit_is_not_overwritten_on_failure(self):
-        pad=captured_pad();send=pad.send
-        def concurrent(report,**kwargs):
-            result=send(report,**kwargs)
-            if report[3]==0x53:
-                pad.maps[0][2]=99
-            return result
-        with patch.object(pad,'send',side_effect=concurrent),self.assertRaisesRegex(gpa6.ProtocolError,'rollback incomplete'):
-            haptics.edit(pad,lambda c:c.set_vibration('left',enabled=False))
-        self.assertEqual(pad.maps[0][2],99)
-        self.assertEqual(sum(cmd==0x53 for cmd,_ in pad.history),1)
-
-    def test_external_mapping_change_after_motor_write_blocks_motor_rollback(self):
+    def test_slot_shortcut_after_trigger_write_requires_reload(self):
         pad = captured_pad()
-        other_edit = self.config()
-        other_edit.set_vibration("grips", level=1)
-        other_mapping = bytes(other_edit.mapping.blob)
-        self.assertNotEqual(other_mapping, pad.ram(5))
-        configure = gpa6.Protocol.configure_trigger
+        send = pad.send
 
-        def lose_ack(protocol, side, mode, params, **kwargs):
-            configure(protocol, side, mode, params, **kwargs)
-            if mode == 0:
-                pad.configs[0][5] = other_mapping
-                raise gpa6.ReplyTimeout("motor ACK lost after external mapping edit")
+        def switched(report, **kwargs):
+            result = send(report, **kwargs)
+            if report[3] == 0x53:
+                pad.change_profile(1)
+            return result
 
-        with patch.object(gpa6.Protocol, "configure_trigger", lose_ack):
-            with self.assertRaisesRegex(gpa6.ProtocolError, "rollback incomplete"):
-                haptics.edit(pad, lambda config: config.set_vibration("left", enabled=False))
-        self.assertEqual(pad.ram(5), other_mapping)
-        self.assertEqual(pad.ram(6)[1:12], bytes(11))
+        with patch.object(pad, "send", switched), self.assertRaises(gpa6.ReloadRequired):
+            haptics.edit(pad, lambda c: c.set_vibration("left", enabled=False))
         self.assertEqual(sum(cmd == 0x53 for cmd, _ in pad.history), 1)
-
-    def test_profile_switch_and_uuid_change_prevent_restore_to_wrong_target(self):
-        for change in ('slot','uid'):
-            pad=captured_pad();send=pad.send;other=pad.ram(6)
-            def switched(report,**kwargs):
-                result=send(report,**kwargs)
-                if report[3]==0x53:
-                    if change=='slot':pad.change_profile(1)
-                    else:pad.uid='ff'*16
-                return result
-            with patch.object(pad,'send',side_effect=switched),self.assertRaisesRegex(gpa6.ProtocolError,'rollback incomplete'):
-                haptics.edit(pad,lambda c:c.set_vibration('left',enabled=False))
-            self.assertEqual(sum(cmd==0x53 for cmd,_ in pad.history),1)
 
     def test_external_mapping_change_between_check_and_transfer_is_refused(self):
         pad=captured_pad();original=gpa6.Protocol.write_ram

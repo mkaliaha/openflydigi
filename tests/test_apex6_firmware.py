@@ -375,7 +375,7 @@ class FirmwareTransactionTests(unittest.TestCase):
         pad.main_firmware = 0x9086
         self.assertIn("held after release", run_cli(pad, "profile")["playback_warnings"][0])
 
-    def test_press_limits_follow_pro_firmware_and_preserve_the_stored_header(self):
+    def test_press_limits_follow_apex_firmware_and_preserve_the_stored_header(self):
         pad = pad_for(110)
         pad.main_firmware = 0x9086
         stored = profile.timing(pad.ram(5), long_ms=725)
@@ -390,19 +390,21 @@ class FirmwareTransactionTests(unittest.TestCase):
         self.assertEqual(result["long_press_ms"], 725)
         self.assertEqual(result["effective_long_press_ms"], 300)
         self.assertEqual(result["double_press_ms"], 150)
-        for sku, firmware in ((149, 0x9086), (150, 0x9068)):
-            pad.device_type, pad.main_firmware = sku, firmware
+        for sku in (149, 150):
+            pad.device_type, pad.main_firmware = sku, 0x9086
+            self.assertEqual(run_cli(pad, "profile")["effective_long_press_ms"], 300)
+            pad.main_firmware = 0x9068
             self.assertNotIn("effective_long_press_ms", run_cli(pad, "profile"))
 
-    def test_pro_profile_edit_and_backup_keep_the_edition(self):
+    def test_apex_profile_edit_and_backup_keep_the_edition(self):
         builds = (("9.0.4.1", (22, 19, 10), "1.9"), ("9.0.6.8", (22, 19, 10), "1.9"),
                   ("9.0.8.6", (25, 110, 10), "1.10"))
-        for sku, (firmware, versions, layout) in product((150, 152, 153), builds):
+        for sku, (firmware, versions, layout) in product((149, 150, 152, 153), builds):
             with self.subTest(sku=sku, firmware=firmware):
                 pad = build_pad("mock:pad0", 0, dict(code="k6", device_type=sku, firmware=firmware))
                 before = apex_profiles.read_config(pad, expected_uid=pad.uid)
                 self.assertEqual(before.source["device_type"], sku)
-                self.assertEqual(before.source["features_raw"], 0x9f)
+                self.assertEqual(before.source["features_raw"], 0x1f if sku == 149 else 0x9f)
                 self.assertEqual(tuple(before.source["format_versions"]), versions)
                 recovery = packages.unpack_backup(packages.pack_backup(before))
                 self.assertEqual(recovery.source, before.source)

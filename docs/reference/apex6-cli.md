@@ -110,9 +110,9 @@ tools/flydigi-apex6 --device uid:YOUR_UUID library restore ENTRY_ID --from-slot 
 tools/flydigi-apex6 library remove ENTRY_ID
 ~~~
 
-A portable profile can move between Apex 6 Pro editions (150, 152 and 153).
-Base Apex 6 profiles can only move to another base Apex 6. The destination
-must report the same profile-related capabilities as the source.
+A portable profile can move between all Apex 6 editions (149, 150, 152
+and 153). The IMU, lighting and trigger capabilities must match. When
+grip technology differs, the destination keeps its own grip motor records.
 Formats must match, with one verified forward migration from `22/19/10`
 to `25/110/10`. The tool rejects diagnostic snapshots, legacy binary
 backups and vendor browser exports.
@@ -137,8 +137,9 @@ tool stops before writing to the controller.
 
 A restore verifies the package and destination before writing. It applies
 any global edits, stops affected trigger modes, writes lighting and mapping,
-then restores the selected trigger modes. It checks the UUID, slot, formats
-and RAM blocks between steps. Rollback requires a complete state matching
+then restores the selected trigger modes. It checks the UUID and formats
+when opening the controller and verifies the slot and RAM blocks between
+steps. Rollback of a multi-step restore requires a complete state matching
 this operation. The tool refuses changes to grip mode and reserved motor
 bytes and leaves concurrent edits alone. A failed Save leaves persistence
 uncertain and the already applied RAM in place. See the
@@ -186,7 +187,7 @@ An unchanged edit without Save skips both the write and the recovery file.
 
 Controller and firmware rules still apply. Apex has no physical C or Z.
 Use [XMUL 1.10 features](#xmul-110-mappings) only on protocol 110.
-Pro firmware 9.0.8.6 fixes long press at 300 ms. The batch preserves
+Apex 6 firmware 9.0.8.6 fixes long press at 300 ms. The batch preserves
 lighting vibration sync and uses the controller’s grip type for strength
 levels. Use `trigger-scene` for adaptive trigger scenes.
 
@@ -233,8 +234,8 @@ no brightness or speed, and Solid has no speed. Incompatible options
 fail before applying or saving.
 
 The tool checks the model, UUID, format and active slot, stages the data
-in chunks and reads it back after
-commit. Rollback requires an exact match with the state the tool wrote.
+in chunks and reads it back after commit. If the commit reply is lost,
+read the current lighting before deciding whether to write again.
 If the controller fails to acknowledge a save, the tool reports an error.
 Restore the original values explicitly after a trial.
 
@@ -252,8 +253,8 @@ tools/flydigi-apex6 --device uid:YOUR_UUID --experimental bind a --layer 1 --act
 to replace the complete list (up to five). Types are `simple`, `timing_single`,
 `timing_long`, `timing_double`, `pulse_press`, `pulse_release` and `toggle`.
 Use the three `timing_*` actions for single, long and double presses.
-On **Apex 6 Pro firmware 9.0.8.6**, the editor uses a fixed 300 ms long
-press for [all Pro editions](../research/apex6.md#what-the-new-haptics-expose).
+On **Apex 6 firmware 9.0.8.6**, the editor uses a fixed 300 ms long
+press for [all Apex 6 editions](../research/apex6.md#what-the-new-haptics-expose).
 Use `timing --double-ms` to adjust the double-press window. The CLI
 refuses `--long-ms` and preserves the stored long-press value. This
 firmware also limits each button in a layer to one working Toggle and
@@ -313,13 +314,13 @@ and is refused. Total duration must fit 65,535 ms; delays are not quantized.
 
 Playback modes are `press_once`, `press_loop_immediate`, `press_loop_wait` and
 `press_hold`. These GPA6 modes are separate from the legacy playback enums.
-On Pro 9.0.8.6, a 19 ms pulse can interrupt `press_hold` or
+On Apex 6 firmware 9.0.8.6, a 19 ms pulse can interrupt `press_hold` or
 `press_loop_immediate` before a delayed step plays. For stick movement,
 send a press with nonzero coordinates. A release always centers the stick.
 The repeat interval accepts 0–10,000 ms. Normal sequences pair presses
 with releases and return sticks to center. Hold excludes stick movement
 and keeps each output active until its release step or the end of activation.
-On Pro 9.0.8.6, warnings about missing final releases or repeated Hold presses
+On Apex 6 firmware 9.0.8.6, warnings about missing final releases or repeated Hold presses
 in full 32-event recordings allow saving. Changing modes does not rewrite
 the steps. With the mode and steps unchanged, `--copy-from` retains the
 stored events, including a leading release from a Space Station recording.
@@ -339,7 +340,7 @@ authoring and live recording. Physical checks for other typed targets remain ope
 
 ## Action zones
 
-On **Apex 6 Pro firmware 9.0.8.6**, use trigger starts of 6–250,
+On **Apex 6 firmware 9.0.8.6**, use trigger starts of 6–250,
 stick starts of 0–250 and `--mode 8way` for diagonal zones. Lower trigger
 starts can leave an output held after release. The peak of the trigger
 response must reach at least five above the zone start. A zone starting
@@ -453,7 +454,7 @@ correspond to XMUL 1.8, 1.9 and 1.10. Reading or exporting an older profile
 preserves its bytes. Editing a mapping on protocol 110 converts it to XMUL
 1.10. A whole-slot save, including one from Lighting, normally does the same.
 
-On **Apex 6 Pro 9.0.8.6**, a save that leaves the mapping unchanged keeps
+On **Apex 6 and Pro 9.0.8.6**, a save that leaves the mapping unchanged keeps
 the existing XMUL 1.9 bytes. Restoring a backup to its original controller
 and slot with matching firmware and formats also retains that layout.
 Clearing an extra button with Turbo can leave a self-binding that loads in
@@ -484,7 +485,7 @@ and [format restrictions](../protocol/gpa6.md#xmul-110-on-pro-firmware-9086).
 | Sticks → Stick to mouse | Choose the source stick and response curve. Optionally suppress its normal stick output. |
 | Sticks or Triggers → Zone actions → Native output for this control | Choose firmware default, keep or suppress independently for each side in each layer. |
 
-On Pro firmware 9.0.8.6 suppression takes effect once the control has a
+On Apex 6 firmware 9.0.8.6 suppression takes effect once the control has a
 zone in that layer. It then covers the whole travel, including gaps.
 
 The same settings are available from the CLI. Omit the edit arguments to read

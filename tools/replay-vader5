@@ -71,7 +71,7 @@ def replay(fw, suite, raw):
         loads = apply_mapping(p, wanted)
     except gpa6.ProtocolError as exc:
         after = p.read_ram(5)
-        if str(exc).startswith("A4 status, RAM or slot mismatch: 020405"):
+        if str(exc).startswith("A4 status or RAM mismatch: 020405"):
             assert suite == "activators" and after == original and fw.activate() == []
             assert xmul.MappingConfig(wanted).layer_ids() == [0, 1, 3]
             return "commit refused"
@@ -298,7 +298,7 @@ def activator_playback(fw, base, *, apex=False):
 
 def output_playback(fw, base, *, apex=False):
     """Loading and retaining a mapping doesn't prove its outputs press and release."""
-    build = rules.APEX_PRO_9086 if apex else rules.VADER_7228
+    build = rules.APEX_9086 if apex else rules.VADER_7228
     m1, m2 = 1 << 18, 1 << 19
 
     def bind_actions(actions, *, warning, cfg=None):
@@ -578,7 +578,7 @@ def output_playback(fw, base, *, apex=False):
 
 def zone_playback(fw, base, *, apex=False):
     """Compare warnings with actual zone output, including release at rest."""
-    build = rules.APEX_PRO_9086 if apex else rules.VADER_7228
+    build = rules.APEX_9086 if apex else rules.VADER_7228
     # The analog sample has its own valid byte after the four signed stick
     # axes and two triggers. The Pro passes 10-bit trigger values directly.
     sample = struct.Struct("<IBxhhhhHHB" if apex else "<IBxhhhhBBB")
@@ -825,7 +825,7 @@ def zone_playback(fw, base, *, apex=False):
 
 def tilt_playback(fw, base, *, apex=False):
     """Distinguish firmware default, empty and button-controlled tilt."""
-    build = rules.APEX_PRO_9086 if apex else rules.VADER_7228
+    build = rules.APEX_9086 if apex else rules.VADER_7228
     sample = struct.Struct("<IBxhhhhHHBx8hB" if apex else "<IBxhhhhBBBx8hB")
     size, engine, output = (84, 0x24904, 0x28) if apex else (70, 0x187f0, 0x26)
     for settings, expected in (({}, [True, True, True]), (dict(activation_slots=[]), [False] * 3),
@@ -964,15 +964,14 @@ def shortcuts(fw, base, root):
         p.set_global(23, b"\1")
         before = vader5.read_config(fw, expected_uid=p.uid())
         recovery = root / f"switch-{when}.json"
-        states = switches = 0
+        switches = 0
 
         def switch_race(report, **kwargs):
-            nonlocal states, switches
+            nonlocal switches
             command = report[3]
             assert command not in (0xa0, 0xa4, 0xa7, 0x53)
-            if command == 0xa1 and recovery.exists():
-                states += 1
-            if command == 7 and states == 2 and when == "before":
+            if (when == "before" and recovery.exists() and command == 0xa3
+                    and report[5:7] == b"\x01\x05"):
                 assert gesture((turbo | m2 | a, 1700)) == [0]
             if command != 0xa2:
                 return send(report, **kwargs)
@@ -1078,8 +1077,8 @@ def compare_vader_mock(fw):
             # discovers that the slot in the A4 acknowledgement changed.
             try:
                 p.write_ram(ram, data, expected=p.ram_info(ram), before_commit=switch)
-            except gpa6.ProtocolError as exc:
-                assert str(exc).startswith(f"A4 status, RAM or slot mismatch: 0200{ram:02x}01")
+            except gpa6.ReloadRequired as exc:
+                assert str(exc).startswith(f"A4 slot mismatch: 0200{ram:02x}01")
             else:
                 raise AssertionError("A4 commit unexpectedly echoed the outgoing slot")
             assert p.slot() == 1 and p.read_ram(ram) == data
@@ -1148,51 +1147,34 @@ def persistence(fw, base):
 
 
 def guarded_conflicts(fw, root):
-    """Interleave real dispatcher edits after the writer has read their RAM."""
-    send = fw.send
-    cases = [("apply", 1), ("rollback", 1)]
+    """Change one domain after review using a valid command during publication."""
+    cases = [("apply", 1)]
     cases.extend((op, ram) for op in ("save", "switch") for ram in ram_blocks.RAM_BLOCKS)
     for action, ram in cases:
         p = fw.boot()
-        before = vader5.read_config(fw, expected_uid=p.uid())
+        uid = p.uid()
+        before = vader5.read_config(fw, expected_uid=uid)
         recovery = root / f"conflict-{action}-{ram}.json"
         wanted = before.copy()
-        if action in ("apply", "rollback"):
+        if action == "apply":
             wanted.set_setting("sleep_time", 17)
-        armed = dropped = False
         external = None
 
-        def intervene(report, **kwargs):
-            nonlocal armed, dropped, external
-            command = report[3]
-            if command == 0xa0:
-                # Only the first forward edit in the rollback case is ours.
-                assert action == "rollback" and not dropped
-                assert send(report, **kwargs)
-                dropped = True
-                return []
-            assert command not in (0x53, 0xa2, 0xa4, 0xa7)
-            if recovery.exists() and command == 0xa3 and report[5:7] == b"\x01\x06":
-                armed = action != "rollback" or dropped
-            # A2 and A7 can persist all domains. Intervene during the
-            # trailing identity reads, after even RAM 6 has been captured.
-            if armed and external is None and (action in ("apply", "rollback")
-                                               or command == (7 if action == "switch" else 1)):
-                with patch.object(fw, "send", send):
-                    if ram == 1:
-                        p.set_global(32, bytes([28]))
-                    elif ram == 4:
-                        lights = ram_blocks.encode_lighting({"base": {"mode": 0}})
-                        p.write_ram(4, lights, expected=p.ram_info(4))
-                    elif ram == 5:
-                        assert apply_mapping(p, migration.upgrade_to_110(before.mapping.blob)) == [0]
-                    else:
-                        p.configure_trigger(1, 0)
-                    external = snapshot(p)
-            return send(report, **kwargs)
+        def publish(config):
+            nonlocal external
+            backup.publish_recovery(recovery, config)
+            if ram == 1:
+                p.set_global(32, bytes([28]))
+            elif ram == 4:
+                lights = ram_blocks.encode_lighting({"base": {"mode": 0}})
+                p.write_ram(4, lights, expected=p.ram_info(4))
+            elif ram == 5:
+                assert apply_mapping(p, migration.upgrade_to_110(before.mapping.blob)) == [0]
+            else:
+                p.configure_trigger(1, 0)
+            external = snapshot(p)
 
-        uid, publish = p.uid(), partial(backup.publish_recovery, recovery)
-        with patch.object(fw, "send", intervene):
+        with patch.object(fw, "send", wraps=fw.send) as send:
             try:
                 if action == "switch":
                     vader5.Gpa6Vader5(fw, uid).switch(1, expected_config=before.freeze(), publish_recovery=publish)
@@ -1203,10 +1185,11 @@ def guarded_conflicts(fw, root):
                 assert external and external[ram] != before.blocks()[ram]
             else:
                 raise AssertionError(f"missed concurrent RAM {ram} change during {action}")
+            assert not any(call.args[0][3] in (0xa2, 0xa7) for call in send.call_args_list)
         assert snapshot(p) == external and backup.load_config(recovery).blocks() == before.blocks()
         fw.call(0x22e34)
         assert snapshot(fw.boot(reload=True)) == before.blocks()
-    print("Late global changes blocked A0 and rollback. Changes to each RAM block blocked A2 and A7")
+    print("Changes during recovery blocked a stale A0, A2 and A7")
 
 
 def guarded_writes(fw, root):

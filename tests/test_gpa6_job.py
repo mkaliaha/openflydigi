@@ -5,7 +5,6 @@
 """Exercise both GPA6 editors through one ordered desktop job."""
 from collections import deque
 from dataclasses import replace
-from itertools import product
 import json
 from pathlib import Path
 import sys
@@ -199,7 +198,9 @@ class Gpa6QueueTests(MockBusTests):
                 self.assertEqual([cmd for cmd, _ in history[-3:]], [0xa1, 0xa7, 0xa1])
             # Lighting also checks its own target beside globals and mapping
             # at Commit. The mapping upload's target is already covered.
-            self.assertLessEqual(len(history), chunks + (9 if ram == 4 else 8) + (5 if edit.save else 0))
+            # One query per reviewed block before Commit, plus one verification.
+            self.assertCountEqual([body[1] for cmd, body in history[:commit] if cmd == 0xa3], [1, 4, 5, 6])
+            self.assertLessEqual(len(history), chunks + 7 + (5 if edit.save else 0))
             self.assertTrue(all(cmd in (0xa1, 0xa4, 0xa7) or (cmd == 0xa3 and body[0] == 1)
                                 for cmd, body in history))
             self.assertFalse([a for a, b in zip(history, history[1:]) if a == b])
@@ -222,7 +223,7 @@ class Gpa6QueueTests(MockBusTests):
                         self.assertEqual(before.captured_mapping, before.block(5))
                 publish.assert_not_called()
 
-    def test_replacing_a_scene_sends_one_command_and_can_restore_the_previous_scene(self):
+    def test_replacing_a_scene_sends_one_command_even_on_timeout(self):
         driver = next(self.targets())
         self.assertIs(driver, Driver.APEX6)
 
@@ -250,12 +251,15 @@ class Gpa6QueueTests(MockBusTests):
             self.assertLessEqual(len(self.pad.history), 11 if force else 6)
             before = result
 
+        job = scene(before, "sword")
+        self.pad.history.clear()
         self.pad.faults[0x53] = deque(["drop"])
-        result, message, required = self.perform(scene(before, "sword"))
+        result, message, required = self.perform(job)
         self.assertIsNone(result)
-        self.assertIn("Original RAM verified", message)
-        self.assertFalse(required)
-        self.assertEqual(self.pad.ram(6), before.block(6))
+        self.assertIn("unconfirmed", message)
+        self.assertTrue(required)
+        self.assertEqual(self.pad.ram(6), job.candidate.block(6))
+        self.assertEqual([cmd for cmd, _ in self.pad.history], [0xa3] * 4 + [0x53])
 
     def test_profile_verifies_mapping_and_trigger_edits_together(self):
         for driver in self.targets():
@@ -277,100 +281,77 @@ class Gpa6QueueTests(MockBusTests):
             self.assertFalse([body for cmd, body in history if cmd == 0xa3 and body[0] == 0])
             self.assertFalse([a for a, b in zip(history, history[1:]) if a == b])
 
-    def test_changed_slot_or_lighting_while_staging_stops_before_commit(self):
-        for driver in self.targets():
-            for change_slot in (True, False):
-                before = self.read()
-                job = self.job(EditorWrite.for_lighting(before, self.lights(before).encode(), save=True))
-                other = LightingConfig(before.block(4))
-                other.mode = 3
-                send = self.pad.send
-                self.pad.history = deque()
-
-                def change(report, **kwargs):
-                    reply = send(report, **kwargs)
-                    if report[3] == 0xa4 and report[5] == 0:
-                        if change_slot:
-                            self.pad.change_profile((before.slot + 1) % 4)
-                        else:
-                            self.pad.configs[before.slot][4] = other.encode()
-                    return reply
-
-                with self.subTest(driver=driver, slot=change_slot), patch.object(self.pad, "send", change):
-                    result, message, required = self.perform(job)
-                    self.assertIsNone(result)
-                    self.assertTrue(required, message)
-                    self.assertFalse(job.dispatched.is_set())
-                    self.assertFalse([cmd for cmd, body in self.pad.history
-                                      if cmd == 0xa7 or (cmd == 0xa4 and body[0] == 2)])
-                    original = before.block(4) if change_slot else other.encode()
-                    self.assertEqual(self.pad.configs[before.slot][4], original)
-
-    def test_last_checks_catch_a_changed_slot_setting_or_mapping_before_dispatch(self):
-        for driver in self.targets():
-            for kind, change in product(("trigger", "lighting", "mapping"), ("global", "mapping", "slot")):
-                before = self.read()
-                if kind == "lighting":
-                    edit = EditorWrite.for_lighting(before, self.lights(before).encode(), save=True)
-                else:
-                    candidate = draft(driver, before)
-                    if kind == "trigger":
-                        candidate.set_vibration("left", enabled=not candidate.vibration("left")["enabled"])
-                    else:
-                        if driver is Driver.VADER5:
-                            candidate.upgrade_mapping()
-                        candidate.mapping.blob[:] = profile.timing(candidate.mapping.blob, double_ms=341)
-                    edit = EditorWrite.for_profile(before, candidate.freeze(), save=True)
-                job = self.job(edit)
-                send = self.pad.send
-                self.pad.history = deque()
-
-                def intervene(report, **kwargs):
-                    if report[3] != 0xa3 or report[5:7] != b"\x01\x01":
-                        return send(report, **kwargs)
-                    if change == "global":
-                        self.pad.global_data[6] ^= 1
-                    reply = send(report, **kwargs)
-                    # The last A3 must still catch a remap or slot shortcut.
-                    if change == "mapping":
-                        self.pad.configs[before.slot][5] = profile.timing(before.block(5), double_ms=280)
-                    elif change == "slot":
-                        self.pad.change_profile((before.slot + 1) % 4)
-                    return reply
-
-                with self.subTest(driver=driver, kind=kind, change=change), patch.object(self.pad, "send", intervene):
-                    result, message, required = self.perform(job)
-                    self.assertIsNone(result)
-                    self.assertTrue(required, message)
-                    self.assertFalse(job.dispatched.is_set())
-                    self.assertFalse([cmd for cmd, body in self.pad.history
-                                      if cmd in (0x53, 0xa7) or (cmd == 0xa4 and body[0] == 2)])
-
-    def test_post_commit_mismatch_reads_full_bytes_and_preserves_a_new_edit(self):
+    def test_slot_change_during_upload_stops_before_commit(self):
         for driver in self.targets():
             before = self.read()
             job = self.job(EditorWrite.for_lighting(before, self.lights(before).encode(), save=True))
-            other = LightingConfig(before.block(4))
-            other.mode = 3
+            self.pad.history.clear()
             send = self.pad.send
-            self.pad.history = deque()
 
-            def intervene(report, **kwargs):
+            def switch(report, **kwargs):
                 reply = send(report, **kwargs)
-                if report[3] == 0xa4 and report[5] == 2:
-                    self.pad.configs[before.slot][4] = other.encode()
+                if report[3] == 0xa4 and report[5] == 0:
+                    self.pad.change_profile((before.slot + 1) % 4)
                 return reply
 
-            with self.subTest(driver=driver), patch.object(self.pad, "send", intervene):
+            with self.subTest(driver=driver), patch.object(self.pad, "send", switch):
+                result, message, required = self.perform(job)
+                self.assertIsNone(result)
+                self.assertTrue(required, message)
+                self.assertFalse(job.dispatched.is_set())
+                self.assertFalse(any(cmd == 0xa7 or (cmd == 0xa4 and body[0] == 2)
+                                     for cmd, body in self.pad.history))
+                self.assertEqual(self.pad.configs[before.slot][4], before.block(4))
+
+    def test_stale_review_aborts_before_lighting_commit(self):
+        for driver in self.targets():
+            for ram in (1, 4, 5, 6):
+                with self.subTest(driver=driver, ram=ram):
+                    before = self.read()
+                    job = self.job(EditorWrite.for_lighting(before, self.lights(before).encode(), save=True))
+                    p = wire.Protocol(self.pad)
+                    if ram == 1:
+                        p.set_global(20, bytes([before.block(1)[6] ^ 1]))
+                    elif ram == 4:
+                        p.write_ram(4, job.candidate.block(4), expected=p.ram_info(4))
+                    elif ram == 5:
+                        p.write_ram(5, profile.timing(before.block(5), double_ms=280), expected=p.ram_info(5))
+                    else:
+                        p.configure_trigger(0, 2, bytes((4, 5, 6)))
+                    changed = self.pad.ram(ram)
+                    self.assertNotEqual(changed, before.block(ram))
+                    self.pad.history.clear()
+                    result, message, required = self.perform(job)
+                    self.assertIsNone(result)
+                    self.assertTrue(required, message)
+                    self.assertFalse(job.dispatched.is_set())
+                    self.assertFalse(any(cmd == 0xa7 or (cmd == 0xa4 and body[0] == 2)
+                                         for cmd, body in self.pad.history))
+                    self.assertIsNone(self.pad.transfer)
+                    self.assertEqual(self.pad.ram(ram), changed)
+
+    def test_post_commit_read_failure_requires_reload_without_another_write(self):
+        for driver in self.targets():
+            before = self.read()
+            job = self.job(EditorWrite.for_lighting(before, self.lights(before).encode(), save=True))
+            self.pad.history.clear()
+            send = self.pad.send
+
+            def fail_readback(report, **kwargs):
+                reply = send(report, **kwargs)
+                if report[3] == 0xa4 and report[5] == 2:
+                    self.pad.faults[0xa3] = deque(["packet_error"])
+                return reply
+
+            with self.subTest(driver=driver), patch.object(self.pad, "send", fail_readback):
                 result, message, required = self.perform(job)
                 self.assertIsNone(result)
                 self.assertTrue(required, message)
                 self.assertTrue(job.dispatched.is_set())
-                self.assertEqual(self.pad.ram(4), other.encode())
-                self.assertEqual([cmd for cmd, body in self.pad.history
-                                  if cmd == 0xa7 or (cmd == 0xa4 and body[0] == 2)], [0xa4])
-                self.assertEqual({body[1] for cmd, body in self.pad.history
-                                  if cmd == 0xa3 and body[0] == 0}, {1, 4, 5, 6})
+                self.assertEqual(self.pad.ram(4), job.candidate.block(4))
+                self.assertEqual([body[0] for cmd, body in self.pad.history if cmd == 0xa4 and body[0] != 1],
+                                 [0, 2])
+                self.assertEqual([cmd for cmd, _ in list(self.pad.history)[-2:]], [0xa4, 0xa3])
 
     def test_editor_only_settings_cannot_borrow_the_cached_handle_without_a_review(self):
         for driver in self.targets():
@@ -464,45 +445,16 @@ class Gpa6QueueTests(MockBusTests):
             self.assertEqual(result.block(1)[2:], self.pad.ram(1)[2:])
             self.assertEqual([p for c, p in self.pad.history if c == 0xa3], [b"\x01\x01"] * 2)
 
-    def test_a0_ack_without_the_requested_change_falls_back_to_real_bytes(self):
+    def test_stale_device_setting_stops_after_one_query(self):
         for driver in self.targets():
             before = self.read()
-            send = self.pad.send
-
-            def ignore(report, **kwargs):
-                result = send(report, **kwargs)
-                if report[3] == 0xa0:
-                    self.pad.global_data[6] = before.block(1)[6]
-                return result
-
+            wire.Protocol(self.pad).set_global(32, bytes([28]))
             self.pad.history.clear()
-            with patch.object(self.pad, "send", ignore):
-                job, result, message, _ = self.apply_setting(self.setting(before))
+            job, result, message, _ = self.apply_setting(self.setting(before))
             self.assertIsNone(result)
-            self.assertIn("read-back differed", message)
-            self.assertNotIn(job.uid, self.worker.executor._unverified_profiles)
-            self.assertTrue(any(c == 0xa3 and p[:2] == b"\x00\x01" for c, p in self.pad.history))
-            self.assertEqual(sum(c == 0xa0 for c, _ in self.pad.history), 1)
-
-    def test_external_setting_after_a0_blocks_rollback_and_profile_writes(self):
-        for driver in self.targets():
-            before = self.read()
-            send = self.pad.send
-
-            def concurrent_edit(report, **kwargs):
-                result = send(report, **kwargs)
-                if report[3] == 0xa0:
-                    self.pad.global_data[-1] ^= 1
-                return result
-
-            self.pad.history.clear()
-            with patch.object(self.pad, "send", concurrent_edit):
-                job, result, message, _ = self.apply_setting(self.setting(before))
-            self.assertIsNone(result)
-            self.assertIn("rollback incomplete", message)
-            self.assertIn(job.uid, self.worker.executor._unverified_profiles)
-            self.assertEqual(sum(c == 0xa0 for c, _ in self.pad.history), 1)
-            self.assertNotEqual(self.pad.ram(1)[-1], before.block(1)[-1])
+            self.assertIn("changed", message)
+            self.assertFalse(job.dispatched.is_set())
+            self.assertEqual(list(self.pad.history), [(0xa3, b"\x01\x01")])
 
     def test_settings_retirement_during_preflight_prevents_first_write(self):
         for driver in self.targets():
@@ -527,15 +479,16 @@ class Gpa6QueueTests(MockBusTests):
             self.assertNotIn(0xa0, [cmd for cmd, _ in self.pad.history])
             self.assertNotIn(job.uid, self.worker.executor._unverified_profiles)
 
-    def test_failed_setting_rollback_fences_writes_until_explicit_reload(self):
+    def test_missing_setting_reply_fences_writes_until_explicit_reload(self):
         for driver in self.targets():
             before = self.read()
             self.pad.history.clear()
-            self.pad.faults[0xa0] = deque(["drop", "packet_error"])
+            self.pad.faults[0xa0] = deque(["drop"])
             job, result, message, recovery = self.apply_setting(self.setting(before))
             self.assertTrue(job.dispatched.is_set(), message)
             self.assertIsNone(result)
             self.assertFalse(recovery)
+            self.assertEqual([cmd for cmd, _ in self.pad.history], [0xa3, 0xa0])
             self.assertIn(job.uid, self.worker.executor._unverified_profiles)
             verified = self.read(background=True)
             refused, result, _, _ = self.apply_setting(self.setting(verified))
@@ -544,7 +497,7 @@ class Gpa6QueueTests(MockBusTests):
             save = self.job(EditorWrite(verified, verified, lighting=False, save=True))
             self.assertTrue(self.perform(save)[2])
             self.assertFalse(save.dispatched.is_set())
-            self.assertEqual([cmd for cmd, _ in self.pad.history if cmd in (0xa0, 0xa7)], [0xa0, 0xa0])
+            self.assertEqual([cmd for cmd, _ in self.pad.history if cmd in (0xa0, 0xa7)], [0xa0])
             current = self.read()
             allowed, result, message, _ = self.apply_setting(self.setting(current))
             self.assertTrue(allowed.dispatched.is_set(), message)
@@ -641,7 +594,7 @@ class Gpa6QueueTests(MockBusTests):
             self.assertIsNotNone(result, message)
             self.assertFalse(reload_required)
 
-    def test_rejected_switch_and_verified_rollback_allow_a_new_review(self):
+    def test_rejected_switch_allows_edit_but_a_lost_commit_requires_reload(self):
         for driver in self.targets():
             before = self.read()
             self.pad.faults[0xa2] = deque(["packet_error"])
@@ -665,13 +618,12 @@ class Gpa6QueueTests(MockBusTests):
 
             with patch.object(self.pad, "send", lose_commit):
                 result, message, reload_required = self.perform(job)
-            self.assertEqual(markers, [(0, False), (2, True), (0, True), (2, True)])
+            self.assertEqual(markers, [(0, False), (2, True)])
             self.assertIsNone(result)
-            self.assertIn("Original RAM verified", message)
-            self.assertFalse(reload_required)
-            self.assertEqual(self.pad.ram(4), before.block(4))
-            result, message, _ = self.perform(self.job(edit))
-            self.assertIsNotNone(result, message)
+            self.assertIn("unconfirmed", message)
+            self.assertTrue(reload_required)
+            self.assertEqual(self.pad.ram(4), edit.candidate.block(4))
+            self.assertEqual(self.read().block(4), edit.candidate.block(4))
 
     def test_rejection_during_switch_readback_keeps_writes_locked(self):
         for driver in self.targets():

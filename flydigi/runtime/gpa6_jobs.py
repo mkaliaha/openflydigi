@@ -148,8 +148,11 @@ def mutation_uncertain(op: Operation, error: BaseException, *, dispatched: bool)
     """A lost reply or failed verification cannot authorize a second mutation."""
     if not dispatched or isinstance(error, RolledBack):
         return False
-    if isinstance(op, FactoryReset) and isinstance(error, CommandRejected) and error.command == 0xaf:
-        return False
+    if isinstance(error, CommandRejected):
+        if isinstance(op, FactoryReset) and error.command == 0xaf:
+            return False
+        if isinstance(op, Setting) and error.command == 0xa0:
+            return False
     return not (isinstance(op, Switch) and switch_rejected(error))
 
 

@@ -98,7 +98,7 @@ class FirmwareProfileTests(Desktop):
     def test_press_controls_follow_the_loaded_firmware(self):
         buttons = self.model.gpa6Buttons
         for sku, firmware, fixed in ((150, 0x9086, 300), (152, 0x9086, 300), (153, 0x9086, 300),
-                                     (149, 0x9086, 0), (150, 0x9068, 0)):
+                                     (149, 0x9086, 300), (150, 0x9068, 0)):
             self.pad.device_type, self.pad.main_firmware = sku, firmware
             config = apex_profiles.read_config(self.pad)
             self.model.profileLoaded(0, config.freeze(), "Profile 1")
@@ -234,7 +234,9 @@ class FirmwareProfileTests(Desktop):
         remap = xmul.remap(self.pad.ram(5), "m1", "a")
         self.pad.configs[0][5] = remap
         self.save_lighting(failure="changed")
-        self.assertFalse(any(cmd in (0x53, 0xa4, 0xa7) for cmd, _ in self.pad.history))
+        self.assertFalse(any(cmd in (0x53, 0xa7) or (cmd == 0xa4 and body[0] == 2)
+                             for cmd, body in self.pad.history))
+        self.assertIsNone(self.pad.transfer)
         # A refused write freezes the reviewed baseline until rechecked.
         # Once the pad returns to it, a subsequent unrelated remap may be
         # merged without discarding the motor and lighting drafts.
