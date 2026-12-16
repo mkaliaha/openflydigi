@@ -583,10 +583,9 @@ class Gpa6FamilyTests(unittest.TestCase):
                 selected = self.family(self.pad, self.uid, connection=connection)
                 before = selected.read().freeze()
                 self.pad.history.clear()
-                with patch("flydigi.gpa6.time.sleep") as wait:
-                    result = selected.switch(1, expected_config=before).freeze()
-                wait.assert_not_called()
-                checks = [(0xa3, bytes((1, ram))) for ram in (1, 4, 5, 6)]
+                result = selected.switch(1, expected_config=before).freeze()
+                domains = [4, 5, 6] if rules.from_info(before.source()).verify_global_crc else [1, 4, 5, 6]
+                checks = [(0xa3, bytes((1, ram))) for ram in domains]
                 self.assertEqual(list(self.pad.history), [(0xa2, b"\x01"), *checks])
                 self.assertEqual(result.blocks(), {ram: self.pad.ram(ram) for ram in before.blocks()})
 
@@ -601,40 +600,49 @@ class Gpa6FamilyTests(unittest.TestCase):
                 result = selected.switch(0, expected_config=result).freeze()
                 history = list(self.pad.history)
                 self.assertEqual(history[0], (0xa2, b"\x00"))
-                self.assertEqual([(cmd, body) for cmd, body in history[1:] if body[0] == 1], checks)
+                self.assertEqual([body[1] for cmd, body in history[1:] if body[0] == 1], [1, 4, 5, 6])
                 self.assertEqual([body[1] for cmd, body in history[1:] if body[0] == 0], [1] * 6 + [6] * 4)
                 self.assertEqual(result.blocks(), {ram: self.pad.ram(ram) for ram in before.blocks()})
 
-    def test_desktop_switch_retries_only_the_first_query_while_activation_is_pending(self):
-        self.prepare(VARIANTS[1])
-        connection = gpa6_capture.Connection(self.pad, self.family.driver, self.uid)
-        selected = self.family(self.pad, self.uid, connection=connection)
-        self.pad.auto_advance = False
-        self.pad.history.clear()
-        send = self.pad.send
+    def test_quick_switch_waits_for_the_pushed_a1_before_reading_any_blocks(self):
+        for spec in VARIANTS[:3]:
+            with self.subTest(spec=spec):
+                self.prepare(spec)
+                connection = gpa6_capture.Connection(self.pad, self.family.driver, self.uid)
+                selected = self.family(self.pad, self.uid, connection=connection)
+                before = selected.switch(1, expected_config=self.before.freeze()).freeze()
+                send = self.pad.send
+                self.pad.history.clear()
 
-        def delayed(report, **kwargs):
-            reply = send(report, **kwargs)
-            if report[3] == 0xa3:
-                self.pad.run_tasks()
-            return reply
+                def receive(report, *, wait, until):
+                    replies = send(report, wait=wait, until=until)
+                    if report[3] == 0xa2:
+                        ack, status = replies
+                        # Receiver order on Pro 9.0.8.6: A2, 36, A1.
+                        self.assertFalse(until([ack]))
+                        seen = [ack, self.pad._reply(0x36, b"\x10\x00\x02")]
+                        self.assertFalse(until(seen))
+                        seen.append(status)
+                        self.assertTrue(until(seen))
+                        return seen
+                    return replies
 
-        with patch.object(self.pad, "send", delayed), patch("flydigi.gpa6.time.sleep") as wait:
-            result = selected.switch(1, expected_config=self.before.freeze())
-        wait.assert_called_once_with(0.100)
-        self.assertEqual(result.active_slot(), 1)
-        self.assertEqual(list(self.pad.history), [(0xa2, b"\x01")] +
-                         [(0xa3, bytes((1, ram))) for ram in (1, 1, 4, 5, 6)])
+                with patch.object(self.pad, "send", receive):
+                    result = selected.switch(2, expected_config=before).freeze()
+                self.assertEqual(result.slot, 2)
+                self.assertEqual(result.blocks(), {ram: self.pad.ram(ram) for ram in before.blocks()})
+                self.assertEqual(list(self.pad.history), [(0xa2, b"\x02")] +
+                                 [(0xa3, bytes((1, ram))) for ram in (4, 5, 6)])
 
-    def test_missing_first_query_uses_one_read_retry_budget(self):
+    def test_confirmed_switch_with_failed_editor_read_distinguishes_the_two(self):
         self.prepare(VARIANTS[1])
         connection = gpa6_capture.Connection(self.pad, self.family.driver, self.uid)
         selected = self.family(self.pad, self.uid, connection=connection)
         self.pad.history.clear()
         self.pad.faults[0xa3] = deque(["drop"] * 3)
-        with self.assertRaisesRegex(gpa6.ReloadRequired, "switch unconfirmed"):
+        with self.assertRaisesRegex(gpa6.ReloadRequired, "Profile 2 selected"):
             selected.switch(1, expected_config=self.before.freeze())
-        self.assertEqual(list(self.pad.history), [(0xa2, b"\x01")] + [(0xa3, b"\x01\x01")] * 3)
+        self.assertEqual(list(self.pad.history), [(0xa2, b"\x01")] + [(0xa3, b"\x01\x04")] * 3)
 
     def test_explicit_source_slot_guard_is_still_honored_on_a_bound_connection(self):
         self.prepare(VARIANTS[1])
@@ -696,8 +704,8 @@ class Gpa6FamilyTests(unittest.TestCase):
                 history = list(self.pad.history)
                 switch = next(index for index, (cmd, _) in enumerate(history) if cmd == 0xa2)
                 self.assertEqual(switch, 10)
-                self.assertEqual({body[1] for cmd, body in history[switch:] if cmd == 0xa3 and body[0] == 0},
-                                 {1, 4, 5, 6})
+                domains = [4, 5, 6] if rules.from_info(before.source()).verify_global_crc else [1, 4, 5, 6]
+                self.assertEqual(history[switch + 1:], [(0xa3, bytes((1, ram))) for ram in domains])
                 self.assertEqual(result.freeze().blocks(), {ram: self.pad.ram(ram) for ram in before.blocks()})
 
     def test_connected_switch_catches_changes_on_either_side_of_backup(self):

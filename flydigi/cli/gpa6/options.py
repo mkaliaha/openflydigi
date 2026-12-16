@@ -47,7 +47,7 @@ def write_options(parser: argparse.ArgumentParser, *, required: bool = False,
     slot_guard(parser, required=required, alias=slot_alias)
     if not live:
         parser.add_argument("--recovery", type=Path, action=_Guard, metavar="NEW_FILE",
-                            help="choose the automatic pre-write backup path")
+                            help="save a pre-write backup to this new file")
     parser.add_argument("--yes", "--experimental", action="store_true", dest="experimental",
                         default=argparse.SUPPRESS, required=required,
                         help="allow vibration output" if live else "allow experimental writes that may persist immediately")

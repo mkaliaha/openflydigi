@@ -21,7 +21,6 @@ from flydigi.cli import apex6, vader5
 from flydigi.cli.common import Context, Effect, resolve
 from flydigi.domain.devices import Driver
 from flydigi.drivers import feedback
-from flydigi.drivers.gpa6_pad import Gpa6Pad
 from flydigi.storage.catalog import Catalog, Publisher
 
 
@@ -227,17 +226,15 @@ class ProfileCommands(unittest.TestCase):
                     self.assertIn("--device", context.stderr.getvalue())
             self.assertFalse(pad.history)
 
-    def test_reviewed_same_slot_cannot_acknowledge_intervening_global_drift(self):
-        original = Gpa6Pad.switch
+    def test_slot_uses_status_only_and_does_not_create_implicit_recovery_files(self):
         for pad in self.paired():
-            def changed(driver, *args, **kwargs):
-                pad.global_data[5] = 45
-                return original(driver, *args, **kwargs)
-
-            recovery = self.directory / "drift.json"
-            with patch.object(Gpa6Pad, "switch", changed):
-                self.invoke("slot", 1, "--from-slot", 1, "--yes", "--recovery", recovery, error=True)
-            self.assertFalse(self.mutations() or recovery.exists())
+            with patch.object(Publisher, "__call__", side_effect=AssertionError("unexpected recovery")):
+                self.invoke("slot", 1, "--from-slot", 1, "--yes")
+                self.assertFalse(self.mutations())
+                pad.history.clear()
+                self.invoke("slot", 2, "--from-slot", 1, "--yes")
+            self.assertEqual([cmd for cmd, _ in pad.history if cmd in (0xa1, 0xa2, 0xa3)], [0xa1, 0xa2])
+            self.assertEqual(pad.slot, 1)
 
     def test_verified_publication_precedes_mutation_for_each_operation(self):
         for pad in self.paired():

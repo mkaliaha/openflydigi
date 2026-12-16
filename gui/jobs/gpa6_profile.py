@@ -55,7 +55,9 @@ def _report(io, job: Gpa6Job, reply, recovery: Recovery) -> reports.SettingsFini
         if isinstance(reply.error, OperationCancelled) and not job.dispatched.is_set():
             return reports.Gpa6Finished(job, None, "", False)
         label = "Factory Reset" if isinstance(job.operation, jobs.FactoryReset) else f"Profile {job.action}"
-        message = f"{label} failed. {reply.error}"
+        # A switch may have succeeded even if loading the editor failed.
+        message = (str(reply.error) if isinstance(job.operation, jobs.Switch) and reply.reload_required
+                   else f"{label} failed. {reply.error}")
         if reply.disconnected and job.driver.uses_device_info:
             io.publish(reports.PadUnavailable())
         if job.driver.uses_device_info:

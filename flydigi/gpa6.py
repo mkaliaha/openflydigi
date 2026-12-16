@@ -13,7 +13,6 @@ live-mode restoration remains unresolved on the tested firmware.
 from dataclasses import dataclass
 import math
 import struct
-import time
 import zlib
 
 from .codecs.gpa6.wire import (
@@ -191,6 +190,9 @@ class Protocol:
     def ask(self, command, size, payload=b"", v21=False, *, timeout=0.6):
         def parse(reply):
             return _payload(self.layout.unwrap(reply), command, size, v21)
+        return self._exchange(command, payload, parse, timeout)
+
+    def _exchange(self, command, payload, parse, timeout=0.6):
         replies = self.ctrl.send(self.layout.wrap(frame(command, payload)),
                                  wait=timeout, until=lambda seen: parse(seen[-1]) is not None)
         for reply in replies:
@@ -430,47 +432,31 @@ class Protocol:
         if ack != bytes([0, field]):
             raise ProtocolError(f"global field {field} refused or mismatched: {ack.hex()}")
 
-    def select_slot(self, slot, *, previous=None):
-        """Select once and return the A2 state tuple after confirming the slot.
+    def select_slot(self, slot):
+        """Switch to a different slot and return its queued A1 state.
 
-        A2 may acknowledge before the change. On Vader the echoed index is
-        the destination but the checksums still describe the outgoing state.
+        A2 echoes the requested slot before the switch task runs. Keep the
+        same receive window open until the task announces the active slot.
         """
-        ack, _ = self._select_and_confirm(slot, previous)
-        return ack
-
-    def _select_and_confirm(self, slot, previous, *, first_ram=None):
-        """Confirm A2 with the first requested A3 block, or with A1 for a standalone switch."""
         if type(slot) is not int or not 0 <= slot <= 3:
             raise ValueError("profile slot must be 0..3")
+
+        def activated(reply):
+            body = self.layout.unwrap(reply)
+            if body[:4] == b"\x5a\xa5\xa2\x00":
+                _payload(body, 0xa2, 11)  # Explicit rejection.
+            status = _payload(body, 0xa1, 11)
+            if status is not None and status[0] == slot:
+                return struct.unpack("<B5H", status)
+            return None
+
         with self.ctrl.claim():
             self.check_destination()
             self.check_dispatch()
-            ack = self.ask(0xa2, 11, bytes([slot]))
-            if ack[0] != slot:
-                raise ProtocolError("profile selection acknowledgment mismatch")
-            # Wait through the old slot or a missed reply, but fail immediately
-            # on a different physical selection. Never replay A2.
-            for attempt in range(3):
-                if first_ram is None or attempt:
-                    time.sleep(0.100)
-                if first_ram is not None:
-                    # A3 already retries unanswered reads in _ask_ram.
-                    fingerprint = self.ram_info(first_ram)
-                    actual = fingerprint[0]
-                else:
-                    fingerprint = None
-                    try:
-                        actual = self.slot()
-                    except ReplyTimeout:
-                        if attempt == 2:
-                            raise
-                        continue
-                if actual == slot:
-                    return struct.unpack("<B5H", ack), fingerprint
-                if actual != previous:
-                    break
-            raise ProtocolError("profile selection read-back mismatch")
+            try:
+                return self._exchange(0xa2, bytes([slot]), activated)
+            except ReplyTimeout as exc:
+                raise ReplyTimeout(f"No active status for profile {slot + 1}.") from exc
 
     def save_slot(self, slot, *, expected_mapping=None):
         if type(slot) is not int or not 0 <= slot <= 3:

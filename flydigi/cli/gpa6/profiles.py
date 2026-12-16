@@ -102,15 +102,13 @@ def save(job: Invocation[C]) -> int:
 
 def switch(job: Invocation[C]) -> int:
     destination = job.args.destination - 1
-    # A guarded switch reviews the entire outgoing slot, including RAM 1.
-    # An unguarded switch captures it once inside the driver's claim.
-    review = job.active().freeze() if job.expected_slot is not None else None
     unchanged = job.expected_slot == destination
     if job.driver is Driver.VADER5 and not unchanged:
         print("Switching can persist pending edits.", file=sys.stderr)
-    selected = job.pad.switch(destination, expected_config=review, expected_slot=job.expected_slot,
-                              publish_recovery=job.publish_recovery)
-    number = selected.active_slot() + 1
+    backup = job.args.recovery is not None or getattr(job.args, "directory", None) is not None
+    job.pad.switch(destination, expected_slot=job.expected_slot,
+                   publish_recovery=job.publish_recovery if backup else None)
+    number = destination + 1
     if job.driver is Driver.APEX6:
         print(f"Selected profile {number}")
     elif unchanged:
@@ -195,7 +193,7 @@ def register_profiles(commands: argparse._SubParsersAction, driver: Driver) -> N
     register(reset, factory_reset, Effect.FACTORY_RESET)
     reset.set_defaults(recovery=None)
     slot = commands.add_parser("slot", allow_abbrev=False,
-                               help="back up then switch profiles, which may persist pending edits")
+                               help="switch profiles without a backup by default. Pending edits may persist")
     register(slot, switch, Effect.SELECT)
     slot.add_argument("destination", type=int, choices=range(1, 5))
     write(slot, alias=False)
@@ -214,8 +212,8 @@ def register_profiles(commands: argparse._SubParsersAction, driver: Driver) -> N
     load.set_defaults(restore_json=not required)
     if not required:
         capture.add_argument("--name", help="local profile name")
-        for command in (load, slot):
-            command.add_argument("--directory", help="library directory for the automatic recovery copy")
+        load.add_argument("--directory", help="library directory for the automatic recovery copy")
+        slot.add_argument("--directory", help="back up the outgoing profile in this library before switching")
     packages = commands.add_parser("library", allow_abbrev=False,
                                    help="local portable profiles (offline except backup/restore)")
     packages.add_argument("--directory", help="override the local profile directory")

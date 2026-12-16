@@ -52,8 +52,12 @@ check can still reach storage.
 [Desktop tests](tests/test_shell.py) and [firmware replay](docs/development/testing.md#local-firmware-acceptance)
 cover stale writes and reloads. A physical [two-pad test](docs/research/apex6.md#two-pad-desktop-acceptance)
 with an Apex 5 and Pro covered both discovery orders, per-pad lighting,
-reconnect with an unsent edit and a slot change during refresh. The desktop
-quick-switch checks still need a hardware retest.
+reconnect with an unsent edit and a slot change during refresh. On an
+Apex 6 Pro running 9.0.8.6 over the receiver, eight quick switches using
+the [queued A1 status](docs/protocol/gpa6.md) completed without duplicate
+replies. All four RAM blocks matched the starting snapshot on return to
+Profile 1. Base Apex 6 and GPA6 Vader switch coverage comes from firmware
+replay.
 
 ### Apex 5
 
@@ -130,9 +134,8 @@ The [firmware suite](docs/development/testing.md#local-firmware-acceptance)
 uses the shared 9.0.8.6 image with separate base and Pro motor capabilities.
 [Mock and editor tests](tests/test_apex6_gui.py) cover late replies, rollback,
 reconnect and draft retention. A successful write acknowledges only the
-submitted revision. Unfinished macro drafts block the profile footer’s
-Apply and Save actions. Lighting can still save the active slot without
-those drafts.
+submitted revision. Unfinished macro drafts block **Save profile**.
+**Save lighting** remains available and leaves the macro draft in the app.
 
 ### Apex 6 Horizon UDP playback
 

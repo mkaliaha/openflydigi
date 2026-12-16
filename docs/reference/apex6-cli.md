@@ -127,13 +127,13 @@ use `restore PATH --full` with the original file. Existing export files are
 never overwritten. Keep restore inputs in place until the command finishes.
 If the file changes, check its new contents before trying again.
 
-**Automatic recovery.** Before changing configuration, switching slots or
+**Automatic recovery.** Before applying edits, restoring a profile or
 sending Save, the CLI writes and verifies a full backup and prints its path.
 Edits and Save use `$XDG_DATA_HOME/openflydigi/apex6/recovery` (default
-`~/.local/share/openflydigi/apex6/recovery`). Restores and switches keep
-their recovery files in the local library. Use `--recovery NEW_FILE` on
-the write command to choose a different path. If the backup fails, the
-tool stops before writing to the controller.
+`~/.local/share/openflydigi/apex6/recovery`). Restores keep their recovery
+files in the local library. Use `--recovery NEW_FILE` on the write command
+to choose a different path. If the backup fails, the tool stops before
+writing to the controller.
 
 A restore verifies the package and destination before writing. It applies
 any global edits, stops affected trigger modes, writes lighting and mapping,
@@ -208,7 +208,9 @@ tools/flydigi-apex6 --device uid:YOUR_UUID --experimental save
 Use `--experimental slot 1` through `--experimental slot 4` to select a resident
 profile. The optional `--from-slot 1..4` guard checks the outgoing slot even if
 the requested profile is already active. Switching can save pending changes.
-Use `slot 2 --from-slot 1 --directory DIR` to choose another recovery directory.
+By default `slot` creates no backup. Add `--directory DIR` to back up the
+outgoing profile in that library or `--recovery NEW_FILE` to save a file.
+The controller reports the new slot automatically.
 If the switch is unconfirmed, read the active profile before deciding
 what to do next. The CLI never
 repeats a switch or automatically switches back.

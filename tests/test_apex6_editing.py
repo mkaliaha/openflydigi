@@ -278,7 +278,7 @@ class EditingTests(unittest.TestCase):
         before = self.pad.ram(5)
         after = apex_profiles.edit_ram(self.pad, 5, lambda b: profile.remap(b, "m1", "b")).data
         self.assertEqual(self.pad.ram(5), after)
-        self.protocol.select_slot(0)
+        self.assertEqual(self.protocol.ask(0xa2, 11, b"\0")[0], 0)
         self.assertEqual(self.pad.ram(5), after)
         self.protocol.select_slot(1)
         self.protocol.select_slot(0)
@@ -287,7 +287,7 @@ class EditingTests(unittest.TestCase):
         self.pad.power_cycle()
         self.assertEqual(self.pad.ram(5), after)
         apex_profiles.edit_ram(self.pad, 5, lambda b: profile.remap(b, "m1", "b"), save=True)
-        self.protocol.select_slot(0)
+        self.assertEqual(self.protocol.ask(0xa2, 11, b"\0")[0], 0)
         self.assertEqual(self.pad.ram(5), after)
         self.assertEqual(self.pad.stored_configs[0][5], after)
         self.assertTrue(any(cmd == 0xa7 for cmd, _ in self.pad.history))
@@ -303,16 +303,19 @@ class EditingTests(unittest.TestCase):
         self.assertEqual(requests[0], requests[1])
         self.assertEqual(requests[2], requests[3])
 
-    def test_slot_verification_retries_reads_without_replaying_switch(self):
-        self.pad.faults[0xa1] = deque(["drop", None])
-        self.protocol.select_slot(1)
-        self.assertEqual(self.pad.slot, 1)
-        commands = [cmd for cmd, _ in self.pad.history]
-        self.assertEqual(commands.count(0xa2), 1)
-        self.assertEqual(commands.count(0xa1), 2)
-        self.pad.faults[0xa1] = deque(["drop"] * 3)
-        with self.assertRaises(gpa6.ReplyTimeout):
-            self.protocol.select_slot(0)
+    def test_queued_status_alone_confirms_selection_even_without_the_early_ack(self):
+        send = self.pad.send
+
+        def without_ack(report, **kwargs):
+            replies = send(report, **kwargs)
+            if report[3] == 0xa2:
+                return replies[1:]
+            return replies
+
+        with patch.object(self.pad, "send", without_ack):
+            state = self.protocol.select_slot(1)
+        self.assertEqual(state[0], 1)
+        self.assertEqual(self.pad.history[-1], (0xa2, b"\x01"))
 
     def test_commit_timeout_leaves_the_applied_mapping_alone(self):
         before = self.pad.ram(5)
@@ -432,15 +435,15 @@ class CommandTests(unittest.TestCase):
         self.assertIs(json.loads(out.getvalue())["quick_switch"], False)
         self.assertEqual([cmd for cmd, _ in pad.history if cmd in (0xa0, 0xa7)], [0xa0])
 
-    def test_slot_command_skips_current_slot_and_waits_for_a_delayed_selection(self):
-        for number, readings, switches in (("1", [0], 0), ("2", [0, 0, 1], 1)):
+    def test_slot_command_skips_current_slot_and_never_loads_a_profile_or_makes_a_backup(self):
+        for number, switches in (("1", 0), ("2", 1)):
             pad = FakeApex6()
             with tempfile.TemporaryDirectory() as data, patch.dict(os.environ, XDG_DATA_HOME=data), \
-                    patch.object(gpa6.Protocol, "slot", side_effect=readings), \
                     redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
                 self.assertEqual(invoke(pad, "--experimental", "slot", number), 0)
-                self.assertEqual(len(list(Path(data).rglob("*.json"))), switches)
-            self.assertEqual(sum(cmd == 0xa2 for cmd, _ in pad.history), switches)
+                self.assertFalse(list(Path(data).rglob("*.json")))
+            self.assertEqual([cmd for cmd, _ in pad.history if cmd in (0xa1, 0xa2, 0xa3)],
+                             [0xa1] + [0xa2] * switches)
 
     def test_light_save_refuses_a_profile_switch_after_read(self):
         pad = FakeApex6()

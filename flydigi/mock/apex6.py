@@ -501,6 +501,7 @@ class FakeApex6:
             elif command == 0xa2:
                 if len(payload) != 1 or payload[0] > 3:
                     raise ValueError("invalid profile slot")
+                changing = payload[0] != self.slot
                 reply = self._reply(command, self._select_slot(payload[0]))
             elif command == 0xa7:
                 if len(payload) != 2 or payload[0] != 1 or payload[1] > 3:
@@ -570,8 +571,15 @@ class FakeApex6:
                     # One checksummed representative of the independently enabled
                     # stream. The motion observer also handles real samples.
                     replies.append(self._reply(0xef, b""))
-                if until:
-                    until(replies)
+                if until and until(replies):
+                    return replies
+                if command == 0xa2 and changing:
+                    if self.auto_advance:
+                        self.run_tasks()
+                    if self.slot == payload[0]:
+                        replies.append(self._reply(0xa1, self.config_state()))
+                        if until:
+                            until(replies)
                 return replies
             finally:
                 # A dropped or malformed reply cannot undo a queued command.

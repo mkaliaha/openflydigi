@@ -261,6 +261,7 @@ def dispatch(request: Gpa6Request, session: Session) -> Result:
     if isinstance(op, Switch):
         verified = pad.switch(op.destination, expected_config=op.baseline,
                               check_cancelled=session.check, dispatched=session.dispatched)
+        assert verified is not None
         return Profile(verified.freeze())
     publish = session.publish_recovery
     if not callable(publish):

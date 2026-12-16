@@ -115,6 +115,31 @@ class ApexProfiles(ApexLoader):
         return [bytes(self.cpu.mem_read(RX, 32))]
 
 
+def switch_reports(chip):
+    """Run the slot worker and collect the firmware's unsolicited reports at TX enqueue."""
+    chip.call(chip.switch_task)
+    return queued_status(chip)
+
+
+def queued_status(chip):
+    """Observe two passes of the report service, without asking the chip for A1."""
+    service, enqueue = (0x1ebdc, 0x1d36c) if isinstance(chip, Firmware) else (0x18db4, 0x176d4)
+    reports = []
+
+    def sent(cpu, pc, size, user):
+        reports.append(bytes(cpu.mem_read(cpu.reg_read(arm.UC_ARM_REG_R1), 32)))
+        cpu.reg_write(arm.UC_ARM_REG_R0, 1)
+        cpu.reg_write(arm.UC_ARM_REG_PC, cpu.reg_read(arm.UC_ARM_REG_LR))
+
+    hook = chip.cpu.hook_add(UC_HOOK_CODE, sent, begin=FLASH + enqueue, end=FLASH + enqueue)
+    try:
+        chip.call(service)
+        chip.call(service)
+    finally:
+        chip.cpu.hook_del(hook)
+    return reports
+
+
 def _read(protocol):
     return {ram: protocol.read_ram(ram) for ram in (1, 4, 5, 6)}
 
@@ -302,8 +327,7 @@ def _reviewed_edits(chip, *, switch_task, save_task, global_key):
                 commands.append((command, report[5]))
             reply = send(report, **kwargs)
             if command == 0xa2:
-                # The firmware queues selection before the driver can confirm the slot.
-                chip.call(switch_task)
+                reply.extend(switch_reports(chip))
                 if isinstance(chip, Firmware):
                     assert chip.activate() == [0]
             if late and command == 0xa4 and report[5] == 1:
@@ -368,25 +392,29 @@ def _reviewed_edits(chip, *, switch_task, save_task, global_key):
           "Only fresh reviews reached storage.")
 
 
-def _desktop_switch(chip, switch_task):
-    """Confirm queued activation with A3 and compare every returned byte with firmware RAM."""
+def _desktop_switch(chip):
+    """Wait for firmware A1, then compare every returned byte with firmware RAM."""
     protocol = chip.boot()
     pad_type = Apex6 if isinstance(chip, ApexProfiles) else Gpa6Vader5
     uid = protocol.uid()
     pad = pad_type(chip, uid, connection=Connection(chip, pad_type.driver, uid))
     before = pad.read().freeze()
     send = chip.send
-    for delayed in (False, True):
+    for changed in (False, True):
         destination = 1 - before.slot
-        # A change made independently of the desktop must appear in the new review.
-        protocol.set_global(20, bytes([before.block(1)[6] ^ 1]))
+        if changed:
+            protocol.set_global(20, bytes([before.block(1)[6] ^ 1]))
         history = []
 
         def dispatch(report, **kwargs):
             history.append((report[3], report[5], report[6]))
             reply = send(report, **kwargs)
-            if len(history) == (2 if delayed else 1):
-                chip.call(switch_task)
+            if report[3] == 0xa2:
+                assert not kwargs["until"](reply)
+                queued = switch_reports(chip)
+                assert len(queued) == 1 and queued[0][2] == 0xa1
+                reply.extend(queued)
+                assert kwargs["until"](reply)
                 if isinstance(chip, Firmware):
                     assert chip.activate() == [0]
             return reply
@@ -395,11 +423,11 @@ def _desktop_switch(chip, switch_task):
             result = pad.switch(destination, expected_config=before).freeze()
         assert history[0][:2] == (0xa2, destination)
         assert all(cmd == 0xa3 for cmd, _, _ in history[1:])
-        assert [ram for _, op, ram in history[1:] if op == 1] == [1] * int(delayed) + [1, 4, 5, 6]
+        assert [ram for _, op, ram in history[1:] if op == 1] == ([1] if changed else []) + [4, 5, 6]
         assert result.slot == destination and result.blocks() == _read(protocol)
-        assert result.block(1)[6] != before.block(1)[6]
+        assert (result.block(1)[6] != before.block(1)[6]) == changed
         before = result
-    print(pad_type.__name__, "one A2 and one query per block. A deferred switch retried only the first query.")
+    print(pad_type.__name__, "A2 queued A1. Only a changed global checksum required a settings read.")
 
 
 def _desktop_saves(chip, save_task):
@@ -553,7 +581,7 @@ def _exercise(chip, *, index_key, global_key, mapping_key, lighting_key, motor_k
     print(type(chip).__name__, "deferred A2, stale-slot A7, shared globals and slot-local storage passed")
     _reviewed_setting(chip, save_task=save_task)
     _reviewed_edits(chip, switch_task=switch_task, save_task=save_task, global_key=global_key)
-    _desktop_switch(chip, switch_task)
+    _desktop_switch(chip)
     saved = _desktop_saves(chip, save_task)
     assert chip.store[lighting_key(0)] == saved[4] and chip.store[mapping_key(0)] == saved[5]
 

@@ -95,14 +95,14 @@ tools/flydigi-vader5 --device "$selector" slot 3 --from-slot 1 --yes
 tools/flydigi-vader5 --device "$selector" restore profile.json --profile-only --from-slot 3 --yes
 ~~~
 
-`slot` verifies and backs up the outgoing slot before switching. It sends
-one selection request and verifies the new active slot. If the switch
-is unconfirmed, keep the recovery file and use `show` to see which slot is
-active before continuing. An inactive slot can report zero for either
-a factory mapping or a stored mapping whose checksum is zero.
-The controller can persist an on-pad remap made during the switch even
-when the app reports a mismatch. The recovery file predates that remap.
-Selecting the current slot does nothing.
+`slot` checks the outgoing slot number and sends one selection request.
+The controller reports the new active slot automatically. Selecting the
+current slot does nothing. If the switch is unconfirmed, use `show` to
+see which slot is active before continuing.
+
+By default `slot` creates no backup. Add `--recovery NEW_FILE` to save
+the outgoing profile first. The controller can persist an on-pad remap
+made during the switch after the backup was taken.
 
 `--profile-only` uses the desktop Vader library format. It includes mapping,
 macros, lighting and vibration. It retains the full source ID. A compatible
@@ -195,7 +195,7 @@ backup. This also restores its global settings.
 tools/flydigi-vader5 --device "$selector" restore vader-before.json --full --from-slot 1 --yes --save
 ~~~
 
-Every mutation first creates and verifies a fresh recovery backup. Its path
+Edits, restores and Save first create and verify a recovery backup. Its path
 is printed before writing. The default directory is
 `$XDG_DATA_HOME/openflydigi/vader5/recovery` or
 `~/.local/share/openflydigi/vader5/recovery`. Use `--recovery NEW_FILE` to

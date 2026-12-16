@@ -13,7 +13,7 @@ from ..codecs.gpa6 import inspection, rules
 from ..codecs.gpa6.blocks import RAM_BLOCKS, global_config, mapping_header
 from ..domain import builds
 from ..domain.devices import Driver, Operation, valid_uid
-from ..domain.gpa6_profile import Snapshot
+from ..domain.gpa6_profile import Snapshot, matches_active_blocks
 from . import bus
 from .targets import verified_target
 
@@ -159,20 +159,30 @@ def read(ctrl: Any, *, expected_uid: str | None, driver: Driver,
         return capture
 
 
-def read_profile_blocks(protocol: gpa6.Protocol, settings: tuple[int, int, int], before: Snapshot | None) -> Blocks:
-    """Consume the first A3 and fetch only blocks that differ on the active slot."""
-    slot = settings[0]
+def read_profile_blocks(protocol: gpa6.Protocol, before: Snapshot | None, *,
+                        selection: tuple[int, ...] | None = None) -> tuple[int, Blocks]:
+    """Refresh a selected profile or read the current one for a backup."""
+    slot = selection[0] if selection is not None else None
     cached = before.blocks() if before is not None else {}
-    if 1 in cached:
-        # RAM 1 shares its payload across profiles. Its header names the active slot.
-        cached[1] = bytes((1, slot)) + cached[1][2:]
-    blocks = {}
+    blocks: Blocks = {}
+    if (selection is not None and before is not None and 1 in cached
+            and rules.from_info(before.source()).verify_global_crc
+            and matches_active_blocks(selection, slot, cached, mapping_crc=False, global_crc=True)):
+        # The payload is device-wide. Only the RAM header changes slots.
+        blocks[1] = bytes((1, selection[0])) + cached[1][2:]
     for ram_id in RAM_BLOCKS:
-        fingerprint = settings if ram_id == 1 else protocol.ram_info(ram_id)
+        if ram_id in blocks:
+            continue
+        fingerprint = protocol.ram_info(ram_id)
+        if slot is None:
+            slot = fingerprint[0]
         if fingerprint[0] != slot:
             raise gpa6.ReloadRequired("Active slot changed during profile read")
+        if ram_id == 1 and 1 in cached:
+            cached[1] = bytes((1, slot)) + cached[1][2:]
         blocks[ram_id] = protocol.read_queried_ram(ram_id, fingerprint, cached=cached.get(ram_id))
-    return blocks
+    assert slot is not None
+    return slot, blocks
 
 
 def read_domains(protocol: gpa6.Protocol, domains: tuple[int, ...], *,
@@ -197,7 +207,7 @@ def _read_snapshot(reader: Reader, schema: str, recheck_info: bool, connection: 
     protocol, uid, found, versions = reader
     info = found["info"]
     build = rules.from_info(info)
-    # A switch or write ends with A1. Start the next desktop capture with
+    # A write can end with A1. Start the next desktop capture with
     # A3 to avoid the firmware's delay for two consecutive identical reads.
     fingerprints = {ram: protocol.ram_info(ram) for ram in RAM_BLOCKS} if connection is not None else None
     state = protocol.config_state()
