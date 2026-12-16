@@ -136,43 +136,56 @@ as well as the status. Both builds preserved staging across A3 reads, so
 the driver can recheck the complete review before committing on those
 builds. A switch after the last check can still redirect a commit.
 
-A2 selects a resident slot. Its immediate reply echoes the destination
-with outgoing checksums before activation. Keep the same receive window
-open for the controller's queued A1 status. A valid A1 naming the requested
-slot confirms activation. An explicit A2 rejection stops the operation.
-Never resend A2 or poll to confirm a switch.
+### Profile selection and storage
 
-In [firmware replay](../../tools/firmware_acceptance/gpa6_profiles.py) the
-switch task sets a pending flag. The report service builds A1 from the
-current state and clears the flag. All 12 changes between distinct slots
-produced one A1 on Apex 6 and Pro 9.0.8.6 and Vader 5 Pro 7.2.2.8.
-Selecting the current slot produced none. Two changes before the report
-service ran produced one A1 for the latest slot. The service and TX enqueue
-addresses are 0x08018DB4 and 0x080176D4 on Apex, 0x0801EBDC and 0x0801D36C
-on Vader. Delivery to the host depends on the transport.
+A2 selects a resident slot. Its immediate reply contains the requested
+slot and the outgoing checksums. **Only a valid queued A1 naming the
+destination confirms activation.** The desktop and CLI keep the A2 receive
+window open for that report. They send no confirmation query and never
+repeat A2. An explicit rejection ends selection.
 
-On a Pro 9.0.8.6 receiver, sending one A3 query immediately after A2 on
-Profile 2 → 3 sometimes produced two identical replies with 0x36 and A1
-between them. This occurred with both RAM 1 and RAM 4, even with no further
-host request. In a controlled run both immediate queries duplicated.
-All 11 queries sent after the matching A1 returned once, including four
-Profile 2 → 3 changes. The capture does not locate the source of the repeat.
+The [firmware replay](../../tools/firmware_acceptance/gpa6_profiles.py)
+uses Apex 6 and Pro 9.0.8.6 and Vader 5 Pro 7.2.2.8. The switch task sets
+one pending flag. The report service clears it and builds A1 from the
+current state. Delivery to the host depends on the transport.
 
-A7 acknowledged even a stale slot and its task stored
-the active profile. Both tasks can persist globals. The [live review](../development/gpa6-session.md)
-therefore covers all four blocks, including RAM 1, even when saving only
-lighting. Portable profiles contain only RAM 4, 5 and 6.
+| Selection | Queued reports per board |
+|---|---|
+| Different slot, service between changes | One A1 per change across all 12 source and destination pairs |
+| Current slot | None across all four slots |
+| Two changes before the service runs | One A1 for the latest slot |
 
-On the tested Pro, unsaved edits survived both
-reselecting the same slot and switching away and back. A7 requests a save
-of the whole active profile. A4 and A7 cannot write an Apex 5 profile blob.
-**A4 edits can already persist without A7.** Both the
+| Firmware | A1 report service | Transmit queue entry |
+|---|---|---|
+| Apex 6 and Pro 9.0.8.6 | `0x08018DB4` | `0x080176D4` |
+| Vader 5 Pro 7.2.2.8 | `0x0801EBDC` | `0x0801D36C` |
+
+**Apex 6 Pro 9.0.8.6 receiver measurements.** Each trial uses one A3
+query and a 230 ms receive window with no further host requests.
+
+| Query timing | Profile changes | Duplicate A3 replies |
+|---|---|---|
+| Immediately after the A2 acknowledgement | Profile 2 → 3 | 2 of 2 trials |
+| After the matching A1 | 11 changes, including four from Profile 2 → 3 | 0 of 11 trials |
+
+A duplicate can affect either RAM 1 or RAM 4. The observed sequence is
+A3, 0x36, A1, identical A3. The capture cannot identify which component
+produces the second copy.
+
+A2 can store the outgoing slot. A7 requests a flush of the **active**
+profile on the next save task pass, even with a stale slot argument.
+Both operations can persist global settings. The [live review](../development/gpa6-session.md)
+covers all four blocks, including RAM 1. Portable profiles contain only
+RAM 4, 5 and 6.
+
+**A4 edits can persist without A7.** The
 [Apex 6 Pro](../research/apex6.md#profile-and-motor-state-in-pro-9086-replay)
 and [Vader 5 Pro](../research/vader5.md#configuration-and-persistence)
-firmware images scheduled delayed writes in emulation.
-A7 asks it to flush pending changes on the next task pass. Switching slots
-or restarting is not a rollback mechanism. The exact flash timing is unknown.
-[Persistence test](../research/apex6.md#apex-6-pro-hardware-findings-2026-11-07)
+firmware images schedule delayed writes. Exact flash timing on hardware
+is unknown. Neither switching slots nor restarting guarantees rollback.
+[Pro persistence measurements](../research/apex6.md#apex-6-pro-hardware-findings-2026-11-07)
+cover same-slot selection and switching away and back. A4 and A7 cannot
+write an Apex 5 profile blob.
 
 ### XMUL/LGHT outer envelope
 
@@ -308,7 +321,7 @@ Each **macro definition** has `macroId:u8, triggerMode:u8, loopIntervalMs:u16,
 actionCount:u8, reserved:u8`, followed by `actionCount` seven-byte actions:
 `actionType:u8, target[4], timestampMs:u16`. Action types are press (0) and
 release (1). Trigger modes are press-once (0), immediate-loop (1), wait-loop (2)
-and press-hold (3). The macro editor below now edits these definitions.
+and press-hold (3). The macro editor supports these definitions.
 
 Each **trigger-zone section** starts with a presence byte. Zero ends the section;
 one is followed by `count:u8` and `count` six-byte records: `start:u8, stop:u8,
@@ -463,7 +476,7 @@ padding. Untouched sources, layers, macros, curves, metadata and unknown TLVs
 remain byte-exact. On XMUL 1.8 and 1.9, reads expose unknown directions and
 targets without rewriting them. XMUL 1.10 rejects unknown directions and
 target kinds in active zones during layout validation. Typed replacement
-refuses unsupported values. `describe()` now includes
+refuses unsupported values. `describe()` includes
 both sides' zones for each layer, and the CLI `profile` output shows them.
 
 CLI commands are `trigger-zones SIDE` and `stick-zones SIDE`. A trigger takes

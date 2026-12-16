@@ -855,8 +855,10 @@ main 7.2.2.8, features `0x27`, a nonzero 13-byte ID padded with three zeros
 and those exact format versions. Commands 1, 4, 7, A1 and A3 suffice for
 an active-slot backup. The [guarded writer](../research/vader5.md#guarded-configuration)
 uses A0, A4, area-0 command 53 and explicit A7. Only a separate, explicit
-slot switch sends A2. The desktop confirms the destination with A3.
-The CLI backs up the outgoing slot and rechecks it before A2.
+slot switch sends A2. The desktop and CLI use the
+[queued A1 status](gpa6.md#profile-selection-and-storage) to confirm the
+destination. A3 reads supply editor data. The CLI backs up the outgoing
+slot only with `--recovery NEW_FILE`.
 Other combinations stay gated. Physical delivery over the receiver and
 wired USB remains unverified.
 
@@ -909,14 +911,13 @@ An 81-packet backup also splits at 840.
 
 Space Station 4.2.3.1 reads mapping, lighting and macros for the same
 profile (`ControllerRepository.ReadNextConfig`). Its command 172 reader
-uses the packet count from the reply. The desktop previously read lighting
-from slot 0 before reading the open profile. With Z saved and C applied in
-memory, that detour discarded C in slots 1–3. Z survived in all four slots.
-The desktop now reads lighting for the open profile after its mapping and
-macros, checking the active slot before the lighting read and write.
+uses the packet count from the reply. The desktop reads mapping and macros
+before lighting and checks the active slot before each lighting read or write.
 
-With four v3.2 profiles, the Qt replay kept a saved Z macro, a desktop
-recording and an onboard recording visible after reload in all four slots.
+| Legacy Vader 7.1.5.4 replay | Result |
+|---|---|
+| Read slot 0 lighting before opening another slot | Slots 1–3 lose the C macro applied only in memory. All four slots retain the saved Z macro. |
+| Read lighting for the open profile | All four v3.2 profiles retain the saved Z macro and show both the desktop and onboard recordings after reload. |
 
 #### Verifying an edit
 

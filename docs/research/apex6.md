@@ -192,44 +192,37 @@ with attached launches is unknown.
 
 ## Apex 6 Pro hardware findings, 2026-11-07
 
-The user confirmed the controller was connected through its receiver, with no
-USB cable attached to the controller. The original "wired" label was an incorrect
-reuse of Apex 5's connection enum. GPA6 mode 1 means receiver. A subsequent
-direct-cable check with the receiver unplugged confirmed mode 0 means wired.
-The UUID stayed identical and all configuration blocks matched across transports.
-Unverified mode values remain unknown rather than inheriting the legacy enum.
+GPA6 connection mode 1 identifies the receiver and mode 0 identifies
+direct USB. Both transports report the same UUID and configuration
+blocks. Other mode values remain unverified.
 
 The tested device reports SKU 150, USB `37d7:2502`, firmware `9.0.6.8`, format
 versions `(22, 19, 10)` and feature bits `0x9f`. Its vendor collection uses
 unnumbered 32-byte input/output reports: hidraw writes need a leading zero;
 reads do not. Battery level is on a 0–10 scale, unlike Apex 5's 0–5 scale.
-The device list now keeps each model's scale separately.
+The device list uses the scale for each model.
 
 Captured descriptor, identity replies and initial RAM blocks are in
 `tests/fixtures/apex6-hardware.json`. Local traces and before/after snapshots
 are in ignored `work/apex6-hardware-20261107/` and
 `work/apex6-acceptance-20261107/`.
 
-Two assumptions in the first implementation were wrong: RAM 4 is LGHT lighting
-and RAM 5 is XMUL mapping; and identical control requests within 100 ms are
-silently suppressed. Repeated queries at 0/5/20/50 ms timed out; 100/200 ms
-succeeded. The transport now spaces only identical GPA6 control requests by
-100 ms. Legacy packets and the 8 ms waveform stream are unaffected. This also
-fixes consecutive UUID reads when opening a UUID-selected controller.
+RAM 4 contains LGHT lighting and RAM 5 contains XMUL mapping. Identical
+control requests at intervals of 0, 5, 20 and 50 ms time out in the
+receiver test. Intervals of 100 and 200 ms succeed. The transport applies
+a 100 ms minimum interval only to consecutive identical GPA6 control
+requests. Legacy packets and the 8 ms waveform stream are exempt.
 
-See the [A4 transaction layouts](../protocol/gpa6.md#transport-and-configuration-commands)
-for the request and reply fields. An A0 sleep-time change and restore preserved
-the other global bytes. A 600 ms long-press setting survived A2 selection,
-which alone cannot establish flash persistence.
+| Hardware check | Result |
+|---|---|
+| A0 sleep-time change and restore | All other global bytes unchanged |
+| 600 ms long press | Retained across A2 selection. A slot change alone cannot establish flash persistence. |
+| [A4 mapping transfer](../protocol/gpa6.md#transport-and-configuration-commands) | One observed chunk timeout. A repeated offset replaces the same bytes. Six successful mapping edit and restore round trips. |
+| M1 → B | Upper-right rear paddle produces Linux `BTN_EAST` (305) press and release events. |
+| Solid lighting and timing | Lighting readback matches the edit and restore. All four blocks match their initial values after timing restoration, Save and slot reselection. |
 
-One mapping chunk initially timed out. The editor now retries a timed-out
-offset-addressed chunk up to three attempts; begin and commit are not replayed.
-A separate hardware probe confirmed that a duplicate chunk does not append
-data twice. Six mapping edit/restore round trips then passed. The physical
-M1-to-B check produced Linux `BTN_EAST` (305) press/release events from the
-upper-right rear paddle. Solid lighting edits and restoration also read back
-correctly. The timing edit was restored, saved and the slot reselected; all original
-RAM blocks matched the starting snapshot afterward.
+A timed-out, offset-addressed chunk allows up to three attempts.
+The editor never retries Begin or Commit.
 
 `flydigi/codecs/gpa6/profile.py` edits XMUL v1.8/v1.9 mappings without rebuilding unrelated
 sections: other layers, macros, trigger/stick zones, curves, metadata and
@@ -245,16 +238,15 @@ slot fingerprints and advisory claims prevent common targeting mistakes.
 After an ambiguous single edit, reload before writing again. During a
 multi-step operation, rollback requires the exact intermediate bytes on
 the same controller and slot.
-A7 is explicit and addresses the current profile as a whole, but **A4 edits can
-already persist without it**: the user restarted the controller and receiver,
-and an A-to-B edit made without A7 was still present. Exact flash-write timing
-is not established. The generic Apex mock conservatively models persistence
-at A4 commit. In the [9.0.8.6 Pro replay](#profile-and-motor-state-in-pro-9086-replay),
-the firmware scheduled storage after A4. Processing A2 persisted the
-outgoing slot and A7 persisted the active one, even when the request
-named another slot. The mock for this exact build models A2 and A7.
-A lost A7 ACK leaves flash persistence unconfirmed.
-Unplugging or a third-party writer can still prevent restoration.
+
+**A4 edits can persist without A7.** The Pro 9.0.6.8 hardware check
+confirms retention of an A → B mapping across a controller and receiver
+restart. Exact flash timing is unknown. A missing A7 reply leaves
+persistence unconfirmed. Disconnects and concurrent writes can prevent
+restoration.
+
+The generic Apex mock models persistence at A4 commit. The 9.0.8.6 mock
+models the [queued switch and save tasks](#profile-and-motor-state-in-pro-9086-replay).
 
 All eight implemented global fields passed temporary write/read-back/restoration
 on hardware, including all supported report rates and stick resolutions. FN+B
@@ -607,23 +599,20 @@ this round. Raw logs, snapshots and computed checks are under
 
 ## Profile and motor state in Pro 9.0.8.6 replay
 
-Offline replay of the SKU 150 handlers used captured active RAM, synthetic
-inactive profiles and simulated board and storage services. A2 echoed the
-destination immediately. A1 and A3 still reported the outgoing slot until
-the task at `0x0801c7c8` flushed it and switched profiles. An A4 transfer
-begun in slot 0 and committed after switching to slot 1 wrote slot 1.
-The commit reply identified slot 1 after the write. A7 naming slot 0
-returned success and the save task at `0x0801d600` stored slot 1.
+[Firmware replay](../../tools/firmware_acceptance/gpa6_profiles.py) uses
+captured active RAM, synthetic inactive profiles and simulated board
+and storage services for SKU 150.
 
-Running the [emulated firmware](../../tools/firmware_acceptance/gpa6_profiles.py)
-through the full countdown without A2 or A7 wrote mapping and lighting
-to the active slot and global settings to their separate record after
-10,000 calls to the profile task at `0x0801c7c8`. A persistent trigger
-edit reached storage after 30,000 calls. The same edits with A7 reached
-the same records on the next task pass. The stored profile bytes matched
-in both cases. A7 after the countdown caused no additional storage calls.
-These counts measure task iterations in emulation. The time to complete a
-physical flash write remains unknown.
+| Operation | Firmware behavior |
+|---|---|
+| Select a slot with A2 | A2 echoes the destination. A1 and A3 report the outgoing slot until task `0x0801c7c8` flushes that slot and activates the destination. The [queued A1 status](../protocol/gpa6.md#profile-selection-and-storage) names the active slot. |
+| Begin A4 in slot 0 and commit in slot 1 | Commit writes slot 1 and identifies it in the reply. |
+| Send A7 for slot 0 while slot 1 is active | The command succeeds. Save task `0x0801d600` stores slot 1. |
+| Edit mapping, lighting or globals without A2 or A7 | Storage after 10,000 calls to `0x0801c7c8`. Globals have a separate record. |
+| Edit a persistent trigger record without A2 or A7 | Storage after 30,000 calls to the same task. |
+| Request A7 with pending changes | The next save task pass stores the same bytes as the delayed write. A7 after the countdown generates no additional storage calls. |
+
+Task counts measure emulated iterations. Physical flash latency is unknown.
 
 The [mock](../../flydigi/mock/apex6.py) normally advances queued work after
 dispatch. Set `auto_advance=False` to inspect the gap before `run_tasks()`.
