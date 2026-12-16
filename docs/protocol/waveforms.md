@@ -114,17 +114,6 @@ five-second settle. This test stopped before opening the serial port.
 After a power cycle the UUID, active slot, format versions, global settings,
 mapping, lighting and motor bytes matched the original read-only backup.
 
-The captured official page maps both SKU 149 and 150 to
-[this stock animation](https://space_station.flydigi.com/assets/default_screen_image_149-CKZaevgU.bin),
-at 100 ms per frame. Downloaded SHA-256:
-`f755eb27942f028ac1d4b52d300005282f253768278718cc1be3e563d7178b3e`.
-
-The [Zenless Zone Zero stock animation](https://space_station.flydigi.com/assets/default_screen_image_153-jnkQHoFE.bin)
-for SKU 153 is a separate 2,790,836-byte file with SHA-256
-`ef514d3cea9a220e9baae5a1eb3296870964aa057172d87890102baecdb59034`.
-`tools/flydigi-screen check` decoded and re-encoded all 109 frames byte for
-byte. Upload and display on a physical ZZZ controller remain unverified.
-
 Local evidence: `work/apex6-screen-investigation-20261108/` contains extracted
 assemblies, decompiled sources, native disassembly,
 `upgrade-packet-comparison.json`, serial captures, before/after snapshots and
@@ -133,6 +122,28 @@ assemblies, decompiled sources, native disassembly,
 the extracted library SHA-256 is
 `6849f125abb3e07eced6bc1be450ecc1b21b7eb6b6930790cd849246d090a135`.
 Vendor implementation files remain ignored and must not be committed.
+
+### Stock LCD animations
+
+[Flydigi Space Station](https://space_station.flydigi.com/assets/ControllerScreenBody-DtBG2Bik.js)
+selects the stock file by DeviceType. The base Apex 6 and standard Pro
+share a file. Each special edition has its own.
+
+| DeviceType | Stock file | Frames | Bytes | SHA-256 |
+|---|---|---:|---:|---|
+| 149, 150 | [Apex 6 and standard Pro](https://space_station.flydigi.com/assets/default_screen_image_149-CKZaevgU.bin) | 137 | 3,507,748 | `f755eb27942f028ac1d4b52d300005282f253768278718cc1be3e563d7178b3e` |
+| 152 | [Pro Phantom Blade Zero (PBZ)](https://space_station.flydigi.com/assets/default_screen_image_152-DseUPZv5.bin) | 11 | 281,644 | `39a2b31768ae3af88c339e8283aa27ffb9cd1d27f6d5ce785c8acdff106a49f6` |
+| 153 | [Pro Zenless Zone Zero (ZZZ)](https://space_station.flydigi.com/assets/default_screen_image_153-jnkQHoFE.bin) | 109 | 2,790,836 | `ef514d3cea9a220e9baae5a1eb3296870964aa057172d87890102baecdb59034` |
+
+The files contain only frames. Space Station supplies the interval separately.
+On December 16, 2026 its restore page used **40 ms per frame** for all three
+downloads. An earlier capture used 100 ms for the standard animation.
+OpenFlydigi defaults to 100 ms for stock files. See the
+[restore instructions](../guides/apex6.md#apex-6-screen-uploads) to select 40 ms.
+
+`tools/flydigi-screen check` decoded and re-encoded every frame of all three
+downloads byte for byte. Upload and display on both special editions still
+need physical testing.
 
 ## Recovered real-time packet
 

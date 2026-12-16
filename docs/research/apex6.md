@@ -64,8 +64,11 @@ receiver (0.5.0.9), RF (1.0.6.3) and SI (0.1.1.3) images.
 The driver applies the same mapping rules to all Pro editions on matching
 firmware and preserves the reported DeviceType in backups. The 9.0.8.6
 [firmware replay](../../tools/firmware_acceptance/apex.py) uses simulated
-Pro board flags for all three. The actual ZZZ firmware, feature byte and
-format versions still need a hardware read.
+Pro board flags for all three. A [wired PBZ on 9.0.4.1](https://github.com/mkaliaha/openflydigi/issues/2)
+reported feature byte `0x9f` and format versions `22/19/10`. The equivalent
+[ZZZ hardware readings](https://github.com/mkaliaha/openflydigi/issues/21)
+are pending. PBZ and ZZZ each have a distinct
+[stock LCD animation](../protocol/waveforms.md#stock-lcd-animations).
 
 The `k6` profile calls both trigger actuators `vcm`. Grips default to `rotor`,
 then change to `vcm` when the device reports `hapticGrip`. Diagnostics call that
