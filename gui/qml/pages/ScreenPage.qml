@@ -225,7 +225,9 @@ Kirigami.ScrollablePage {
                 stepSize: App.screen.intervalStep
                 value: App.screen.interval
                 enabled: visible && !App.screen.busy
-                onValueModified: App.screen.interval = value
+                // Older FormSpinBoxDelegate versions only expose valueChanged.
+                onValueChanged: if (enabled && value !== App.screen.interval)
+                    App.screen.interval = value
             }
 
             FormCard.FormDelegateSeparator {}

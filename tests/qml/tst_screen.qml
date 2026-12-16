@@ -96,6 +96,21 @@ TestCase {
         verify(findChild(page, "screenUploadButton").enabled);
     }
 
+    function test_changing_the_interval_updates_the_preview() {
+        verify(App.screen.open(Fixture.testImage(4)));
+        tryCompare(App.screen, "frameCount", 4);
+        const interval = findChild(page, "screenInterval");
+        const timer = findChild(page, "screenPreviewTimer");
+        compare(interval.value, 120);
+        interval.increase();
+        compare(App.screen.interval, 130);
+        compare(timer.interval, 130);
+        App.screen.interval = 100;
+        compare(interval.value, 100);
+        verify(interval.label.includes("10 FPS"));
+        compare(uploadSpy.count, 0);
+    }
+
     function test_the_interval_is_only_editable_for_an_animation() {
         verify(App.screen.open(Fixture.testImage(1)));
         tryCompare(App.screen, "frameCount", 1);
