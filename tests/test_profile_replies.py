@@ -18,6 +18,8 @@ from flydigi.drivers import legacy_profiles as transfers
 from flydigi.drivers.legacy_sessions import LegacyProfiles
 from flydigi.mock.pad import FakePad
 
+APEX5_EDITIONS = (128, 129, 133, 134, 135, 136)
+
 
 class LightingSlotTests(unittest.TestCase):
     def test_read_and_write_header_select_the_exact_profile(self):
@@ -99,10 +101,11 @@ class TransferDestinationTests(unittest.TestCase):
                         self.assertEqual(blobs.read_blob(pad, read, 2, "working"), changed)
 
     def test_unmeasured_builds_do_not_infer_headerless_write_support(self):
-        for model, firmware in ((128, "7.0.4.4"), (130, "7.1.4.4")):
+        for model, firmware in ((128, "7.0.4.4"), (136, "7.0.4.4"), (130, "7.1.4.4"), (144, "7.1.5.4")):
             with self.subTest(model=model):
                 pad = FakePad(device_type=model, firmware=firmware)
                 self.assertFalse(blobs.acked(pad, 165, bytes(21), 0.5))
+                self.assertIsNone(transfers.packet_guard(pad, 0, pad.uid, model, firmware))
 
     def test_packets_follow_a_switch_after_the_header_and_only_change_working_memory(self):
         for model, commands in ((128, (163, 167)), (130, (163, 167, 172))):
@@ -180,6 +183,18 @@ class SlotGuardTests(unittest.TestCase):
         self.assertEqual(profiles.read_editor(port).profile.raw, 2)
         self.assertEqual(trace.count(163), 2)
 
+    def test_apex5_editions_stop_before_lighting_data_if_the_bank_changes_after_the_header(self):
+        for model in APEX5_EDITIONS:
+            with self.subTest(model=model):
+                pad, port, trace = self.pad(model, 168)
+                original = profiles.read_lighting(port, 2)
+                changed = lighting.LedConfig(original.data, 2)
+                changed.brightness = 11
+                with self.assertRaises(profiles.ProfileWriteRefused):
+                    profiles.apply_lighting(port, original, bytes(changed.blob), save=True)
+                self.assertEqual(trace[trace.index(168):], [168, 4, 161])
+                self.assertEqual(pad.active, 6)
+
     def test_receiver_must_recheck_before_repeating_a_write_header(self):
         pad, port, trace = self.pad(130, 168, receiver=True, drop=True)
         original = profiles.read_lighting(port, 2)
@@ -223,22 +238,24 @@ class SlotGuardTests(unittest.TestCase):
                 self.assertEqual(trace[first - 2:first + 3], [4, 161, 169, 4, 161])
 
     def test_receiver_revalidates_uid_before_data_retry(self):
-        pad, port, trace = self.pad(130, 169, receiver=True, drop=True, switch=False)
-        report = pad._send_report
+        for model in (*APEX5_EDITIONS, 130):
+            with self.subTest(model=model):
+                pad, port, trace = self.pad(model, 169, receiver=True, drop=True, switch=False)
+                report = pad._send_report
 
-        def swap(frame, *args):
-            reply = report(frame, *args)
-            if frame[3] == 169:
-                pad.uid = "12" * 13
-            return reply
+                def swap(frame, *args):
+                    reply = report(frame, *args)
+                    if frame[3] == 169:
+                        pad.uid = "12" * 13
+                    return reply
 
-        pad._send_report = swap
-        original = profiles.read_lighting(port, 2)
-        changed = lighting.LedConfig(original.data, 2)
-        changed.brightness = 11
-        with self.assertRaises(profiles.ProfileWriteRefused):
-            profiles.apply_lighting(port, original, bytes(changed.blob), save=True)
-        self.assertEqual(trace[trace.index(169):], [169, 4])
+                pad._send_report = swap
+                original = profiles.read_lighting(port, 2)
+                changed = lighting.LedConfig(original.data, 2)
+                changed.brightness = 11
+                with self.assertRaises(profiles.ProfileWriteRefused):
+                    profiles.apply_lighting(port, original, bytes(changed.blob), save=True)
+                self.assertEqual(trace[trace.index(169):], [169, 4])
 
     def test_receiver_probe_timeout_during_run_does_not_send_a_separator(self):
         for lost_header in (False, True):
@@ -286,12 +303,13 @@ class SlotGuardTests(unittest.TestCase):
                 self.assertNotIn(166, trace)
 
     def test_partial_reset_cannot_restart_a_run_or_commit(self):
-        for model in (128, 130):
+        for model in (*APEX5_EDITIONS, 130):
             with self.subTest(model=model):
                 pad, port, trace = self.pad(model, 165)
                 with self.assertRaises(blobs.ProtocolError):
                     profiles.reset_profile(port, 2, factory_config, require_active=True)
                 self.assertEqual(trace.count(164), 1)
+                self.assertEqual(trace[trace.index(164):trace.index(165) + 1], [164, 4, 161, 165])
                 self.assertEqual(trace.count(165), 1)
                 self.assertNotIn(166, trace)
                 self.assertEqual(pad.active, 6)

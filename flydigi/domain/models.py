@@ -6,13 +6,28 @@ from __future__ import annotations
 
 UID_LEN = 13
 
-# Pro editions share firmware rules. Keep the reported DeviceType for identity and backups.
+# Editions share firmware rules. Keep the reported DeviceType for identity and backups.
+APEX5_SKUS = {
+    128: "Apex 5",
+    129: "Apex 5 EVA",
+    133: "Apex 5 Wuchang",
+    134: "Apex 5 Castorice",
+    135: "Apex 5 Skirk · Void Star",
+    136: "Apex 5 Dragon Ball Z",
+}
 APEX6_PRO_SKUS = {
     150: "Apex 6 Pro",
     152: "Apex 6 Pro Phantom Blade Zero",
     153: "Apex 6 Pro Zenless Zone Zero",
 }
 APEX6_SKUS = {149: "Apex 6", **APEX6_PRO_SKUS}
+SKU_NAMES = {**APEX5_SKUS, **APEX6_SKUS}
+
+# Firmware replay verified a shared transfer index and safe interleaved
+# UID and bank reads on these builds. See docs/protocol/profiles.md.
+LEGACY_SHARED_PACKET_BUILDS = frozenset(
+    {(sku, "7.0.4.5") for sku in APEX5_SKUS} | {(130, "7.1.5.4")}
+)
 
 # DeviceType -> DeviceCode, from `FlydigiControllerUtil.GetDeviceCodeById`. One
 # entry per SKU rather than per model, which is why a single code owns several
@@ -29,7 +44,7 @@ DEVICE_TYPES = {
     24: "k1", 26: "k1", 29: "k1",
     84: "k2", 86: "k2", 87: "k2", 92: "k2", 93: "k2",
     102: "k2", 103: "k2", 104: "k2",
-    128: "k5", 129: "k5", 133: "k5", 134: "k5", 135: "k5", 136: "k5",
+    **dict.fromkeys(APEX5_SKUS, "k5"),
     **dict.fromkeys(APEX6_SKUS, "k6"),
     # `f3` is the plain Vader 3 alone; the three Pro SKUs are their own code.
     28: "f3",

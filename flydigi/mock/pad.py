@@ -37,6 +37,7 @@ from ..codecs import legacy
 from ..codecs.legacy import framing, layout
 from ..codecs.legacy import keys as legacy_keys
 from ..codecs.legacy import macros as macro_codec
+from ..domain.models import LEGACY_SHARED_PACKET_BUILDS
 
 PROTO_V31 = 0x0301
 # 770. A Vader 5's factory profile carries this, an Apex 5's carries 769, and
@@ -268,7 +269,7 @@ class FakePad:
         # On the two measured images the transfer start index defaults to
         # zero and is shared across domains, even after a completed write.
         self._shared_packets = set()
-        if (device_type, firmware) in ((128, "7.0.4.5"), (130, "7.1.5.4")):
+        if (device_type, firmware) in LEGACY_SHARED_PACKET_BUILDS:
             self._shared_packets.update((layout.CMD_WRITE_PACK, lighting.CMD_WRITE_PACK))
             if model == "f5":
                 self._shared_packets.add(layout.CMD_WRITE_MACROS_PACK)

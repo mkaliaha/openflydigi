@@ -165,6 +165,26 @@ def test_every_device_is_listed_with_what_it_is():
           found[2]["model"] == "Vader 5 Pro", str(found[2]))
 
 
+APEX5_EDITIONS = {
+    128: "Apex 5",
+    129: "Apex 5 EVA",
+    133: "Apex 5 Wuchang",
+    134: "Apex 5 Castorice",
+    135: "Apex 5 Skirk · Void Star",
+    136: "Apex 5 Dragon Ball Z",
+}
+
+
+@with_bus({"hide_real": True, "devices": [{"kind": "pad", "code": sku} for sku in APEX5_EDITIONS]})
+def test_apex5_editions_share_capabilities_and_keep_their_names():
+    pads = registry.drivable_pads(capability="adaptive_triggers")
+    check("all six Apex 5 editions are drivable", len(pads) == len(APEX5_EDITIONS))
+    for pad, (sku, name) in zip(pads, APEX5_EDITIONS.items()):
+        check(f"{name} keeps its identity", (pad["code"], pad["device_type"]) == ("k5", sku))
+        check(f"{name} in the device picker", registry.label(pad) == name, str(pad["model"]))
+        check(f"{name} in diagnostics", identity.name_for(sku) == f"{name} (k5, DeviceType {sku})")
+
+
 @with_bus({"hide_real": True, "devices": [
     {"kind": "pad", "code": "f5", "firmware": "7.2.2.8"},
     {"kind": "pad", "code": "f5", "firmware": "7.1.5.4"},
@@ -500,6 +520,7 @@ def main():
                  test_the_short_spec_and_the_file_spec_agree,
                  test_a_spec_with_a_typo_says_so,
                  test_every_device_is_listed_with_what_it_is,
+                 test_apex5_editions_share_capabilities_and_keep_their_names,
                  test_vader_firmware_is_checked_per_pad,
                  test_only_the_pads_this_project_drives_are_fanned_out_to,
                  test_a_device_is_found_by_any_of_its_names,

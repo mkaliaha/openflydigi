@@ -12,6 +12,7 @@ from flydigi.application.legacy_import import Backup
 from flydigi.codecs import legacy
 from flydigi.codecs.legacy import framing
 from flydigi.domain.controls import MACRO_PRESS, MACRO_RELEASE
+from flydigi.domain.models import APEX5_SKUS
 from flydigi.effects import MODE_NORMAL
 from flydigi.mock.pad import blank_blob
 
@@ -26,7 +27,6 @@ PROFILE = SRAM + 0x3854
 class FirmwarePad(LegacyPad):
     """Real configuration and effect handlers with synthetic identity and storage."""
 
-    path = "offline:apex5-7045"
     handlers = {
         4: 0xba0e, 81: 0xbfa2, 82: 0xbfc8, 161: 0xc138, 162: 0xc212,
         163: 0xc244, 164: 0xc2a8, 165: 0xc2f2, 166: 0xc364,
@@ -36,8 +36,9 @@ class FirmwarePad(LegacyPad):
     stored_bytes = 840
     store_write, store_read = 0x19192, 0x18644
 
-    def __init__(self, path: Path):
-        super().__init__(path, APEX5, device_type=128, firmware="7.0.4.5")
+    def __init__(self, path: Path, device_type: int = 128):
+        self.path = f"offline:apex5-7045-{device_type}"
+        super().__init__(path, APEX5, device_type=device_type, firmware="7.0.4.5")
         initial = legacy.MappingConfig(blank_blob("Acceptance"), SLOT)
         for side in ("left", "right"):
             initial.set_trigger_effect(side, MODE_NORMAL, [])
@@ -192,4 +193,5 @@ def run(image: Path) -> None:
     print("Apex 5 7.0.4.5: 840-byte profile, 5-packet Apply, stale Save refusal, Save-only, "
           "B to X and timed M1 playback after reload, backup restore passed")
     _slot_lighting(FirmwarePad(image))
-    FirmwarePad(image).verify_transfers(FirmwarePad(image))
+    for sku in APEX5_SKUS:
+        FirmwarePad(image, sku).verify_transfers(FirmwarePad(image, sku))

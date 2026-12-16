@@ -767,8 +767,9 @@ A fresh controller can accept a data packet without seeing its header.
 A previous header's packet count did not limit the tested offsets. A
 staged mapping tag appears in 163, while 161 reports the saved slot tag.
 
-Hold one claim across the entire transfer. On these two builds the
-[driver](../../flydigi/drivers/legacy_profiles.py) also checks UID (4)
+Hold one claim across the entire transfer. On all six Apex 5 editions
+running 7.0.4.5 and on Vader 5 Pro DeviceType 130 running 7.1.5.4, the
+[driver](../../flydigi/drivers/legacy_profiles.py) checks UID (4)
 and raw bank (161) before every data packet and receiver retry. These
 reads preserved the working data and transfer index in replay. Command 4
 uses the actual controller code with a simulated chip serial. The tests
@@ -782,16 +783,20 @@ uncertainty and reload the intended pad before continuing.
 
 ### Apex 5 firmware replay
 
-The Flydigi PC firmware catalog returned the [Apex 5 main image
-7.0.4.5](https://tencent-android.cdn.flydigi.com/firmware/K5/K5_MH2113_V7045_0409_DFU.bin)
-for `device_code=k5`, `device_id=128`, `app_version=4.2.3.1` and
-`main_chip=7.0.4.0`. It is 127,284 bytes, SHA-256
+On December 16, 2026 the [Flydigi firmware catalog](https://space_station.flydigi.com/api/Update/firmware)
+returned identical responses for DeviceTypes 128, 129, 133, 134, 135 and
+136 with `device_code=k5`, `app_version=4.2.3.1` and `main_chip=7.0.4.0`.
+All six point to the same [Apex 5 main image
+7.0.4.5](https://tencent-android.cdn.flydigi.com/firmware/K5/K5_MH2113_V7045_0409_DFU.bin).
+It is 127,284 bytes, SHA-256
 `30043f6ccf2cc2c5796dde2a958bbcb9b5ffb3774b8d8e45720b5654b29f2446`.
 Keep it locally as `k5-7045.bin` for [firmware acceptance](../development/testing.md#local-firmware-acceptance).
 
 The [profile exercise](../../tools/firmware_acceptance/apex5.py) loads
 the image at `0x08005000` and calls the handlers for commands 4 and 161–169.
 It supplies command 1, chip serial, profile, button samples and storage.
+The transfer checks simulate each of the six DeviceTypes on this image.
+Physical testing covers the standard Apex 5 (128).
 Command 163 returns 42 packets for one 840-byte v3.1 profile. Applying
 B → X and an inline M1 macro changes five packets. The application rejects
 a Save based on the old bytes even though the version has not changed.

@@ -22,7 +22,7 @@ decision. The access layer also checks identity, framing and current support.
 from . import motion
 from .domain.builds import firmware_name
 from .domain.models import (
-    CAPABILITIES, DEVICE_TYPES, PRODUCT_NAMES, SUPPORTED, UID_LEN, can, code_for, firmware_error,
+    CAPABILITIES, DEVICE_TYPES, PRODUCT_NAMES, SKU_NAMES, SUPPORTED, UID_LEN, can, code_for, firmware_error,
 )
 from .codecs.legacy.framing import build, checksum
 
@@ -54,13 +54,17 @@ def require_capability(ctrl, capability, wait=0.6):
     return found
 
 
+def model_name(device_type):
+    """Use the edition name where known, keeping the family code for capabilities."""
+    return SKU_NAMES.get(device_type) or PRODUCT_NAMES.get(code_for(device_type))
+
+
 def name_for(device_type):
     """A product name for an error message. Never raises."""
     code = code_for(device_type)
     if code is None:
         return f"an unrecognised Flydigi device (DeviceType {device_type})"
-    from .gpa6 import SKUS
-    name = SKUS.get(device_type, PRODUCT_NAMES.get(code, code))
+    name = model_name(device_type) or code
     return f"{name} ({code}, DeviceType {device_type})"
 
 

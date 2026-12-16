@@ -27,6 +27,7 @@ from typing import Any, Callable
 
 from .. import blobs, identity, lighting
 from ..domain.devices import Driver, valid_uid
+from ..domain.models import LEGACY_SHARED_PACKET_BUILDS
 from ..codecs.legacy import MappingConfig, MacroStore, ProtocolError
 from ..codecs.legacy.framing import build_save_switch, checksummed as build
 from ..codecs.legacy.layout import (
@@ -67,7 +68,7 @@ def packet_guard(ctrl: Any, raw: int, uid: str, device_type: int | None, firmwar
     Numbered packets carry no destination. Even a replacement controller
     that never saw the header can accept the data into its active profile.
     """
-    if (device_type, firmware) not in ((128, "7.0.4.5"), (130, "7.1.5.4")):
+    if (device_type, firmware) not in LEGACY_SHARED_PACKET_BUILDS:
         return None
 
     def check() -> None:
