@@ -29,7 +29,7 @@ review because a forced write or slot selection can persist them.
 | Save lighting | RAM 4 only. Keep the reviewed mapping and motor bytes. |
 | Save profile | Mapping and supported motor changes. Keep the reviewed lighting. |
 | Force write from either editor | After submitting that editor's changes, request A7 on the whole active slot. This can persist previously applied changes from other editors. |
-| Select another slot | Verify a backup of the outgoing state, recheck all four blocks, send A2 once and verify the destination and global settings. |
+| Select another slot | Check for drafts, send A2 once and read only the blocks that differ on the destination. |
 | Restore a package | Reopen the reviewed file under the claim and recompute the plan, including conversions and warnings. Recheck the file after writing the recovery copy. |
 | Factory Reset | Confirm loss of all profiles, edits, calibration and pairing. Back up the active profile and globals, recheck the review and send AF FF once. |
 
@@ -39,6 +39,22 @@ desktop. A forced write can require conversion of an unchanged XMUL 1.9
 mapping to 1.10, even from Lighting. The Pro 9.0.8.6 loader allows an
 unchanged 1.9 layout. Use the [firmware rules](../../flydigi/codecs/gpa6/rules.py)
 to decide which layout to send.
+
+The desktop asks for confirmation only when switching would discard a
+draft. A2 selects an absolute slot, so a shortcut on the pad before
+dispatch does not redirect the request. On the selected connection,
+A2 is the first command. The first A3 query confirms the active slot
+and supplies the checksum for RAM 1. Wait and retry the read if the
+controller still reports the previous slot. Never resend A2.
+
+The desktop queries each destination block once. It updates the slot
+byte in its cached RAM 1 header, then reuses any block whose length and
+CRC32 match. Every downloaded chunk must report the requested slot, index
+and length. The assembled bytes must match the queried CRC32. This costs
+five requests when all blocks match, plus one per 16 bytes of each changed
+block, rounded up. A change after a block was read can surface on a later
+poll, reload or write. CLI switches still back up the outgoing profile and
+recheck it after writing the file.
 
 ## Device settings
 
@@ -73,14 +89,15 @@ CLI profile transactions retain their backup and verification path.
    path. Both recheck the live controller under the claim before a write.
 4. [Gpa6Pad](../../flydigi/drivers/gpa6_pad.py) plans profile and lighting
    saves from the four reviewed blocks. These saves skip automatic backups,
-   including with **Force write**. Switch, restore and reset still verify a
+   including with **Force write**. Restore and reset still verify a
    [recovery copy](../guides/controllers.md#gpa6-recovery-files) before dispatch.
 5. Under one claim, the [editor](../../flydigi/drivers/gpa6_editor.py)
-   checks the slot, lengths and CRC32 values with A3. A1 checks the active
-   slot immediately before each mutation and covers global settings on
-   builds with a known global CRC. Where firmware permits A3 during staging,
-   recheck the upload target just before A4 Commit. Verify each changed
-   block with A3 and reuse that result for the next step. Recheck cancellation
+   verifies the slot, length and CRC32 in each A3 reply. It checks all four
+   blocks before a trigger command. On builds that support A3 during uploads,
+   it checks the upload target, globals and mapping just before A4 Commit.
+   The mapping check comes last to catch late remaps. Other builds keep A1
+   before Commit. Force write retains A1 before and after the whole-slot A7.
+   The editor verifies each changed block with A3 and checks cancellation
    until the first mutation. After dispatch, the [journal](../../flydigi/drivers/journal.py)
    finishes verification even if the request retires. On failure it reads
    the actual bytes and reverses only exact attempted changes. An uncertain
@@ -94,12 +111,14 @@ CLI profile transactions retain their backup and verification path.
    against the submitted draft and preserve later edits, including edits
    in another domain. A conflicting change requires a fresh review.
 
-On the [mock Pro 9.0.8.6](../../tests/test_gpa6_job.py), a 26-byte lighting
-change takes ten requests. Three A3 queries check the review, A4 starts the
-upload and sends two chunks, A3 and A1 check the target and slot, A4 commits
-and A3 verifies the result. A 50-byte mapping takes two more chunks. Force
-write adds five requests in both cases. Larger mappings need one chunk
-per 16 bytes, rounded up.
+On the [mock Pro 9.0.8.6](../../tests/test_gpa6_job.py), an unchanged
+mapping lets the editor replace one trigger scene in six requests. A
+26-byte lighting change takes eleven. Three A3 queries check the review,
+A4 starts the upload and sends two chunks, three A3 queries check the
+destination, A4 commits and A3 verifies the result. A 50-byte mapping
+takes twelve requests because the target and mapping are the same block.
+Force write adds five requests in each case. Larger mappings need one
+chunk per 16 bytes, rounded up.
 
 An uncertain mutation blocks further writes for that UUID across all slots,
 including after reconnect. A successful explicit Reload verifies global
@@ -112,7 +131,9 @@ See [editor recovery states](desktop.md#common-gpa6-editor-rules).
 Apex 6 Pro 9.0.8.6 with seeded RAM and Vader 5 Pro 7.2.2.8 from the
 dispatcher boot. Both can save global settings with the active profile.
 Both preserve staged A4 data across A3 reads, allowing a final check before
-commit. A hardware change can still occur after that check.
+commit. Each query reports the active slot, but the four replies are
+separate observations. A local change can still occur after its block
+was checked.
 
 [Mock comparisons](../../tools/firmware_acceptance/parity.py) check replies,
 active bytes and storage. Use [local firmware acceptance](testing.md#local-firmware-acceptance)

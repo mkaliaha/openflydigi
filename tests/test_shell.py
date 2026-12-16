@@ -538,36 +538,36 @@ def test_gpa6_apex_recheck_retains_drafts(qt_app):
             app.shutdown()
 
 
-def test_apex_switch_cancels_gestures_started_during_backup(qt_app):
-    from flydigi.storage.apex6 import Library
-
+def test_apex_switch_cancels_gestures_started_while_switching(qt_app):
     with isolated_pad_bus(dict(code="k6", device_type=150, firmware="9.0.8.6")):
         app, engine, window = load_shell(qt_app)
         resume, entered = Event(), Event()
-        publish = Library.publish_recovery
+        pad = mock.instance("mock:pad0")
+        send = pad.send
 
-        def delayed(*args, **kwargs):
-            entered.set()
-            resume.wait(5)
-            return publish(*args, **kwargs)
+        def delayed(report, **kwargs):
+            if report[3] == 0xa2:
+                entered.set()
+                resume.wait(5)
+            return send(report, **kwargs)
 
         try:
             window.show()
             pump(qt_app, 10)
-            with patch.object(Library, "publish_recovery", delayed):
+            with patch.object(pad, "send", delayed):
                 app.navigation.requestProfile(1)
                 page = window.property("openPage")
                 slots = page.findChild(QObject, "profileSlots")
                 rows = [row for row in slots.parentItem().childItems()
                         if row.objectName() in {f"profileSlot{i}" for i in range(4)}]
-                check("the GPA6 picker cannot queue a second switch during backup",
+                check("the GPA6 picker cannot queue a second switch while selecting a slot",
                       len(rows) == 4 and all(not row.isEnabled() for row in rows))
                 window.openSection(ALL_SECTIONS.index("Vibration"))
                 pump(qt_app, 10)
                 slider = window.findChild(QObject, "gpa6FeedbackLevel_gripsSlider")
                 QTest.mousePress(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
                                  scene_point(slider, 0.935))
-                check("a drag can begin while backing up the outgoing profile",
+                check("a drag can begin while the profile switch is in progress",
                       entered.is_set() and slider.property("pressed") and not app.profile.dirty)
                 resume.set()
                 pump(qt_app, 15)
@@ -3736,7 +3736,7 @@ def main():
                      test_gpa6_full_backup_buttons,
                      test_gpa6_factory_reset,
                      test_gpa6_apex_recheck_retains_drafts,
-                     test_apex_switch_cancels_gestures_started_during_backup,
+                     test_apex_switch_cancels_gestures_started_while_switching,
                      test_the_models_reflect_what_the_pad_reported,
                      test_a_charging_pad_says_so_rather_than_a_level,
                      test_every_section_opens,

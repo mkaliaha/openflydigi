@@ -105,7 +105,10 @@ for a stored mapping with CRC16 zero. The [slot replay](../research/vader5.md#gu
 verifies both cases by switching back and comparing the original bytes.
 Lighting and motor edits can leave A1 unchanged. [Desktop saves](../development/gpa6-session.md)
 use A3 to check the slot, length and CRC32 against the reviewed bytes
-and verify each changed block. Rollback requires full byte comparisons.
+and verify each changed block. On builds with verified staging support,
+the editor queries the upload target, globals and mapping before Commit,
+checking each distinct block once. A7 keeps the combined A1 check.
+Rollback requires full byte comparisons.
 
 **Slot numbering.** The wire uses 0–3. Both CLIs use 1–4 for `slot NUMBER`.
 The optional Apex 6 `restore --slot` and `library restore --slot` guards
@@ -131,11 +134,15 @@ as well as the status. Both builds preserved staging across A3 reads, so
 the driver can recheck the complete review before committing on those
 builds. A switch after the last check can still redirect a commit.
 
-A2 selects a resident slot. The shared GPA6 selector sends A2
-once and checks the active slot with A1. An A1 timeout or the previous slot
-allows another read, up to three reads in total. On both images A2 echoed
-the destination with outgoing checksums before its task stored the
-outgoing profile. A7 acknowledged even a stale slot and its task stored
+A2 selects a resident slot. On both images A2 echoed the destination
+with outgoing checksums before its task stored the outgoing profile.
+The [desktop](../development/gpa6-session.md#what-a-write-can-change)
+sends A2 once and immediately queries RAM 1 with A3. This confirms
+the active slot and starts the destination read. A reply showing the
+previous slot allows another query after 100 ms. The CLI confirms with
+A1. A third slot stops verification. Neither path retries A2.
+
+A7 acknowledged even a stale slot and its task stored
 the active profile. Both tasks can persist globals. The [live review](../development/gpa6-session.md)
 therefore covers all four blocks, including RAM 1, even when saving only
 lighting. Portable profiles contain only RAM 4, 5 and 6.

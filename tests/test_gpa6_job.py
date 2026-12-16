@@ -5,6 +5,7 @@
 """Exercise both GPA6 editors through one ordered desktop job."""
 from collections import deque
 from dataclasses import replace
+from itertools import product
 import json
 from pathlib import Path
 import sys
@@ -168,8 +169,16 @@ class Gpa6QueueTests(MockBusTests):
             before = perform(gpa6.Read())
             applied = perform(EditorWrite.for_lighting(before, self.lights(before).encode(), save=False))
             saved = perform(EditorWrite(applied, applied, lighting=False, save=True))
-            switched = perform(gpa6.Switch(saved, 2))
+            with patch("flydigi.runtime.gpa6_sessions.Recovery.publisher") as publish:
+                switched = perform(gpa6.Switch(saved, 2))
+            publish.assert_not_called()
             self.assertEqual(switched.slot, 2)
+            history = list(self.pad.history)
+            self.assertEqual(history[0], (0xa2, b"\x02"))
+            self.assertTrue(all(cmd == 0xa3 for cmd, _ in history[1:]))
+            self.assertCountEqual([body[1] for _, body in history[1:] if body[0] == 1], [1, 4, 5, 6])
+            self.assertFalse(any(body[:2] == b"\x00\x01" for _, body in history[1:]))
+            self.assertEqual(switched.blocks(), {ram: self.pad.ram(ram) for ram in saved.blocks()})
 
     def test_routine_saves_use_checksums_and_skip_recovery_even_with_force_write(self):
         def submit(edit, ram):
@@ -183,7 +192,14 @@ class Gpa6QueueTests(MockBusTests):
             chunks = (len(result.block(ram)) + wire.RAM_CHUNK_SIZE - 1) // wire.RAM_CHUNK_SIZE
             self.assertEqual(sum(cmd == 0xa4 for cmd, _ in history), chunks + 2)
             self.assertEqual(sum(cmd == 0xa7 for cmd, _ in history), int(edit.save))
-            self.assertLessEqual(len(history), chunks + 8 + (5 if edit.save else 0))
+            self.assertEqual(sum(cmd == 0xa1 for cmd, _ in history), 2 if edit.save else 0)
+            commit = next(i for i, (cmd, body) in enumerate(history) if cmd == 0xa4 and body[0] == 2)
+            self.assertEqual(history[commit - 2:commit], [(0xa3, b"\x01\x01"), (0xa3, b"\x01\x05")])
+            if edit.save:
+                self.assertEqual([cmd for cmd, _ in history[-3:]], [0xa1, 0xa7, 0xa1])
+            # Lighting also checks its own target beside globals and mapping
+            # at Commit. The mapping upload's target is already covered.
+            self.assertLessEqual(len(history), chunks + (9 if ram == 4 else 8) + (5 if edit.save else 0))
             self.assertTrue(all(cmd in (0xa1, 0xa4, 0xa7) or (cmd == 0xa3 and body[0] == 1)
                                 for cmd, body in history))
             self.assertFalse([a for a, b in zip(history, history[1:]) if a == b])
@@ -205,6 +221,41 @@ class Gpa6QueueTests(MockBusTests):
                     if driver is Driver.VADER5:
                         self.assertEqual(before.captured_mapping, before.block(5))
                 publish.assert_not_called()
+
+    def test_replacing_a_scene_sends_one_command_and_can_restore_the_previous_scene(self):
+        driver = next(self.targets())
+        self.assertIs(driver, Driver.APEX6)
+
+        def scene(before, name, *, force=False):
+            candidate = draft(driver, before)
+            view = candidate.feedback()
+            view.set_trigger_scene("left", name)
+            candidate.mapping.blob[:] = view.mapping.blob
+            candidate.motors.blob[:] = view.motors.blob
+            return self.job(EditorWrite.for_profile(before, candidate.freeze(), save=force))
+
+        before, message, _ = self.perform(scene(self.read(), "sword"))
+        self.assertIsNotNone(before, message)
+        for name, force in (("submachine-gun", False), ("blade", True)):
+            self.pad.history.clear()
+            result, message, _ = self.perform(scene(before, name, force=force))
+            self.assertIsNotNone(result, message)
+            self.assertEqual(result.block(5), before.block(5))
+            self.assertEqual(result.block(6), self.pad.ram(6))
+            self.assertEqual([body for cmd, body in self.pad.history if cmd == 0x53],
+                             [bytes((0, 0, 1)) + feedback.scene_params(name)])
+            self.assertEqual([cmd for cmd, _ in list(self.pad.history)[:6]], [0xa3] * 4 + [0x53, 0xa3])
+            self.assertEqual({body[1] for _, body in list(self.pad.history)[:4]}, {1, 4, 5, 6})
+            self.assertEqual(sum(cmd == 0xa7 for cmd, _ in self.pad.history), int(force))
+            self.assertLessEqual(len(self.pad.history), 11 if force else 6)
+            before = result
+
+        self.pad.faults[0x53] = deque(["drop"])
+        result, message, required = self.perform(scene(before, "sword"))
+        self.assertIsNone(result)
+        self.assertIn("Original RAM verified", message)
+        self.assertFalse(required)
+        self.assertEqual(self.pad.ram(6), before.block(6))
 
     def test_profile_verifies_mapping_and_trigger_edits_together(self):
         for driver in self.targets():
@@ -254,6 +305,46 @@ class Gpa6QueueTests(MockBusTests):
                                       if cmd == 0xa7 or (cmd == 0xa4 and body[0] == 2)])
                     original = before.block(4) if change_slot else other.encode()
                     self.assertEqual(self.pad.configs[before.slot][4], original)
+
+    def test_last_checks_catch_a_changed_slot_setting_or_mapping_before_dispatch(self):
+        for driver in self.targets():
+            for kind, change in product(("trigger", "lighting", "mapping"), ("global", "mapping", "slot")):
+                before = self.read()
+                if kind == "lighting":
+                    edit = EditorWrite.for_lighting(before, self.lights(before).encode(), save=True)
+                else:
+                    candidate = draft(driver, before)
+                    if kind == "trigger":
+                        candidate.set_vibration("left", enabled=not candidate.vibration("left")["enabled"])
+                    else:
+                        if driver is Driver.VADER5:
+                            candidate.upgrade_mapping()
+                        candidate.mapping.blob[:] = profile.timing(candidate.mapping.blob, double_ms=341)
+                    edit = EditorWrite.for_profile(before, candidate.freeze(), save=True)
+                job = self.job(edit)
+                send = self.pad.send
+                self.pad.history = deque()
+
+                def intervene(report, **kwargs):
+                    if report[3] != 0xa3 or report[5:7] != b"\x01\x01":
+                        return send(report, **kwargs)
+                    if change == "global":
+                        self.pad.global_data[6] ^= 1
+                    reply = send(report, **kwargs)
+                    # The last A3 must still catch a remap or slot shortcut.
+                    if change == "mapping":
+                        self.pad.configs[before.slot][5] = profile.timing(before.block(5), double_ms=280)
+                    elif change == "slot":
+                        self.pad.change_profile((before.slot + 1) % 4)
+                    return reply
+
+                with self.subTest(driver=driver, kind=kind, change=change), patch.object(self.pad, "send", intervene):
+                    result, message, required = self.perform(job)
+                    self.assertIsNone(result)
+                    self.assertTrue(required, message)
+                    self.assertFalse(job.dispatched.is_set())
+                    self.assertFalse([cmd for cmd, body in self.pad.history
+                                      if cmd in (0x53, 0xa7) or (cmd == 0xa4 and body[0] == 2)])
 
     def test_post_commit_mismatch_reads_full_bytes_and_preserves_a_new_edit(self):
         for driver in self.targets():
@@ -676,11 +767,11 @@ class Gpa6QueueTests(MockBusTests):
                     self.assertNotIn(0xa7, [cmd for cmd, _ in self.pad.history])
             self.assertIsNotNone(self.perform(self.job(edit))[0])
 
-    def test_stale_review_refusal_can_be_rechecked_without_losing_drafts(self):
+    def test_stale_write_refusal_can_be_rechecked_without_losing_drafts(self):
         for driver in self.targets():
             before = self.read()
             self.pad.change_profile(1)
-            job = self.job(gpa6.Switch(before, 2))
+            job = self.job(EditorWrite.for_lighting(before, self.lights(before).encode(), save=False))
             result, _, required = self.perform(job)
             self.assertIsNone(result)
             self.assertTrue(required)

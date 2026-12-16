@@ -46,8 +46,8 @@ The CLI and desktop submit [settings](../../flydigi/application/settings.py)
 in protocol units. The [driver](../../flydigi/drivers/settings.py) reads
 back individual settings on legacy controllers. The [GPA6 desktop](gpa6-session.md)
 checks global settings separately from the active profile. It verifies
-routine edits with controller checksums and creates a recovery file before
-a profile switch, restore or factory reset.
+routine edits and profile switches with controller checksums and creates
+a recovery file before a restore or factory reset.
 
 ## Command adapters and legacy profiles
 

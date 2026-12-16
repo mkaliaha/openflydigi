@@ -568,6 +568,170 @@ class Gpa6FamilyTests(unittest.TestCase):
                 self.assertEqual(result.cfg_id, 1)
                 self.assertEqual(result.blocks(), {key: self.pad.ram(key) for key in result.blocks()})
 
+    def test_connected_lighting_only_uses_queries_while_staging_on_verified_builds(self):
+        for spec in (*VARIANTS, dict(VARIANTS[1], firmware="9.0.6.8")):
+            with self.subTest(spec=spec):
+                self.prepare(spec)
+                connection = gpa6_capture.Connection(self.pad, self.family.driver, self.uid)
+                selected = self.family(self.pad, self.uid, connection=connection)
+                before = selected.read().freeze()
+                lights = LightingConfig(before.block(4))
+                lights.mode = 2
+                self.pad.history.clear()
+                selected.write_editor(EditorWrite.for_lighting(before, lights.encode(), save=False))
+                history = list(self.pad.history)
+                last = max(i for i, (cmd, payload) in enumerate(history) if cmd == 0xa4 and payload[0] == 1)
+                commit = next(i for i, (cmd, payload) in enumerate(history) if cmd == 0xa4 and payload[0] == 2)
+                checks = history[last + 1:commit]
+                if spec["code"] == "f5" or spec.get("firmware") == "9.0.8.6":
+                    self.assertEqual(checks, [(0xa3, bytes((1, ram))) for ram in (4, 1, 5)])
+                else:
+                    self.assertEqual(checks, [(0xa1, b"")])
+
+    def test_desktop_switch_queries_only_the_destination_and_reads_only_changed_blocks(self):
+        for spec in VARIANTS:
+            with self.subTest(spec=spec):
+                self.prepare(spec)
+                connection = gpa6_capture.Connection(self.pad, self.family.driver, self.uid)
+                selected = self.family(self.pad, self.uid, connection=connection)
+                before = selected.read().freeze()
+                self.pad.history.clear()
+                with patch("flydigi.gpa6.time.sleep") as wait:
+                    result = selected.switch(1, expected_config=before).freeze()
+                wait.assert_not_called()
+                checks = [(0xa3, bytes((1, ram))) for ram in (1, 4, 5, 6)]
+                self.assertEqual(list(self.pad.history), [(0xa2, b"\x01"), *checks])
+                self.assertEqual(result.blocks(), {ram: self.pad.ram(ram) for ram in before.blocks()})
+
+                # Changed Device settings need fresh bytes, even if the outgoing
+                # editor hasn't seen the change. The motors also differ on slot 0.
+                self.pad.global_data[6] ^= 1
+                self.pad.maps[0][24] -= 1
+                self.pad.history.clear()
+                result = selected.switch(0, expected_config=result).freeze()
+                history = list(self.pad.history)
+                self.assertEqual(history[0], (0xa2, b"\x00"))
+                self.assertEqual([(cmd, body) for cmd, body in history[1:] if body[0] == 1], checks)
+                self.assertEqual([body[1] for cmd, body in history[1:] if body[0] == 0], [1] * 6 + [6] * 4)
+                self.assertEqual(result.blocks(), {ram: self.pad.ram(ram) for ram in before.blocks()})
+
+    def test_desktop_switch_retries_only_the_first_query_while_activation_is_pending(self):
+        self.prepare(VARIANTS[1])
+        connection = gpa6_capture.Connection(self.pad, self.family.driver, self.uid)
+        selected = self.family(self.pad, self.uid, connection=connection)
+        self.pad.auto_advance = False
+        self.pad.history.clear()
+        send = self.pad.send
+
+        def delayed(report, **kwargs):
+            reply = send(report, **kwargs)
+            if report[3] == 0xa3:
+                self.pad.run_tasks()
+            return reply
+
+        with patch.object(self.pad, "send", delayed), patch("flydigi.gpa6.time.sleep") as wait:
+            result = selected.switch(1, expected_config=self.before.freeze())
+        wait.assert_called_once_with(0.100)
+        self.assertEqual(result.active_slot(), 1)
+        self.assertEqual(list(self.pad.history), [(0xa2, b"\x01")] +
+                         [(0xa3, bytes((1, ram))) for ram in (1, 1, 4, 5, 6)])
+
+    def test_missing_first_query_uses_one_read_retry_budget(self):
+        self.prepare(VARIANTS[1])
+        connection = gpa6_capture.Connection(self.pad, self.family.driver, self.uid)
+        selected = self.family(self.pad, self.uid, connection=connection)
+        self.pad.history.clear()
+        self.pad.faults[0xa3] = deque(["drop"] * 3)
+        with self.assertRaisesRegex(gpa6.ReloadRequired, "switch unconfirmed"):
+            selected.switch(1, expected_config=self.before.freeze())
+        self.assertEqual(list(self.pad.history), [(0xa2, b"\x01")] + [(0xa3, b"\x01\x01")] * 3)
+
+    def test_explicit_source_slot_guard_is_still_honored_on_a_bound_connection(self):
+        self.prepare(VARIANTS[1])
+        connection = gpa6_capture.Connection(self.pad, self.family.driver, self.uid)
+        selected = self.family(self.pad, self.uid, connection=connection)
+        self.pad.change_profile(2)
+        with self.assertRaises(gpa6.ReloadRequired):
+            selected.switch(1, expected_config=self.before.freeze(), expected_slot=0)
+        self.assertFalse(self.mutations())
+
+    def test_desktop_switch_refuses_corrupt_or_wrong_slot_chunks_without_replaying_a2(self):
+        for spec in (VARIANTS[1], VARIANTS[2]):
+            for fault in ("slot", "crc"):
+                with self.subTest(spec=spec, fault=fault):
+                    self.prepare(spec)
+                    connection = gpa6_capture.Connection(self.pad, self.family.driver, self.uid)
+                    selected = self.family(self.pad, self.uid, connection=connection)
+                    self.pad.maps[1][24] -= 1
+                    reply = self.pad._reply
+
+                    def interfere(command, payload, v21=False):
+                        if command == 0xa3 and payload[:3] == b"\x00\x00\x06" and payload[6] == 0:
+                            if fault == "slot":
+                                self.pad.change_profile(2)
+                            else:
+                                # Corrupt the data before generating a valid packet checksum.
+                                payload = payload[:8] + bytes([payload[8] ^ 1]) + payload[9:]
+                        return reply(command, payload, v21)
+
+                    with patch.object(self.pad, "_reply", interfere), self.assertRaisesRegex(
+                            gpa6.ReloadRequired, "slot or length" if fault == "slot" else "CRC32"):
+                        selected.switch(1, expected_config=self.before.freeze())
+                    self.assertEqual(self.mutations(), [0xa2])
+
+    def test_connected_switch_with_explicit_backup_verifies_outgoing_bytes_and_reads_the_destination(self):
+        for spec in VARIANTS:
+            with self.subTest(spec=spec):
+                self.prepare(spec)
+                driver = self.family.driver
+                connection = gpa6_capture.Connection(self.pad, driver, self.uid)
+                selected = self.family(self.pad, self.uid, connection=connection)
+                before = selected.read().freeze()
+                self.pad.history.clear()
+
+                def backup(config):
+                    self.copies.append(config)
+                    self.assertTrue(config.freeze().same_baseline(before))
+                    self.assertEqual(len(self.pad.history), 5)
+                    self.assertEqual({body[1] for cmd, body in self.pad.history
+                                      if cmd == 0xa3 and body[0] == 1}, {1, 4, 5, 6})
+                    self.assertEqual(self.pad.history[-1][0], 0xa1)
+
+                result = selected.switch(1, expected_config=before, publish_recovery=backup)
+                self.assertEqual(len(self.copies), 1)
+                self.assertEqual(self.mutations(), [0xa2])
+                history = list(self.pad.history)
+                switch = next(index for index, (cmd, _) in enumerate(history) if cmd == 0xa2)
+                self.assertEqual(switch, 10)
+                self.assertEqual({body[1] for cmd, body in history[switch:] if cmd == 0xa3 and body[0] == 0},
+                                 {1, 4, 5, 6})
+                self.assertEqual(result.freeze().blocks(), {ram: self.pad.ram(ram) for ram in before.blocks()})
+
+    def test_connected_switch_catches_changes_on_either_side_of_backup(self):
+        for spec in VARIANTS:
+            for when in ("before", "during"):
+                with self.subTest(spec=spec, when=when):
+                    self.prepare(spec)
+                    connection = gpa6_capture.Connection(self.pad, self.family.driver, self.uid)
+                    selected = self.family(self.pad, self.uid, connection=connection)
+                    before = selected.read().freeze()
+
+                    def change():
+                        other = LightingConfig(self.pad.ram(4))
+                        other.mode = 2
+                        self.pad.configs[0][4] = other.encode()
+
+                    def backup(config):
+                        self.copies.append(config)
+                        change()
+
+                    if when == "before":
+                        change()
+                    with self.assertRaises(gpa6.ReloadRequired):
+                        selected.switch(1, expected_config=before, publish_recovery=backup)
+                    self.assertEqual(len(self.copies), int(when == "during"))
+                    self.assertFalse(self.mutations())
+
     def test_post_backup_profile_or_lighting_change_cannot_authorize_switch(self):
         for spec in VARIANTS:
             for field in ("profile", "lighting"):

@@ -855,7 +855,8 @@ main 7.2.2.8, features `0x27`, a nonzero 13-byte ID padded with three zeros
 and those exact format versions. Commands 1, 4, 7, A1 and A3 suffice for
 an active-slot backup. The [guarded writer](../research/vader5.md#guarded-configuration)
 uses A0, A4, area-0 command 53 and explicit A7. Only a separate, explicit
-slot switch sends A2 after backing up the outgoing slot.
+slot switch sends A2. The desktop confirms the destination with A3.
+The CLI backs up the outgoing slot and rechecks it before A2.
 Other combinations stay gated. Physical delivery over the receiver and
 wired USB remains unverified.
 

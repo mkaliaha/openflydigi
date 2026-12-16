@@ -116,8 +116,8 @@ can discard drafts.
 Use **Controller → Profile library** to [copy a profile](controllers.md#copy-a-profile).
 The library is also available under **Devices** while disconnected. Select
 **Apex 6** to import, export or remove saved profiles. Check the destination,
-any conversion and playback warnings before restoring. A switch or restore
-that changes the pad creates a verified [recovery copy](controllers.md#gpa6-recovery-files).
+any conversion and playback warnings before restoring. The app creates a
+verified [recovery copy](controllers.md#gpa6-recovery-files) before restoring.
 Library restores leave global settings unchanged. For [full recovery](controllers.md#gpa6-recovery-files),
 use **Controller → Restore…** with the original full backup on the same
 controller, firmware and slot.

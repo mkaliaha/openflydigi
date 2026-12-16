@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from flydigi import identity
 from flydigi.application.gpa6_profiles import BatchWrite, EditorWrite, plan_profile
-from flydigi.codecs.gpa6 import blocks, profile, wire
+from flydigi.codecs.gpa6 import blocks, feedback, profile, wire
 from flydigi.drivers import apex_profiles, journal
 from flydigi.drivers.gpa6_editor import ApexEditor
 from flydigi.domain.devices import OperationCancelled
@@ -114,6 +114,20 @@ class Gpa6Plans(unittest.TestCase):
         target.motors = current.motors
         for policy in Triggers:
             self.assertEqual(plan_blocks(before, target.freeze(), save=True, triggers=policy).touched, (4, 5))
+
+    def test_scene_changes_only_need_an_off_step_across_a_mapping_change(self):
+        current = candidate(apex_profiles.read_config(captured_pad()))
+        before = current.freeze()
+        for side in ("left", "right"):
+            wanted = current.copy()
+            wanted.motors.set_trigger(side, 1, feedback.scene_params("sword"))
+            after = wanted.freeze()
+            plan = plan_blocks(before, after, triggers=Triggers.HAPTIC, save=False)
+            self.assertEqual(plan.steps, (Step(6, before.block(6), after.block(6), side),))
+            wanted.mapping.blob[:] = profile.timing(wanted.mapping.blob, double_ms=341)
+            mixed = plan_blocks(before, wanted.freeze(), triggers=Triggers.HAPTIC, save=False)
+            self.assertEqual([(s.ram, s.selector) for s in mixed.steps], [(6, side), (5, None), (6, side)])
+            self.assertEqual(mixed.steps[0].after, mixed.steps[-1].previous)
 
     def test_full_recovery_can_only_change_reversible_globals_on_the_original_slot(self):
         current = apex_profiles.read_config(captured_pad())

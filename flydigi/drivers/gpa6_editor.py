@@ -115,24 +115,41 @@ class Gpa6Editor(gpa6.Protocol):
         self._fingerprints = self._expected_blocks
         if self.cached_review and blocks is not None:
             # Reuse the previous step's final A3 under this same claim.
-            # Qualified A1 replies cover the global payload before mutation.
+            # Check globals at Commit or with A1 for whole-slot saves.
             self._fingerprints = {ram: data for ram, data in blocks.items()
                                   if ram != verified_ram and not (ram == 1 and self.rules.verify_global_crc)}
-        self._state = None
+        self._slot_checked = False
         self._gate.arm(record)
 
     def check_begin(self, ram_id, expected):
         if not self.cached_review:
             return super().check_begin(ram_id, expected)
-        # A3 already reports the active slot. Defer A1 until Commit.
+        # Refuse stale lighting, mapping or motors before starting an upload.
         self.check_destination(staging=True)
 
-    def check_commit(self, ram_id, expected):
+    def _check_reviewed_ram(self, blocks):
+        # Every A3 reply binds its CRC32 to the active slot. Check mapping
+        # last to catch a remap while querying the other blocks.
+        check_ram(self, self.expected_slot, blocks)
+        self.ctrl.check_connected()
+        self._slot_checked = True
+
+    def check_trigger(self):
+        if self.cached_review and self._expected_blocks is not None:
+            self._check_reviewed_ram(self._expected_blocks)
+        else:
+            super().check_trigger()
+
+    def check_commit(self, ram_id, expected, previous_mapping, *, reviewed):
         if self.rules.verify_staged and self._expected_blocks is not None:
-            # Only the uploaded block can be overwritten by this commit.
             blocks = self._expected_blocks
-            check_ram(self, self.expected_slot, {ram_id: blocks[ram_id]} if self.cached_review else blocks)
-        return super().check_commit(ram_id, expected)
+            if self.cached_review:
+                # Check the upload target again, plus both payloads that
+                # A1 would cover. For a mapping upload this takes two A3s.
+                self._check_reviewed_ram({ram: blocks[ram] for ram in (ram_id, 1, 5)})
+                return
+            check_ram(self, self.expected_slot, blocks)
+        super().check_commit(ram_id, expected, previous_mapping, reviewed=reviewed)
 
     def verify_written(self, ram_id, data, expected):
         if not self.cached_review:
@@ -141,13 +158,11 @@ class Gpa6Editor(gpa6.Protocol):
             raise gpa6.ProtocolError("configuration write read-back mismatch")
 
     def check_dispatch(self, *, staging=False):
-        # Commit requires a fresh A1. Chunks need no additional reads.
+        # Every mutation requires a fresh slot check. Chunks need no reads.
         # Abort can discard the staging buffer even after a local remap.
         if self._expected_blocks is None or self._expected_blocks.keys() != self._domains:
             raise gpa6.ProtocolError("A write requires a fresh check of all reviewed RAM")
-        if self._state is not None:
-            check_active(self._state, self.expected_slot, self._expected_blocks, self.rules)
-        elif not staging:
+        if not staging and not self._slot_checked:
             raise gpa6.ProtocolError("Missing active profile check before mutation")
         if not staging:
             self._expected_blocks = None
@@ -164,11 +179,13 @@ class Gpa6Editor(gpa6.Protocol):
         if not self.bound and build_id(self.info()) != self.build:
             raise identity.WrongDevice("Controller model, capabilities or firmware changed before dispatch")
         state = self._checked_state(when) if self.expected_slot is not None and not staging else None
-        self._state = state
+        if state is not None and self._expected_blocks is not None:
+            check_active(state, self.expected_slot, self._expected_blocks, self.rules)
         if self.bound:
             self.ctrl.check_connected()
         elif self.uid() != self.selected_uid:
             raise identity.WrongDevice("selected controller UUID changed before dispatch")
+        self._slot_checked = state is not None
         return state
 
 

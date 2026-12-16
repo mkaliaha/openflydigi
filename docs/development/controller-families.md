@@ -38,7 +38,7 @@ for disconnects during the hold.
 | Operation | Legacy | GPA6 |
 |---|---|---|
 | Inspect the running slot | Command 161 reports the active raw bank. Reading a profile with 163 selects its bank. | A1 reports active state. A complete review includes global settings, lighting, mapping and motor RAM. |
-| Change slots | Keep the exact raw bank, including banks outside the desktop picker. Browsing can discard unsaved state. | Back up and recheck the outgoing slot before A2. A switch can persist pending changes. Read the destination before allowing edits. |
+| Change slots | Keep the exact raw bank, including banks outside the desktop picker. Browsing can discard unsaved state. | A switch can persist pending changes. The desktop checks for drafts, sends A2 once and verifies the destination before allowing edits. |
 | Apply and Save | Lighting follows the profile on [Apex 5](../protocol/profiles.md#apex-5-firmware-replay) and [legacy Vader](../protocol/profiles.md#vader-5-pro-firmware-replay). Before 166, verify mapping, macros and lighting even when saving only one editor. | Desktop saves verify the reviewed blocks by checksum. Force write checks the destination's mapping layout and playback rules before A7. |
 | Restore | The [backup format](../reference/commands.md#legacy-profiles) determines whether a separate macro store is included. | A portable profile covers lighting, mapping and motors. A full backup also contains global settings. Use the command for the original controller family. |
 | Factory Reset | Keep the existing single-profile and all-profile operations. | Send AF FF once for the whole controller. Discard the old handle and read back the same UUID after restart. |

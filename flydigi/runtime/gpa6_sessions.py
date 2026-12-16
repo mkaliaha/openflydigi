@@ -55,7 +55,7 @@ def _pad(request: Gpa6Request, cached: EditorHandle, path: str) -> jobs.Gpa6Pad[
     ctrl = binding.editor_handle(request.driver, request.uid, path)
     # Restore and reset verify the destination build independently of the editor.
     connection = None if isinstance(request.operation, (Restore, FactoryReset)) else binding.gpa6
-    if connection is None and isinstance(request.operation, EditorWrite):
+    if connection is None and isinstance(request.operation, (EditorWrite, Switch)):
         # A binding opened by selector alone has no cached qualification.
         with ctrl.claim(timeout=0):
             connection = Connection(ctrl, request.driver, request.uid)
@@ -181,9 +181,8 @@ class Gpa6Job:
                 require_verified(self.uid, unverified)
             op = self.operation
             publish = None
-            if isinstance(op, (Switch, Restore, FactoryReset)):
-                action = "switch" if isinstance(op, Switch) else "restore" if isinstance(op, Restore) else "edit"
-                publish = recovery.publisher(self.driver, action)
+            if isinstance(op, (Restore, FactoryReset)):
+                publish = recovery.publisher(self.driver, "restore" if isinstance(op, Restore) else "edit")
             pad = _pad(self.request, cached, self.path)
             check()
             session = Session(pad, check_cancelled=None if isinstance(op, Setting) else check,

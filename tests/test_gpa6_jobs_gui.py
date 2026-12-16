@@ -206,8 +206,9 @@ class SharedJobs(MockBusTests):
                 with self.assertRaises(identity.WrongDevice):
                     jobs.dispatch(jobs.Gpa6Request(driver, ctrl.uid, jobs.Switch(other, 2)), session)
                 switch = jobs.Gpa6Request(driver, ctrl.uid, jobs.Switch(before, 2))
-                with self.assertRaises(ValueError):
-                    jobs.dispatch(switch, replace(session, publish_recovery=None))
+                # This pad has no selected connection to bind a desktop switch.
+                with self.assertRaisesRegex(ValueError, "selected connection"):
+                    jobs.dispatch(switch, session)
                 with self.assertRaises(ValueError):
                     jobs.dispatch(switch, replace(session, check_cancelled=None, cancelled=None))
                 settings_session.cancelled.set()
