@@ -184,9 +184,14 @@ class HapticConfig:
         if level is not None:
             self._mapping_step(lambda: set_trigger_level(self.mapping, target, level))
 
+    def vibrations(self):
+        return {target: self.vibration(target) for target in ("grips", *SIDES)}
+
     def describe(self):
-        return {"vibration": {target: self.vibration(target) for target in ("grips", *SIDES)},
-                "trigger_scenes": {side: self.trigger_scene(side) for side in SIDES}}
+        result = {"vibration": self.vibrations()}
+        if self.trigger_haptic:
+            result["trigger_scenes"] = {side: self.trigger_scene(side) for side in SIDES}
+        return result
 
     def trigger_scene(self, side):
         entry = self.motors.trigger(side)

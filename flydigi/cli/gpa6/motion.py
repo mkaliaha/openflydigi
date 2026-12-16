@@ -4,10 +4,8 @@
 
 """Motion mappings and analog response options."""
 import json
-import sys
 
-from ...codecs.gpa6 import edits, playback, profile, rules
-from .profile import mapping_config, report_write
+from .mapping import mapping_config
 from .session import Invocation
 
 
@@ -36,14 +34,12 @@ def mapping(job: Invocation) -> int:
         job.parser.error("off cannot be combined with mapping settings")
     feature = args.command.replace("-", "_")
 
-    def edit_feature(data):
-        config = profile.MappingConfig(data)
+    def edit_feature(config):
         if motion_module and (args.state is not None or changes):
             config.set_motion_mapping(feature, None if args.state == "off" else changes)
         elif not motion_module and args.state is not None:
             value = {"keep": False, "suppress": True, "default": None}[args.state]
             config.set_zone_suspend(args.control, args.side, value, layer=args.layer)
-        return config.blob
 
     config = mapping_config(job, edit_feature, require_v110=True)
     features = config.mapping_features()
@@ -61,8 +57,7 @@ def mapping(job: Invocation) -> int:
 def gyro(job: Invocation) -> int:
     args = job.args
 
-    def edit_gyro(data):
-        config = profile.MappingConfig(data)
+    def edit_gyro(config):
         keys = None
         if args.key is not None or args.key2 is not None:
             first, second = config.motion()["keys"]
@@ -75,10 +70,8 @@ def gyro(job: Invocation) -> int:
                for key in ("invert_x", "invert_y")})
         config.set_motion_curve(start=args.curve_start, end=args.curve_end,
                                 points=[] if args.clear_points else args.point)
-        return config.blob
 
     config = mapping_config(job, edit_gyro)
-    report_write(job)
     print(json.dumps({**config.motion(), "curve": config.motion_curve()}, indent=2))
     return 0
 
@@ -88,13 +81,8 @@ def response(job: Invocation) -> int:
     curve_edit = any(getattr(args, key) is not None for key in ("curve_start", "curve_end", "point")) or args.clear_points
     facade = ("preset", "center", "edge") if args.command == "stick" else ("zero", "end")
     facade_write = any(getattr(args, key) is not None for key in facade)
-    if args.point and args.clear_points:
-        parser.error("--point and --clear-points cannot be combined")
     if curve_edit and facade_write:
         parser.error("edit either exact curve coordinates or preset/deadzone/travel controls in one command")
-    protocol = job.device.protocol
-    build = rules.from_info(protocol.info())
-    policy = edits.EditPolicy(build, edits.Mode.COMMAND)
 
     def change_response(config):
         if args.command == "stick":
@@ -107,16 +95,7 @@ def response(job: Invocation) -> int:
         config.set_response_curve(args.command, args.side, start=args.curve_start,
             end=args.curve_end, points=[] if args.clear_points else args.point)
 
-    def edit_response(data):
-        config = profile.MappingConfig(data)
-        policy.apply_analog(config, change_response, previous=config)
-        return config.blob
-
-    config = mapping_config(job, edit_response, prepare_analog=True)
+    config = mapping_config(job, change_response, analog=True)
     result = config.stick(args.side) if args.command == "stick" else config.trigger_curve(args.side)
-    if build.measured:
-        for warning in playback.zone_playback_warnings(config, rules=build):
-            print(warning, file=sys.stderr)
-    report_write(job)
     print(json.dumps(result, indent=2))
     return 0

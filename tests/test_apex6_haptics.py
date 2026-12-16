@@ -295,74 +295,41 @@ class HapticTests(unittest.TestCase):
         self.assertNotEqual(run('--experimental','trigger-scene','left','--scene','sword','--frequency','3').returncode,0)
 
     def test_vibration_test_routes_same_device_and_stops_without_writes(self):
-        pad=captured_pad();values={evdev.ABS_Z:0,evdev.ABS_RZ:.3}
-        reader=SimpleNamespace(fileno=lambda: 17,abs={evdev.ABS_Z:1,evdev.ABS_RZ:1},axis=values.__getitem__)
-        reader.close=Mock();output=Mock()
-        with patch.object(evdev,'usb_device_of_hidraw',return_value='/selected/usb'), \
-             patch.object(evdev,'find_device',return_value=('/selected/event','gamepad')) as find, \
-             patch.object(evdev,'Reader',return_value=reader), \
-             patch.object(evdev,'input_belongs_to',return_value=True), \
-             patch.object(evdev_rumble,'RumbleOutput',return_value=output), \
-             patch.object(haptics.threading,'Thread'), \
-             patch.object(haptics.select,'select',return_value=([],[],[])):
-            with haptics.VibrationTest(pad) as test:
-                test._tick_output()
-                self.assertTrue(test.tick());output.play.assert_called_with(65535,65535,150)
-                test._tick_output();test._tick_output()
-                self.assertEqual(output.play.call_count,3,'right-only holds must refresh the effect')
-                values[evdev.ABS_RZ]=0
-                test._tick_output()
-                self.assertFalse(test.tick());output.stop.assert_called_once()
-                values[evdev.ABS_Z]=.3
-                test._tick_output()
-                values[evdev.ABS_RZ]=.3
-                test._tick_output()
-                values[evdev.ABS_Z]=0
-                test._tick_output()
-                self.assertEqual(output.play.call_count,6)
-                self.assertTrue(all(call.args==(65535,65535,150) for call in output.play.call_args_list))
-                values[evdev.ABS_RZ]=0
-                test._tick_output()
-                self.assertEqual(output.stop.call_count,2)
-            output.close.assert_called_once();reader.close.assert_called_once()
-            find.assert_called_with(axes=True,usb_root='/selected/usb',require_gamepad=True)
+        pad = captured_pad()
+        with vibration_handles() as (reader, output), patch.object(
+                evdev, "find_device", return_value=("/selected/event", "gamepad")) as find:
+            with haptics.ProfileVibrationTest(Apex6(pad, pad.uid), expected_slot=pad.slot,
+                                             stop=threading.Event()) as test:
+                for left, right in ((0, .3), (0, .3), (0, .3), (0, 0), (.3, 0), (.3, .3), (0, .3), (0, 0)):
+                    reader.axis = {evdev.ABS_Z: left, evdev.ABS_RZ: right}.__getitem__
+                    self.assertEqual(test.tick(), max(left, right) > .2)
+                self.assertEqual(output.play.call_count, 6)
+                self.assertTrue(all(call.args == (65535, 65535, 150) for call in output.play.call_args_list))
+                self.assertEqual(output.stop.call_count, 2)
+            output.close.assert_called_once()
+            reader.close.assert_called_once()
+            find.assert_called_with(axes=True, usb_root="/selected/usb", require_gamepad=True)
             output.require_gamepad_rumble.assert_called_once()
-        self.assertFalse(any(cmd in (0xa4,0x53,0x57) for cmd,_ in pad.history))
+        self.assertFalse(any(cmd in (0xa4, 0x53, 0x57) for cmd, _ in pad.history))
 
     def test_vibration_uses_no_status_queries_and_stops_on_disconnect(self):
-        import threading
-        pad=captured_pad()
-        state={'held':True}
-        refreshed=threading.Event();released=threading.Event()
-        reader=SimpleNamespace(fileno=lambda: 17,abs={evdev.ABS_Z:1,evdev.ABS_RZ:1},
-                               axis=lambda code:.3 if state['held'] else 0,close=Mock())
-        output=Mock()
-        def play(*args):
-            if output.play.call_count>=2:refreshed.set()
-        output.play.side_effect=play
-        output.stop.side_effect=released.set
-        with patch.object(evdev,'usb_device_of_hidraw',return_value='/selected/usb'), \
-             patch.object(evdev,'find_device',return_value=('/selected/event','gamepad')), \
-             patch.object(evdev,'Reader',return_value=reader), \
-             patch.object(evdev,'input_belongs_to',return_value=True), \
-             patch.object(evdev_rumble,'RumbleOutput',return_value=output), \
-             patch.object(haptics.select,'select',return_value=([],[],[])):
-            with haptics.VibrationTest(pad) as test:
-                self.assertTrue(refreshed.wait(2),'held effect must be refreshed independently')
+        pad = captured_pad()
+        with vibration_handles() as (reader, output):
+            with haptics.ProfileVibrationTest(Apex6(pad, pad.uid), expected_slot=pad.slot,
+                                             stop=threading.Event()) as test:
+                self.assertTrue(test.tick())
                 pad.history.clear()
                 self.assertTrue(test.tick())
-                state['held']=False
-                self.assertTrue(released.wait(2),'release must stop output without a HID query')
+                reader.axis = lambda code: 0
                 self.assertFalse(test.tick())
+                output.stop.assert_called_once()
                 pad.change_profile(1)
                 self.assertFalse(test.tick())
                 self.assertFalse(pad.history)
-                pad.present=False
-                test._worker.join(2)
-                with self.assertRaisesRegex(OSError, 'disconnected'):
+                pad.present = False
+                with self.assertRaisesRegex(OSError, "disconnected"):
                     test.tick()
-                self.assertGreaterEqual(output.play.call_count,2)
-            self.assertFalse(test._worker.is_alive())
+                self.assertEqual(output.play.call_count, 2)
             output.close.assert_called_once()
 
     def test_desktop_vibration_rechecks_before_each_hold_and_skips_active_queries(self):
@@ -420,50 +387,26 @@ class HapticTests(unittest.TestCase):
                 output.play.assert_not_called()
                 output.close.assert_called_once()
 
-    def test_background_output_error_reaches_owner_and_closes_resources(self):
-        import threading
-        pad=captured_pad();failed=threading.Event()
-        def fail(*args):failed.set();raise OSError('output disconnected')
-        with vibration_handles() as (reader, output):
-            output.play.side_effect=fail
-            with self.assertRaisesRegex(OSError,'output disconnected'):
-                with haptics.VibrationTest(pad) as test:
-                    self.assertTrue(failed.wait(2))
-                    test._worker.join(2)
-                    test.tick()
-            output.close.assert_called_once();reader.close.assert_called_once()
-
-    def test_vibration_reports_failure_after_last_tick_on_context_exit(self):
-        import threading
-        for failing in ('play', 'stop'):
+    def test_vibration_reports_play_and_stop_failures_and_closes_resources(self):
+        for failing in ("play", "stop"):
+            pad = captured_pad()
             with self.subTest(failing=failing), vibration_handles() as (reader, output):
-                playing, release = threading.Event(), threading.Event()
-
-                def play(*args):
-                    playing.set()
-                    if not release.wait(2):
-                        raise TimeoutError('owner did not release play')
-                    if failing == 'play':
-                        raise OSError('late play failure')
-
-                output.play.side_effect = play
-                if failing == 'stop':
-                    output.stop.side_effect = OSError('late stop failure')
-                with self.assertRaisesRegex(OSError, f'late {failing} failure'):
-                    with haptics.VibrationTest(captured_pad()) as test:
-                        self.assertTrue(playing.wait(2))
+                getattr(output, failing).side_effect = OSError(f"{failing} failure")
+                with self.assertRaisesRegex(OSError, f"{failing} failure"):
+                    with haptics.ProfileVibrationTest(Apex6(pad, pad.uid), expected_slot=pad.slot,
+                                                     stop=threading.Event()) as test:
                         test.tick()
-                        release.set()
-                self.assertFalse(test._worker.is_alive())
                 output.close.assert_called_once()
                 reader.close.assert_called_once()
 
     def test_vibration_shutdown_preserves_owner_error(self):
+        pad = captured_pad()
         with vibration_handles() as (reader, output):
-            output.stop.side_effect = OSError('late stop failure')
-            with self.assertRaisesRegex(ValueError, 'owner failure'):
-                with haptics.VibrationTest(captured_pad()):
-                    raise ValueError('owner failure')
+            output.stop.side_effect = OSError("late stop failure")
+            with self.assertRaisesRegex(ValueError, "owner failure"):
+                with haptics.ProfileVibrationTest(Apex6(pad, pad.uid), expected_slot=pad.slot,
+                                                 stop=threading.Event()):
+                    raise ValueError("owner failure")
             output.close.assert_called_once()
             reader.close.assert_called_once()
 

@@ -5,158 +5,27 @@
 from __future__ import annotations
 
 import argparse
-from abc import ABC, abstractmethod
-from contextlib import ExitStack
-from dataclasses import dataclass, replace
-from functools import cached_property
+from dataclasses import replace
 import json
 import os
-from pathlib import Path
 import sys
 from threading import Event
-from typing import Any, ClassVar, Generic
 
-from .. import device, identity
-from ..application.gpa6_edit import Draft as C, edited
-from ..application.gpa6_profiles import BatchWrite, FactoryReset, plan_active
-from ..application.restore import preview
-from ..application.settings import SettingChange, set_settings
-from ..codecs.gpa6 import rules
-from ..codecs.gpa6.wire import ReloadRequired
-from ..domain.devices import Driver
-from ..domain.gpa6_profile import Snapshot
-from ..drivers.gpa6_pad import Gpa6Pad
-from ..drivers.settings import ProfileSettings
-from ..runtime.gpa6_reset import reset_and_read
-from ..storage.catalog import Catalog, Publisher, reviewed_loader
-from .common import Command, Context, Effect, register, resolve, run
-from .gpa6_edits import read_edits, register_edits, show
-from .gpa6_options import check_guards, expected_slot, write_options, zero_based_guard
+from ...application.gpa6_edit import Draft as C, edited
+from ...application.gpa6_profiles import FactoryReset, plan_active
+from ...application.restore import preview
+from ...application.settings import SettingChange, set_settings
+from ...codecs.gpa6 import rules
+from ...codecs.gpa6.profiles import ProfileConfig
+from ...domain.devices import Driver
+from ...drivers.settings import ProfileSettings
+from ...runtime.gpa6_reset import reset_and_read
+from ...storage.catalog import reviewed_loader
+from ..common import Effect, register
+from .edits import read_edits, register_edits, show
 from .library import backup_entry, register_library
-
-
-def run_profiles(argv: list[str] | None, context: Context | None, command: Command, *,
-                 errors: tuple[type[Exception], ...] = ()) -> int:
-    return run(argv, context, command, interrupt=130,
-               errors=(device.DeviceNotFound, device.DeviceBusy, identity.WrongDevice, OSError, ValueError, *errors))
-
-
-@dataclass(frozen=True)
-class Invocation(ABC, Generic[C]):
-    """Open lazily, after effect checks and external document decoding.
-
-    The adapters bind the permitted transport and existing public output
-    for each command. Offline files never select a pad.
-    """
-    parser: argparse.ArgumentParser
-    args: argparse.Namespace
-    context: Context
-    effect: Effect
-    cleanup: ExitStack
-
-    driver: ClassVar[Driver]
-    require_origin: ClassVar[bool]
-    full_by_default: ClassVar[bool]
-
-    @staticmethod
-    def file_options(backup: argparse.ArgumentParser, restore: argparse.ArgumentParser,
-                     slot: argparse.ArgumentParser) -> None:
-        """Register optional paths and output controls supported by this entry point."""
-
-    @abstractmethod
-    def open_pad(self) -> Gpa6Pad[C]: ...
-
-    def batch(self, current: C, wanted: C, *, edit_globals: bool) -> BatchWrite:
-        return BatchWrite(current.freeze(), wanted.freeze(), save=self.save, edit_globals=edit_globals)
-
-    def write_config(self, request: BatchWrite) -> C:
-        return self.pad.write_editor(request, publish_recovery=self.publish_recovery)
-
-    def save_current(self, current: C) -> C:
-        return self.write_config(self.batch(current, current, edit_globals=False))
-
-    @abstractmethod
-    def exported(self, snapshot: Snapshot, *, full: bool) -> None: ...
-
-    @abstractmethod
-    def selected(self, slot: int, *, unchanged: bool) -> None: ...
-
-    @abstractmethod
-    def saved(self, config: C) -> None: ...
-
-    @cached_property
-    def pad(self) -> Gpa6Pad[C]:
-        if self.effect in (Effect.OFFLINE, Effect.FILE):
-            raise ValueError("An offline command cannot open a controller")
-        pad = self.open_pad()
-        if pad.driver is not self.driver:
-            raise ValueError("Selected controller does not match the requested driver")
-        return pad
-
-    @cached_property
-    def catalog(self) -> Catalog:
-        return Catalog(self.driver, getattr(self.args, "directory", None))
-
-    @property
-    def expected_slot(self) -> int | None:
-        return expected_slot(self.args)
-
-    @property
-    def save(self) -> bool:
-        return self.effect is Effect.SAVE
-
-    @property
-    def full(self) -> bool:
-        return self.args.full or (self.full_by_default and not self.args.profile_only)
-
-    def active(self, *, verify_global: bool = False) -> C:
-        current = self.pad.read(verify_global=verify_global)
-        slot = current.active_slot()
-        if self.expected_slot is not None and slot != self.expected_slot:
-            raise ReloadRequired(f"expected slot {self.expected_slot + 1}, found slot {slot + 1}. "
-                                 "No slot switch sent.")
-        return current
-
-    @cached_property
-    def recovery(self) -> Publisher:
-        operation = "restore" if self.args.command in ("library", "restore") else (
-            "switch" if self.args.command == "slot" else "edit")
-        return self.catalog.publisher(operation, path=self.args.recovery)
-
-    def publish_recovery(self, before: C) -> Path:
-        """Only the driver calls this, under its claim and before dispatch."""
-        path = self.recovery(before)
-        label = "Recovery profile" if getattr(self.args, "restore_json", False) else "Recovery copy"
-        print(f"{label}: {path}", file=sys.stderr, flush=True)
-        return path
-
-    @classmethod
-    def command(cls, parser: argparse.ArgumentParser, argv: list[str], context: Context) -> int:
-        args = parser.parse_args(argv)
-        effect = resolve(parser, args)
-        check_guards(parser, args, effect)
-        if effect in (Effect.SELECT, Effect.WRITE, Effect.SAVE, Effect.LIVE):
-            consent = getattr(args, "experimental", False)
-            if cls.require_origin and (expected_slot(args) is None or not consent):
-                parser.error("Configuration changes require --from-slot and --yes")
-            if not consent:
-                parser.error("configuration writes and grip output require --experimental")
-        if effect is Effect.FACTORY_RESET or (cls.require_origin and effect not in (Effect.OFFLINE, Effect.FILE)):
-            args.device = (args.device or "").strip()
-            if not args.device:
-                parser.error("--device needs a selector")
-        try:
-            with ExitStack() as cleanup:
-                return args.handler(cls(parser, args, context, effect, cleanup))
-        except KeyboardInterrupt:
-            if effect is Effect.LIVE:
-                return 0
-            if effect is Effect.FACTORY_RESET:
-                print("Interrupted. Factory Reset unverified. Reconnect and reload. Do not repeat the reset.",
-                      file=sys.stderr)
-            elif effect in (Effect.WRITE, Effect.SAVE, Effect.SELECT):
-                print("Interrupted. Controller changes are unconfirmed. Verify before retrying.", file=sys.stderr)
-            return 130
+from .options import write_options, zero_based_guard
+from .session import Invocation, ProfileOptions
 
 
 def report_verified(save: bool) -> None:
@@ -223,7 +92,11 @@ def save(job: Invocation[C]) -> int:
     current = job.active()
     for issue in current.issues_for(rules.from_info(current.source)):
         print(issue.message, file=sys.stderr)
-    job.saved(job.save_current(current))
+    result = job.save_current(current)
+    if job.driver is Driver.APEX6:
+        print(f"Profile {result.active_slot() + 1} save acknowledged")
+    else:
+        report_verified(True)
     return 0
 
 
@@ -232,11 +105,18 @@ def switch(job: Invocation[C]) -> int:
     # A guarded switch reviews the entire outgoing slot, including RAM 1.
     # An unguarded switch captures it once inside the driver's claim.
     review = job.active().freeze() if job.expected_slot is not None else None
-    if job.require_origin and job.expected_slot != destination:
+    unchanged = job.expected_slot == destination
+    if job.driver is Driver.VADER5 and not unchanged:
         print("Switching can persist pending edits.", file=sys.stderr)
     selected = job.pad.switch(destination, expected_config=review, expected_slot=job.expected_slot,
                               publish_recovery=job.publish_recovery)
-    job.selected(selected.active_slot(), unchanged=job.expected_slot == destination)
+    number = selected.active_slot() + 1
+    if job.driver is Driver.APEX6:
+        print(f"Selected profile {number}")
+    elif unchanged:
+        print(f"Profile {number} is already active. No changes sent.")
+    else:
+        print(f"Verified active profile {number}.")
     return 0
 
 
@@ -250,7 +130,13 @@ def backup(job: Invocation[C]) -> int:
     if args.name:
         snapshot = replace(snapshot, name=args.name)
     job.catalog.export(args.output, snapshot, full=job.full)
-    job.exported(snapshot, full=job.full)
+    if job.driver is Driver.APEX6:
+        config = ProfileConfig.thaw(snapshot)
+        print(json.dumps({"exported": args.output, **config.describe()}, indent=2, ensure_ascii=False))
+    elif job.full:
+        print(f"Backed up {snapshot.uid} slot {snapshot.source()['slot'] + 1} and global settings to {args.output}")
+    else:
+        print(f"Exported profile {snapshot.source()['slot'] + 1} without global settings to {args.output}")
     return 0
 
 
@@ -280,22 +166,22 @@ def restore(job: Invocation[C]) -> int:
     return 0
 
 
-def register_profiles(commands: argparse._SubParsersAction, session: type[Invocation[Any]]) -> None:
+def register_profiles(commands: argparse._SubParsersAction, driver: Driver) -> None:
     """One grammar with legacy aliases and file-scope defaults set by each entry point."""
-    required = session.require_origin
+    required = driver is Driver.VADER5
 
     def write(item: argparse.ArgumentParser, *, alias: bool = True) -> None:
-        write_options(item, require_slot=required, require_consent=required, slot_alias=alias and required)
+        write_options(item, required=required, slot_alias=alias and required)
 
     def scope(item: argparse.ArgumentParser) -> None:
         choices = item.add_mutually_exclusive_group()
         choices.add_argument("--full", action="store_true", help="include global settings for this exact pad and slot"
-                             + (" (default)" if session.full_by_default else ""))
+                             + (" (default)" if required else ""))
         choices.add_argument("--profile-only", action="store_true", help="portable profile without global settings"
-                             + ("" if session.full_by_default else " (default)"))
+                             + ("" if required else " (default)"))
 
     def put(item: argparse.ArgumentParser) -> None:
-        register(item, restore, lambda args: Effect.SAVE if args.save else Effect.WRITE)
+        register(item, restore, ProfileOptions())
         item.add_argument("--save", action="store_true", help="also save the active slot after verified edits")
         write(item)
         if not required:
@@ -325,8 +211,11 @@ def register_profiles(commands: argparse._SubParsersAction, session: type[Invoca
     load.add_argument("input", help="backup file or portable profile with --profile-only")
     put(load)
     scope(load)
-    load.set_defaults(restore_json=False)
-    session.file_options(capture, load, slot)
+    load.set_defaults(restore_json=not required)
+    if not required:
+        capture.add_argument("--name", help="local profile name")
+        for command in (load, slot):
+            command.add_argument("--directory", help="library directory for the automatic recovery copy")
     packages = commands.add_parser("library", allow_abbrev=False,
                                    help="local portable profiles (offline except backup/restore)")
     packages.add_argument("--directory", help="override the local profile directory")

@@ -6,12 +6,11 @@ from __future__ import annotations
 
 import argparse
 import json
-from typing import Any
 
-from ..domain.gpa6_profile import Snapshot
-from ..storage.catalog import Catalog
-from ..storage.gpa6_packages import Library
-from .common import Effect, register
+from ...domain.gpa6_profile import Snapshot
+from ...storage.catalog import Catalog
+from ..common import Effect, register
+from .session import Invocation
 
 
 def backup_entry(catalog: Catalog, current: Snapshot, *, name: str | None) -> int:
@@ -20,38 +19,36 @@ def backup_entry(catalog: Catalog, current: Snapshot, *, name: str | None) -> in
     return 0
 
 
+def list_profiles(job: Invocation) -> int:
+    print(json.dumps(job.catalog.library.list(), indent=2, ensure_ascii=False))
+    return 0
+
+
+def show(job: Invocation) -> int:
+    print(job.catalog.library.portable_bytes(job.args.id).decode(), end="")
+    return 0
+
+
+def import_profile(job: Invocation) -> int:
+    entry = job.catalog.library.import_file(job.args.input, name=job.args.name)
+    print(json.dumps({"id": entry}))
+    return 0
+
+
+def export(job: Invocation) -> int:
+    job.catalog.library.export(job.args.id, job.args.output)
+    print(json.dumps({"exported": job.args.output}))
+    return 0
+
+
+def remove(job: Invocation) -> int:
+    job.catalog.library.remove(job.args.id)
+    print(json.dumps({"removed": job.args.id}))
+    return 0
+
+
 def register_library(commands: argparse._SubParsersAction) -> None:
     """Library files are accessible without discovery, selector or controller handle."""
-    def open_library(invocation: Any) -> tuple[argparse.Namespace, Library]:
-        return invocation.args, invocation.catalog.library
-
-    def list_profiles(invocation: Any) -> int:
-        _, library = open_library(invocation)
-        print(json.dumps(library.list(), indent=2, ensure_ascii=False))
-        return 0
-
-    def show(invocation: Any) -> int:
-        args, library = open_library(invocation)
-        print(library.portable_bytes(args.id).decode(), end="")
-        return 0
-
-    def import_profile(invocation: Any) -> int:
-        args, library = open_library(invocation)
-        print(json.dumps({"id": library.import_file(args.input, name=args.name)}))
-        return 0
-
-    def export(invocation: Any) -> int:
-        args, library = open_library(invocation)
-        library.export(args.id, args.output)
-        print(json.dumps({"exported": args.output}))
-        return 0
-
-    def remove(invocation: Any) -> int:
-        args, library = open_library(invocation)
-        library.remove(args.id)
-        print(json.dumps({"removed": args.id}))
-        return 0
-
     register(commands.add_parser("list", help="list profiles and any invalid entries"),
              list_profiles, Effect.OFFLINE)
     for action, handler, effect in (("show", show, Effect.OFFLINE), ("remove", remove, Effect.FILE),

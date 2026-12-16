@@ -15,7 +15,7 @@ from ... import device, ds5_session, gpa6, identity, registry, waveform, xhaptic
 from ...runtime.playback import control
 from ...drivers import bus
 from ...host.commands import RENDERER
-from .session import Invocation
+from ..gpa6.session import Invocation
 
 
 def fusion_options(args, parser, root):
@@ -73,7 +73,7 @@ def forza(job: Invocation) -> int:
         parser.error("forza-play requires --experimental and --device uid:FULL_UUID")
     if args.reconnect or not 1 <= args.port <= 65535:
         parser.error("forza-play requires a port in 1..65535 and does not support --reconnect")
-    ctrl, uid, protocol = job.device.handle, job.device.uid, job.device.protocol
+    ctrl, uid, protocol = job.pad.ctrl, job.pad.uid, job.pad.reader
     from flydigi import xhaptics_presets, xhaptics_racing
     binary = job.context.root / "bin" / RENDERER
     profile = xhaptics_presets.directory() / "racing" / (args.game + ".json")
@@ -111,7 +111,7 @@ def fusion(job: Invocation) -> int:
             parser.error("live Fusion reads input from the selected controller")
     if args.reconnect:
         parser.error("Fusion sessions do not support --reconnect")
-    ctrl, uid = job.device.handle, job.device.uid
+    ctrl, uid = job.pad.ctrl, job.pad.uid
     playback = dict(path=ctrl.path, game=args.profile or "default", stream=args.stream)
     with ds5_session.claim("uid:" + uid, route=ds5_session.APEX6, playback=playback) as publish, \
             control("uid:" + uid, getattr(args, "diagnostics", None),
