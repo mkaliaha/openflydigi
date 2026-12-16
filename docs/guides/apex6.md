@@ -2,12 +2,17 @@
 
 [Desktop profiles](#desktop-profiles-and-settings) · [Backup and restore](#apex-6-command-line) · [Game haptics](#game-haptics) · [Screen uploads](#apex-6-screen-uploads)
 
-**Experimental support.** [Hardware checks](../../PROGRESS.md#apex-6-validation)
-cover the standard Pro on USB and receiver with firmware 9.0.6.8 and on
-the receiver with 9.0.8.6. The standard Pro, Phantom Blade Zero and
-Zenless Zone Zero (ZZZ) editions use the same controls and firmware rules.
-The app shows the edition name and keeps its DeviceType in backups.
-Base Apex 6 playback and the ZZZ edition still need hardware testing.
+**Experimental support.** The standard Apex 6 Pro, Phantom Blade Zero (PBZ)
+and Zenless Zone Zero (ZZZ) editions use the same controls and firmware
+rules. The app shows the edition name and keeps its DeviceType in backups.
+Each edition has its own [stock LCD animation](#apex-6-screen-uploads).
+
+[Hardware checks](../../PROGRESS.md#apex-6-validation) cover the standard
+Pro on USB and receiver with firmware 9.0.6.8 and on the receiver with
+9.0.8.6. Both special editions passed simulation tests.
+[Wired PBZ testing on 9.0.4.1](https://github.com/mkaliaha/openflydigi/issues/2)
+confirmed grip playback but reported errors when stopping it. Base Apex 6
+playback and ZZZ hardware tests are pending.
 
 The app requires a known HID layout and a supported motor map for profile
 editing. Only models that report linear grips support
@@ -140,11 +145,11 @@ tools/flydigi-apex6 --device uid:YOUR_UUID show
 tools/flydigi-apex6 --device uid:YOUR_UUID backup original.json --full
 ~~~
 
-For the **Zenless Zone Zero edition**, `info` should report `device_type` 153.
-To help [verify this edition](https://github.com/mkaliaha/openflydigi/issues/21),
-report the firmware shown by `list`, the `features_raw` and `format_versions`
-values from `info`, and whether `show` reads the profile. Keep the UUID,
-MAC address and backup private.
+Check `device_type` in `info` for **152** on Phantom Blade Zero or **153**
+on Zenless Zone Zero. When [reporting results](https://github.com/mkaliaha/openflydigi/issues)
+for either edition, include the firmware shown by `list`, the `features_raw`
+and `format_versions` values from `info`, and whether `show` reads the
+profile. Keep the UUID, MAC address and backup private.
 
 A **full backup** includes the active slot’s mapping, lighting, motors and
 the global settings shared by all four slots. Use `restore --full` with
@@ -185,9 +190,8 @@ trigger response, grip attenuation and recovery after playback.
 
 ## Apex 6 screen uploads
 
-Select a wired controller and open **Screen**. Choose a picture or animation, adjust
-its crop and timing, then choose **Send to the pad**. To restore a supplied stock
-resource, choose **Choose stock file…**, preview it, then choose **Restore stock image**.
+Select a wired controller and open **Screen**. Choose a picture or animation,
+adjust its crop and timing, then choose **Send to the pad**.
 
 **An upload replaces the stored animation.** The controller cannot export it,
 and even a full backup excludes it. Keep your original file. For a stock
@@ -196,15 +200,33 @@ restore, download the file for your edition from Flydigi.
 | Controller | Stock LCD animation |
 |---|---|
 | Apex 6 (149) and standard Apex 6 Pro (150) | [Standard animation, 137 frames](https://space_station.flydigi.com/assets/default_screen_image_149-CKZaevgU.bin) |
+| Apex 6 Pro Phantom Blade Zero (152) | [PBZ animation, 11 frames](https://space_station.flydigi.com/assets/default_screen_image_152-DseUPZv5.bin) |
 | Apex 6 Pro Zenless Zone Zero (153) | [ZZZ animation, 109 frames](https://space_station.flydigi.com/assets/default_screen_image_153-jnkQHoFE.bin) |
 
-See the [file checksums](../protocol/waveforms.md#screen-upload-compatibility-with-apex-5).
-In the CLI examples, replace `STOCK_FILE.bin` with the downloaded filename.
+To restore the animation, use **Choose stock file…**. Set **Milliseconds
+per frame** to **40** to match Flydigi Space Station. OpenFlydigi defaults
+to 100 ms. Preview the animation, then choose **Restore stock image**.
+
+For a CLI restore, replace `STOCK_FILE.bin` with the downloaded filename.
+Check the frames offline and compare the file’s SHA-256 with the
+[recorded checksums](../protocol/waveforms.md#stock-lcd-animations).
+
+~~~bash
+tools/flydigi-screen check STOCK_FILE.bin
+sha256sum STOCK_FILE.bin
+~~~
+
+If both checks pass, send the stock file to the selected pad.
+
+~~~bash
+tools/flydigi-screen send STOCK_FILE.bin --interval 40 --restore-default --experimental-apex6 --device uid:YOUR_UUID
+~~~
+
+For a custom picture or animation, use `show` or `animate`.
 
 ~~~bash
 tools/flydigi-screen show picture.png --experimental-apex6 --device uid:YOUR_UUID
 tools/flydigi-screen animate animation.gif --interval 100 --experimental-apex6 --device uid:YOUR_UUID
-tools/flydigi-screen send STOCK_FILE.bin --restore-default --experimental-apex6 --device uid:YOUR_UUID
 ~~~
 
 Apex 6 accepts 1–150 frames and frame intervals of 1–2500 ms, rounded to
@@ -224,10 +246,11 @@ use the same `ffaa:5555` bootloader IDs, and this mode cannot report the
 controller UUID. `--restore-default` marks the supplied file as stock.
 You must supply the file yourself.
 
-Still-image, two-frame animation and stock-restore uploads were verified on
-Apex 6 Pro firmware 9.0.6.8, with display output confirmed and the original
-configuration preserved. The 137-frame stock upload took about four minutes,
-followed by synchronization/restart. Other variants remain experimental.
+On the standard Apex 6 Pro with firmware 9.0.6.8, a still image, a two-frame
+animation and the stock animation all displayed correctly and preserved the
+original configuration. The 137-frame stock upload took about four minutes,
+followed by synchronization and restart. The PBZ and ZZZ files passed
+offline checks. Restoring them on the respective pads still needs testing.
 
 The app does not edit LCD animation or status-bar flags or Apex 6 nicknames.
 Legacy Apex 5 commands refuse Apex 6 controllers. See [Apex 6 findings](../research/apex6.md)
