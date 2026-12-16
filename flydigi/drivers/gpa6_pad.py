@@ -6,7 +6,6 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from contextlib import contextmanager
-from datetime import datetime, timezone
 from threading import Event
 from typing import Any, Callable, Generic, Iterator, TypeVar, final
 
@@ -88,16 +87,7 @@ class _Selection(gpa6.Protocol):
     def select_profile(self, slot: int, before: Snapshot) -> dict[int, bytes]:
         """One A3 per block. The first query also confirms deferred activation."""
         _, settings = self._select_and_confirm(slot, before.slot, first_ram=1)
-        cached = before.blocks()
-        # RAM 1 shares its payload across profiles. Its header names the active slot.
-        cached[1] = bytes((1, slot)) + cached[1][2:]
-        blocks = {}
-        for ram_id in RAM_BLOCKS:
-            fingerprint = settings if ram_id == 1 else self.ram_info(ram_id)
-            if fingerprint[0] != slot:
-                raise gpa6.ReloadRequired("Active slot changed during profile read")
-            blocks[ram_id] = self.read_queried_ram(ram_id, fingerprint, cached=cached[ram_id])
-        return blocks
+        return gpa6_capture.read_profile_blocks(self, settings, before)
 
 
 class Gpa6Pad(ABC, Generic[C]):
@@ -207,6 +197,20 @@ class Gpa6Pad(ABC, Generic[C]):
         return self.from_snapshot(capture)
 
     @final
+    def read_backup(self, baseline: Snapshot | None, *, verify_global: bool = False) -> C:
+        """Back up live RAM, using the last controller review only as a byte cache."""
+        if self.connection is None:
+            return self.read(verify_global=verify_global)
+        with self.ctrl.claim(timeout=0):
+            reader = self.connection.reader(self.ctrl, self.driver, self.uid)
+            settings = reader.protocol.ram_info(1)
+            blocks = gpa6_capture.read_profile_blocks(reader.protocol, settings, baseline)
+            self.ctrl.check_connected()
+            if verify_global:
+                global_config(blocks[1], reader.versions[0], slot=settings[0])
+            return self.config_type.from_active(blocks, reader.source(settings[0], mock=bus.is_mock(self.ctrl.path)))
+
+    @final
     def write_editor(self, edit: EditorWrite | BatchWrite, *, publish_recovery: Callable[[C], object] | None = None,
                      check_cancelled: Check | None = None, cancelled: Event | None = None,
                      dispatched: Event | None = None) -> C:
@@ -281,8 +285,51 @@ class Gpa6Pad(ABC, Generic[C]):
             # Even a no-op must verify the exact file and destination.
             return review.verify(load(package.path), before)
 
+        if self.connection is not None and not review.plan.save:
+            check = gpa6_write.cancellation(check_cancelled, cancelled)
+            with self.ctrl.claim(timeout=0):
+                return self._restore_reviewed(review.plan.before, prepare, publish, check, dispatched)
         result = self._write(prepare, publish_recovery=publish, check_cancelled=check_cancelled,
                              cancelled=cancelled, dispatched=dispatched)
+        return result.freeze()
+
+    def _restore_reviewed(self, baseline: Snapshot, prepare: Callable[[Snapshot], Plan],
+                          publish: Callable[[C], None], check: Check, dispatched: Event | None) -> Snapshot:
+        """Verify the reviewed bytes before recovery, then use the desktop write journal."""
+        assert self.connection is not None
+        slot = baseline.slot
+        initial = baseline.blocks()
+        if slot is None or initial.keys() != RAM_BLOCKS.keys():
+            raise ValueError("Restore requires a complete active profile")
+        check()
+        reader = self.connection.reader(self.ctrl, self.driver, self.uid, refresh_build=True)
+        resolve_target(self.connection.target.observation, Operation.RESTORE)
+        try:
+            gpa6_write.check_ram(reader.protocol, slot, initial)
+        except gpa6.ReloadRequired as exc:
+            raise gpa6.ReloadRequired(f"The controller or profile changed before restore. {exc}") from exc
+        origin = reader.source(slot, mock=bus.is_mock(self.ctrl.path))
+        before = self.config_type.from_active(initial, origin)
+        plan = prepare(before.freeze())
+        self.ctrl.check_connected()
+        if not plan.steps:
+            return plan.before
+
+        expected = plan.wanted.blocks()
+        result = self.config_type.from_active(expected, origin)
+        editor = self._editor(check_cancelled=check, dispatched=dispatched)
+        editor.bind_review(origin)
+        check()
+        publish(before)
+        editor.apply_steps(initial, plan.steps)
+        # The journal just verified the last block. Check the rest without
+        # downloading them again or rolling back a completed restore.
+        try:
+            remaining = {ram: data for ram, data in expected.items() if ram != plan.steps[-1].ram}
+            gpa6_write.check_ram(editor, slot, remaining)
+            self.ctrl.check_connected()
+        except Exception as exc:
+            raise gpa6.ReloadRequired(f"Write verification failed. Reload before continuing. {exc}") from exc
         return result.freeze()
 
     @final
@@ -412,8 +459,7 @@ class Gpa6Pad(ABC, Generic[C]):
             blocks = protocol.select_profile(slot, before)
             self.ctrl.check_connected()
             global_config(blocks[1], reader.versions[0], slot=slot)
-            origin.update(slot=slot, captured_at=datetime.now(timezone.utc).isoformat())
-            return self.config_type.from_active(blocks, origin)
+            return self.config_type.from_active(blocks, reader.source(slot, mock=bus.is_mock(self.ctrl.path)))
 
     @contextmanager
     def _selection(self, slot: int, check_cancelled: Check | None, dispatched: Event | None,

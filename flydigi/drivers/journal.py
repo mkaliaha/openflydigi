@@ -130,9 +130,9 @@ def write_profile_steps(protocol, initial, steps, *, save=False):
             expected = {**prior, ram: new}
             write(ram, selector, prior, expected)
             if protocol.cached_review:
-                # A4 checks its own result. Area-0 trigger changes use a
-                # separate command and need a fingerprint of RAM 6.
-                if ram == 6:
+                # A4 verifies the upload. A0 and trigger commands need
+                # a separate fingerprint of the changed block.
+                if ram in (1, 6):
                     check_ram(protocol, slot, {ram: new})
                 verified_ram = ram
             else:

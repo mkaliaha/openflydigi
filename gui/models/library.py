@@ -71,8 +71,9 @@ class LibraryModel(QObject):
 
     @Slot(str, int, str)
     def backup(self, selector, slot, name):
-        if not self.busy and self._destination(selector, slot) is not None:
-            self._start(Backup(slot, name=name.strip()))
+        destination = self._destination(selector, slot)
+        if not self.busy and destination is not None:
+            self._start(Backup(slot, name=name.strip(), baseline=destination))
 
     def _start(self, operation):
         self._pending = operation

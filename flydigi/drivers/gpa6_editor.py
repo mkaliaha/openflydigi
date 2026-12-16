@@ -134,11 +134,11 @@ class Gpa6Editor(gpa6.Protocol):
         self.ctrl.check_connected()
         self._slot_checked = True
 
-    def check_trigger(self):
+    def check_direct_write(self):
         if self.cached_review and self._expected_blocks is not None:
             self._check_reviewed_ram(self._expected_blocks)
         else:
-            super().check_trigger()
+            super().check_direct_write()
 
     def check_commit(self, ram_id, expected, previous_mapping, *, reviewed):
         if self.rules.verify_staged and self._expected_blocks is not None:

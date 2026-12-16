@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 from test_apex6_gui import App, MockBusTests, QUrl, mock, until
 from test_gpa6_family import VARIANTS
+from flydigi.storage.catalog import Catalog
 from flydigi.storage.gpa6_packages import Backup
 
 
@@ -39,9 +40,13 @@ class DesktopEdits(MockBusTests):
         owner.chooseFile(owner.revision, url, False)
         until(lambda: not owner.busy)
         self.assertTrue(path.is_file())
+        queries = [(0xa3, bytes((1, ram))) for ram in (1, 4, 5, 6)]
+        self.assertCountEqual(pad.history, queries)
+        pad.history.clear()
         catalog.backup(catalog.epoch, "Portable")
         until(lambda: not catalog.busy)
         entry = next(row["id"] for row in catalog.entries if row.get("name") == "Portable")
+        self.assertCountEqual(pad.history, queries)
 
         pad.global_data[5] = 22
         owner.reload(owner.revision)
@@ -61,6 +66,11 @@ class DesktopEdits(MockBusTests):
         self.assertEqual(pad.global_data[5], 22)
         self.assertFalse(any(c in (0xa0, 0xa2, 0xa7) for c, _ in pad.history))
         self.assertTrue(owner.saveNeeded)
+        chunks = (len(before.block(5)) + 15) // 16
+        self.assertEqual(len(pad.history), 17 + chunks)
+        self.assertEqual(sum(cmd == 0xa4 for cmd, _ in pad.history), 2 + chunks)
+        self.assertFalse(any(cmd == 4 or cmd == 0xa3 and not body[0] for cmd, body in pad.history))
+        pad.history.clear()
 
         owner.chooseFile(owner.revision, url, True)
         until(lambda: not owner.busy)
@@ -82,6 +92,8 @@ class DesktopEdits(MockBusTests):
         self.assertEqual(pad.global_data[5], 31)
         self.assertTrue(owner.session.baseline.same_baseline(before))
         self.assertEqual(sum(cmd == 0xa0 for cmd, _ in pad.history), 1)
+        self.assertEqual(len(pad.history), 15)
+        self.assertFalse(any(cmd == 4 or cmd == 0xa3 and not body[0] for cmd, body in pad.history))
         self.assertFalse(owner.restoring)
         self.assertTrue(owner.saveNeeded)
         nav.proceed(nav.requestGpa6Write(owner, False, True))
@@ -97,6 +109,20 @@ class DesktopEdits(MockBusTests):
 
     def test_vader_backups(self):
         self.check_backups(VARIANTS[2])
+
+    def test_backup_fetches_only_changed_ram_and_excludes_unsent_edits(self):
+        _, pad, owner = self.reset_controller(VARIANTS[1])
+        path = self.bus.with_name("live.json")
+        owner.profile.buttons.addAction()
+        self.assertTrue(owner.profileDirty)
+        pad.global_data[5] = 22
+        owner.chooseFile(owner.revision, QUrl.fromLocalFile(str(path)), False)
+        until(lambda: not owner.busy)
+        saved = Catalog(owner.driver).load_backup(path).contents
+        self.assertEqual(saved.blocks(), {ram: pad.ram(ram) for ram in (1, 4, 5, 6)})
+        self.assertTrue(owner.profileDirty)
+        self.assertEqual([body[1] for cmd, body in pad.history if cmd == 0xa3 and not body[0]], [1] * 6)
+        self.assertEqual(len(pad.history), 10)
 
     def check_reset(self, spec):
         app, ctrl, owner = self.reset_controller(spec)

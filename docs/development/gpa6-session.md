@@ -13,9 +13,9 @@ cross the worker boundary. The editors modify private copies.
 The [receiver pairs one-to-one](controller-families.md#receiver-pairing-and-connection-lifetime).
 The desktop verifies the full UUID, model, firmware and formats when opening
 the selected interface. It checks the original file descriptor for disconnects
-locally. Reload refreshes the build and formats. Reopening the interface
-always requires a new identity check. Restore and Factory Reset also
-verify their destination independently.
+locally. Reload and restore refresh the build and formats on this handle.
+Reopening the interface always requires a new identity check. Factory
+Reset verifies its destination independently.
 
 ## What a write can change
 
@@ -30,6 +30,7 @@ review because a forced write or slot selection can persist them.
 | Save profile | Mapping and supported motor changes. Keep the reviewed lighting. |
 | Force write from either editor | After submitting that editor's changes, request A7 on the whole active slot. This can persist previously applied changes from other editors. |
 | Select another slot | Check for drafts, send A2 once and read only the blocks that differ on the destination. |
+| Back up the active slot | Check the four live blocks against the last controller read. Exclude unsent drafts. |
 | Restore a package | Reopen the reviewed file under the claim and recompute the plan, including conversions and warnings. Recheck the file after writing the recovery copy. |
 | Factory Reset | Confirm loss of all profiles, edits, calibration and pairing. Back up the active profile and globals, recheck the review and send AF FF once. |
 
@@ -55,6 +56,28 @@ five requests when all blocks match, plus one per 16 bytes of each changed
 block, rounded up. A change after a block was read can surface on a later
 poll, reload or write. CLI switches still back up the outgoing profile and
 recheck it after writing the file.
+
+## Profile backups and restores
+
+The [library and full JSON backup](gpa6-desktop.md#profile-library) share
+the same A3 reader as slot selection. An unchanged profile takes four
+requests. A missing or changed block adds one read per 16 bytes, rounded
+up. The library stores only the portable blocks. Full JSON includes the
+global settings. A slot change during the read stops the backup.
+
+Restore checks the firmware and formats once and compares the four live
+block fingerprints with the review. A mismatch stops the restore before
+creating a recovery file. If the reviewed file already matches, those six
+requests finish the operation without writing anything.
+
+For a change, the desktop saves the verified outgoing bytes for recovery.
+The [write journal](../../flydigi/drivers/journal.py) rechecks the
+destination after file I/O and verifies each changed block. The final
+check covers the other three blocks. A failed final check requires a
+reload and never repeats the restore. In the [desktop tests](../../tests/test_gpa6_desktop_gui.py),
+restoring a 46-byte mapping takes 20 requests on Apex 6 and Pro.
+The 182-byte Vader mapping takes 29. Restoring just the sleep timer
+from a full backup takes 15 on all three.
 
 ## Device settings
 

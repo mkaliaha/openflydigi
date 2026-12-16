@@ -61,6 +61,13 @@ class Reader(NamedTuple):
     found: dict[str, Any]
     versions: tuple[int, int, int]
 
+    def source(self, slot: int, *, mock: bool) -> dict[str, Any]:
+        """Describe a live read independently of any cached blocks or file metadata."""
+        device_type, features, firmware = build_id(self.found["info"])
+        return dict(uid=self.uid, slot=slot, mock=mock, device_type=device_type, features_raw=features,
+                    firmware=list(firmware), format_versions=list(self.versions),
+                    captured_at=datetime.now(timezone.utc).isoformat())
+
 
 def qualify(ctrl: Any, driver: Driver, *, expected_uid: str | None = None,
             found: dict[str, Any] | None = None, confirm_build: bool = False) -> Reader:
@@ -150,6 +157,22 @@ def read(ctrl: Any, *, expected_uid: str | None, driver: Driver,
             raise gpa6.ProtocolError("empty Vader 5 Pro configuration block")
         capture["mock"] = bus.is_mock(getattr(ctrl, "path", ""))
         return capture
+
+
+def read_profile_blocks(protocol: gpa6.Protocol, settings: tuple[int, int, int], before: Snapshot | None) -> Blocks:
+    """Consume the first A3 and fetch only blocks that differ on the active slot."""
+    slot = settings[0]
+    cached = before.blocks() if before is not None else {}
+    if 1 in cached:
+        # RAM 1 shares its payload across profiles. Its header names the active slot.
+        cached[1] = bytes((1, slot)) + cached[1][2:]
+    blocks = {}
+    for ram_id in RAM_BLOCKS:
+        fingerprint = settings if ram_id == 1 else protocol.ram_info(ram_id)
+        if fingerprint[0] != slot:
+            raise gpa6.ReloadRequired("Active slot changed during profile read")
+        blocks[ram_id] = protocol.read_queried_ram(ram_id, fingerprint, cached=cached.get(ram_id))
+    return blocks
 
 
 def read_domains(protocol: gpa6.Protocol, domains: tuple[int, ...], *,

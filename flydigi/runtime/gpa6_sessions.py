@@ -53,9 +53,8 @@ def _pad(request: Gpa6Request, cached: EditorHandle, path: str) -> jobs.Gpa6Pad[
         raise identity.WrongDevice("Expected the selected controller's complete UUID.")
     binding = cached(request.uid)
     ctrl = binding.editor_handle(request.driver, request.uid, path)
-    # Restore and reset verify the destination build independently of the editor.
-    connection = None if isinstance(request.operation, (Restore, FactoryReset)) else binding.gpa6
-    if connection is None and isinstance(request.operation, (EditorWrite, Switch)):
+    connection = None if isinstance(request.operation, FactoryReset) else binding.gpa6
+    if connection is None and isinstance(request.operation, (EditorWrite, Switch, Backup, Restore)):
         # A binding opened by selector alone has no cached qualification.
         with ctrl.claim(timeout=0):
             connection = Connection(ctrl, request.driver, request.uid)
