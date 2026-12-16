@@ -15,7 +15,7 @@ from .models import (DeviceModel, DevicesModel, DockModel, DsModeModel,
                      GameFilterModel, GameListModel, LightingModel,
                      ProfileCatalog, ProfileModel, ScreenModel, SettingsModel, SetupModel,
                      Vader5Model, XHapticsModel)
-from .models.library import ApexLibraryModel
+from .models.library import LibraryModel
 from .models.profile_catalog import Collection
 from .worker import DeviceThread
 from .coordinators.selection import Selection
@@ -68,9 +68,8 @@ class App(QObject):
         self._dock = DockModel(self)
         self._device = DeviceModel(self)
         self._profile = ProfileModel(self)
-        self.apexLibrary = ApexLibraryModel(self)
+        self.apexLibrary = LibraryModel(self._profile.gpa6Controller)
         self._lighting = LightingModel(self)
-        self.apexLibrary.bind(self._profile, self._lighting)
         self._games_view = GameFilterModel(self._games, self)
         self._screen = ScreenModel(self)
         self._settings = SettingsModel(self)
@@ -97,8 +96,6 @@ class App(QObject):
         self.relays.changed.connect(self.dsModeChanged)
         self.padReadyChanged.connect(self.relays.select)
         self.recording = Recording(self._profile, self._device, self.selection.selected_pad)
-        self._profile.gpa6Controller.live.bind_recording(self.recording)
-        self._vader5.gpa6Controller.live.bind_editor(self._vader5)
         controllers = bind_gpa6_views(self)
         self.selection.controllers = controllers
         self._library = ProfileCatalog(self._devices, (
@@ -107,11 +104,10 @@ class App(QObject):
                        "Importing a full GPA6 backup keeps only the profile. "
                        "Controller settings stay on the original pad."),
         ), self)
-        self._vader5.openRequested.connect(self._library.previewOpened)
         self.selection.retired.connect(self.recording.cancel_recording)
-        self.selection.retired.connect(self.recording.stopVibrationTest)
         self.recording.macroRecordingChanged.connect(self.macroRecordingChanged)
-        self.recording.vibrationTestChanged.connect(self.vibrationTestChanged)
+        for owner in controllers:
+            owner.live.changed.connect(self.vibrationTestChanged)
         # A failed setup action is the same kind of news as a failed device
         # one, so it goes to the same inline message rather than a second
         # channel the user has to learn to look at.
@@ -130,11 +126,10 @@ class App(QObject):
         self._games.load()
 
         self._navigation = Navigation(self, controllers, select_device=self._select_device)
-        self._vader5.openRequested.connect(self._navigation.controllerRequested)
         self._navigation.activated.connect(self._activate_editor)
 
     def _activate_editor(self):
-        self._vader5.targetChanged.connect(self._vader5.refreshOnConnect)
+        self._vader5.targetChanged.connect(self._vader5.gpa6Controller.refresh)
 
     @Property(Navigation, constant=True)
     def navigation(self):
@@ -196,10 +191,9 @@ class App(QObject):
             self.thread.worker.request_stop()
         self._settings.retire()
         self._xhaptics.shutdown()
-        self.stopVibrationTest()
+        for owner in self.selection.controllers:
+            owner.shutdown()
         self.recording.cancel_recording()
-        if self.thread is not None:
-            self._vader5.shutdown()
         self.selection.stop()
         self._profile.closeFiles()
         self._setup.wait()
@@ -275,8 +269,8 @@ class App(QObject):
     def _select_device(self, row, configure):
         self._devices.select(row)
         if configure and self._vader5.available:
-            self._vader5.revalidate()
-            self._vader5.openRequested.emit()
+            self._vader5.gpa6Controller.revalidate()
+            self._navigation.controllerRequested.emit()
 
     @Property(DockModel, constant=True)
     def dock(self):
@@ -330,15 +324,7 @@ class App(QObject):
 
     @Property(bool, notify=vibrationTestChanged)
     def vibrationTesting(self):
-        return self.recording.vibrationTesting
-
-    @Slot()
-    def startVibrationTest(self):
-        self.recording.startVibrationTest()
-
-    @Slot()
-    def stopVibrationTest(self):
-        self.recording.stopVibrationTest()
+        return any(owner.live.running == "vibration" for owner in self.selection.controllers)
 
     @Property(bool, notify=macroRecordingChanged)
     def macroRecording(self):
@@ -347,10 +333,6 @@ class App(QObject):
     @Property(bool, notify=macroRecordingChanged)
     def macroRecordingReady(self):
         return self.recording.macroRecordingReady
-
-    @Slot()
-    def recordGpa6Macro(self):
-        self.recording.recordGpa6Macro()
 
     @Slot()
     def stopMacroRecording(self):

@@ -48,14 +48,14 @@ class Targets(unittest.TestCase):
                 self.assertIs(binding.driver, driver)
                 self.assertEqual(binding.screen_uid(selector, driver), pad.uid)
                 if driver is Driver.APEX6:
-                    self.assertIs(binding.apex(pad.uid).ctrl, pad)
+                    self.assertIs(binding.editor_handle(driver, pad.uid), pad)
                     with self.assertRaises(identity.WrongDevice):
                         binding.legacy()
                     self.assertEqual([cmd for cmd, _ in pad.history], [1, 4])
                 else:
                     self.assertIs(binding.legacy(), pad)
-                    with self.assertRaises(ValueError):
-                        binding.apex(pad.uid)
+                    with self.assertRaises(identity.WrongDevice):
+                        binding.editor_handle(Driver.APEX6, pad.uid)
                 with self.assertRaises(identity.WrongDevice):
                     binding.check(pad, binding.code, None)
                 with self.assertRaises(identity.WrongDevice):
@@ -63,6 +63,18 @@ class Targets(unittest.TestCase):
                 pad.dialect = "unknown"
                 with self.assertRaises(identity.WrongDevice):
                     binding.check(pad, binding.code, pad.uid)
+
+    def test_both_gpa6_editors_require_the_selected_driver_uuid_and_node(self):
+        for pad, driver, code in ((FakeVader5(), Driver.VADER5, "f5"), (FakeApex6(), Driver.APEX6, "k6")):
+            binding = controller.Binding(pad, driver, code, pad.uid)
+            self.assertIs(binding.editor_handle(driver, pad.uid, pad.path), pad)
+            wrong = Driver.VADER5 if driver is Driver.APEX6 else Driver.APEX6
+            with self.assertRaises(identity.WrongDevice):
+                binding.editor_handle(wrong, pad.uid, pad.path)
+            with self.assertRaises(identity.WrongDevice):
+                binding.editor_handle(driver, "cc" * 16, pad.path)
+            with self.assertRaises(identity.WrongDevice):
+                binding.editor_handle(driver, pad.uid, pad.path + "-new")
 
     def test_selected_binding_rejects_restricted_or_unverified_live_targets(self):
         with patch.object(registry, "open_identified_pad") as opened:

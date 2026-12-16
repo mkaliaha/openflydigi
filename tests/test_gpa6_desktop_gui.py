@@ -8,7 +8,7 @@ import json
 import unittest
 from unittest.mock import patch
 
-from test_apex6_gui import App, MockBusTests, apex_library, mock, until, vader_packages
+from test_apex6_gui import App, MockBusTests, QUrl, apex_library, mock, until, vader_packages
 from test_gpa6_family import VARIANTS
 
 
@@ -28,6 +28,68 @@ class DesktopEdits(MockBusTests):
         app.selection.devices_timer.stop()
         ctrl.history = deque()
         return app, ctrl, nav.currentGpa6
+
+    def check_backups(self, spec):
+        app, pad, owner = self.reset_controller(spec)
+        nav, catalog = app.navigation, app.library
+        path = self.bus.with_name("full.json")
+        url = QUrl.fromLocalFile(str(path))
+        before = owner.session.baseline
+        owner.chooseFile(owner.revision, url, False)
+        until(lambda: not owner.busy)
+        self.assertTrue(path.is_file())
+        catalog.backup(catalog.epoch, "Portable")
+        until(lambda: not catalog.busy)
+        entry = next(row["id"] for row in catalog.entries if row.get("name") == "Portable")
+
+        pad.global_data[5] = 22
+        owner.reload(owner.revision)
+        until(lambda: owner.ready)
+        owner.profile.buttons.addAction()
+        nav.proceed(nav.requestGpa6Write(owner, False, False))
+        until(lambda: owner.ready)
+        changed = pad.ram(5)
+        self.assertNotEqual(changed, before.block(5))
+        pad.history.clear()
+        number = nav.reviewRestore(catalog.reviewRestore(catalog.epoch, entry))
+        self.assertTrue(number)
+        self.assertFalse(pad.history)
+        nav.proceed(number)
+        until(lambda: not catalog.busy)
+        self.assertEqual(pad.ram(5), before.block(5))
+        self.assertEqual(pad.global_data[5], 22)
+        self.assertFalse(any(c in (0xa0, 0xa2, 0xa7) for c, _ in pad.history))
+
+        owner.chooseFile(owner.revision, url, True)
+        until(lambda: not owner.busy)
+        self.assertIn(pad.uid, owner.restoreInfo)
+        self.assertFalse(owner.editable or owner.canFactoryReset or catalog.canRestore)
+        consent = nav.reviewGpa6Restore(owner, owner.revision)
+        self.assertTrue(consent)
+        owner.cancelRestore()
+        nav.proceed(consent)
+        self.assertTrue(owner.ready)
+        self.assertEqual(pad.global_data[5], 22)
+        owner.chooseFile(owner.revision, url, True)
+        until(lambda: not owner.busy)
+        consent = nav.reviewGpa6Restore(owner, owner.revision)
+        self.assertTrue(consent)
+        nav.proceed(consent)
+        nav.proceed(consent)
+        until(lambda: not owner.busy)
+        self.assertEqual(pad.global_data[5], 31)
+        self.assertTrue(owner.session.baseline.same_baseline(before))
+        self.assertEqual(sum(cmd == 0xa0 for cmd, _ in pad.history), 1)
+        self.assertFalse(owner.restoring)
+
+    def test_base_backups(self):
+        self.check_backups(VARIANTS[0])
+
+    def test_pro_backups(self):
+        self.check_backups(VARIANTS[1])
+
+    def test_vader_backups(self):
+        self.check_backups(VARIANTS[2])
 
     def check_reset(self, spec):
         app, ctrl, owner = self.reset_controller(spec)
@@ -150,16 +212,13 @@ class DesktopEdits(MockBusTests):
 
         self.assertFalse(nav.requestGpa6Write(other, False, True))
         self.assertFalse(nav.requestGpa6Write(controller, False, False))
-        buttons = v.buttons if vader else p.gpa6Buttons
+        buttons = controller.profile.buttons
         revision = controller.revision
         buttons.resetButton()
         self.assertEqual(controller.revision, revision)
         buttons.addAction()
         stale = review(False, True)
-        if vader:
-            v.setLight("mode", 2)
-        else:
-            lights.effect = 2
+        controller.profile.lights.effect = 2
         self.assertFalse(nav.validReview)
         nav.proceed(stale)
         self.assertFalse(changes())
@@ -181,10 +240,10 @@ class DesktopEdits(MockBusTests):
         self.assertFalse(changes())
         nav.proceed(consent)
         nav.proceed(consent)
-        until(lambda: not (v.busy if vader else lights.writing))
+        until(lambda: controller.ready)
         self.assertNotEqual(pad.ram(4), before[4])
         self.assertEqual(pad.ram(5), before[5])
-        self.assertTrue(v.profileDirty if vader else p.dirty)
+        self.assertTrue(controller.profileDirty)
         self.assertNotIn(0xa7, changes())
         first, = directory.glob("*.json")
         backup = load_recovery(first)
@@ -194,10 +253,10 @@ class DesktopEdits(MockBusTests):
         before = {ram: pad.ram(ram) for ram in (1, 4, 5, 6)}
         consent = review(False, True)
         nav.proceed(consent)
-        until(lambda: not (v.busy if vader else p.writing))
+        until(lambda: not controller.writing)
         self.assertEqual(changes().count(0xa7), 1)
         self.assertNotEqual(pad.ram(5), before[5])
-        self.assertFalse(v.dirty if vader else p.dirty or lights.dirty)
+        self.assertFalse(controller.dirty)
         second, = set(directory.glob("*.json")) - {first}
         backup = load_recovery(second)
         self.assertEqual(backup.freeze().blocks(), before)
@@ -205,7 +264,7 @@ class DesktopEdits(MockBusTests):
         pad.history.clear()
         with patch.object(storage, "publish_recovery", side_effect=OSError("read-only storage")):
             nav.proceed(review(False, True))
-            until(lambda: not (v.busy if vader else p.writing))
+            until(lambda: not controller.writing)
         self.assertFalse(changes())
         self.assertIn("read-only storage", v.message if vader else app.device.error)
 

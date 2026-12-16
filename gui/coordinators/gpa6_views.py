@@ -12,11 +12,7 @@ from typing import Callable, Mapping
 class Gpa6View:
     selected: Callable[[], bool]
     editable: Callable[[], bool]
-    busy: Callable[[], bool]
-    restoring: Callable[[], bool]
-    message: Callable[[], str]
     components: Mapping[str, tuple[str, Mapping[str, object]]]
-    restore: Callable[[int], None] | None = None
     warning: str = ""
 
     def component(self, key):
@@ -44,7 +40,7 @@ def features(controller, guidance):
 
 def bind_gpa6_views(app):
     """Only these bindings know the concrete library and actuator editors."""
-    profile, lights, pad = app.profile, app.lighting, app.vader5
+    profile, pad = app.profile, app.vader5
     apex = features(profile.gpa6Controller,
                     "Press Turbo with a button to toggle rapid fire. "
                     "On Apex 6 Pro, hold M1, add Turbo and the desired button, "
@@ -56,12 +52,8 @@ def bind_gpa6_views(app):
         selected=lambda: not app.devices.currentIsDock and (
             app.devices.current_driver is profile.gpa6Controller.driver if app.devices.currentCode else profile.activeController is not None),
         editable=lambda: profile.activeController is not None and not app.switchingPad,
-        busy=lambda: profile.writing or lights.writing or profile.refreshing,
-        restoring=lambda: app.apexLibrary.restoring,
-        message=lambda: "",
         components=apex,
     ))
-    app.apexLibrary.changed.connect(profile.gpa6Controller.changed)
     profile.loadedChanged.connect(profile.gpa6Controller.changed)
     app.padSelectionChanged.connect(profile.gpa6Controller.changed)
     profile.keysChanged.connect(profile.gpa6Controller.changed)
@@ -70,14 +62,9 @@ def bind_gpa6_views(app):
                       "For a local remap, hold Turbo, the extra button and the target together. "
                       "Omitting the target can prevent the profile from loading.")
     rotary["vibration"] = ("VaderVibration", dict(pad=pad))
-    rotary["backups"] = ("VaderBackups", dict(pad=pad, controller=pad.gpa6Controller))
     pad.gpa6Controller.present(Gpa6View(
         selected=lambda: app.devices.current_driver is pad.gpa6Controller.driver,
-        restore=pad.restore,
-        editable=lambda: pad.draftAvailable,
-        busy=lambda: pad.busy or pad.writing,
-        restoring=lambda: bool(pad.restoreInfo),
-        message=lambda: pad.message,
+        editable=lambda: pad.available,
         components=rotary,
         warning="Experimental GPA6 support for firmware 7.2.2.8. Tested in emulation only. "
                 "Back up before editing. Apply can persist and a matching read-back does not guarantee playback.",

@@ -360,7 +360,6 @@ class LightingModel(LightingEditor):
         self._profile_blocked = False
         self._controller = None
         self._profile_flags = (False, False)
-        self._restoring = False
 
     @property
     def controller(self):
@@ -398,18 +397,14 @@ class LightingModel(LightingEditor):
     @Property(bool, notify=writeStateChanged)
     def canWrite(self):
         if self.profileLighting:
-            return self._integrated and self.loaded and not self._restoring and self.controller.ready
+            return self._integrated and self.loaded and self.controller.ready
         # A legacy reply carries the raw bank ID. The picker shows 0–3.
-        return (self.loaded and not self.writing and not self._profile_blocked and not self._restoring
+        return (self.loaded and not self.writing and not self._profile_blocked
                 and (self._session.slot < 0 or self._session.slot == self._session.active))
 
     @property
     def revision(self):
         return self._session.revision
-
-    def setRestoreActive(self, active):
-        self._restoring = active
-        self.backendChanged.emit()
 
     def setProfileBlocked(self, blocked):
         # Command 166 also commits the running mapping. A slot comparison

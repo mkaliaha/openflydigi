@@ -15,7 +15,7 @@ or `flydigi-screen status` before trying again.
 | [Apex 5](#back-up-and-edit-an-apex-5-profile) | `tools/flydigi-mapping --device uid:YOUR_UID backup 0 profile0.bin` | Reading slot 0 activates it. Save pending changes first. |
 | [Vader 5 Pro 7.1.x.x](#legacy-71xx) | Desktop backup or `tools/flydigi-mapping --device uid:YOUR_UID backup 0 profile0.bin --packed` | A raw backup omits the separate macro store. |
 | [Vader 5 Pro 7.2.2.8](#gpa6-7228) | **Controller → Back up from pad…** | Full recovery includes settings shared by all profiles. |
-| [Apex 6 and Pro](apex6.md) | **Controller → Profile library → Back up active slot** or [CLI backup](apex6.md#apex-6-command-line) with `--full` | Library restores keep the destination’s global settings. A full restore replaces them. |
+| [Apex 6 and Pro](apex6.md) | **Controller → Back up from pad…** or [CLI backup](apex6.md#apex-6-command-line) with `--full` | Library restores keep the destination’s global settings. A full restore replaces them. |
 
 ## Apex 6 and Vader 5 Pro in the desktop app
 
@@ -134,9 +134,11 @@ contain the controller ID. Paths below are relative to
 - **Profile only.** Import the JSON in **Profile library** or select the
   existing recovery entry. Restore to the intended slot.
 - **Profile and global settings.** Use the original full backup on the
-  original controller, firmware and slot. On Apex use
-  [`restore --full`](../reference/apex6-cli.md#back-up-and-restore).
-  On Vader choose **Controller → Restore…** and confirm the scope.
+  original controller, firmware and slot. Choose **Controller → Restore…**,
+  check the source, slot and any playback warnings, then confirm **Restore
+  profile and settings**. The app saves a recovery copy before writing.
+  The [Apex CLI](../reference/apex6-cli.md#back-up-and-restore) uses
+  `restore --full` for the same operation.
 - For a settings-only record in `apex6/settings-recovery/`, find the field
   under `setting` and re-enter its old value from `settings` on **Device**.
   If the app cannot verify a settings rollback, reload the controller before

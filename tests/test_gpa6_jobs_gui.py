@@ -19,6 +19,8 @@ from flydigi.domain.devices import Driver, OperationCancelled
 from flydigi.drivers import apex_profiles, vader5
 from flydigi.mock.apex6 import build_pad
 from flydigi.runtime import gpa6_jobs as jobs
+from gui.jobs.gpa6_profile import Gpa6ProfileTask
+from gui.jobs.live import Gpa6Effect
 
 
 class SharedJobs(MockBusTests):
@@ -53,6 +55,8 @@ class SharedJobs(MockBusTests):
             app.selection.info_timer.stop()
             app.selection.devices_timer.stop()
             idle()
+            submitted = []
+            worker.submitted.connect(submitted.append)
             self.assertTrue(any(isinstance(r.operation, jobs.Read) for _, r, _ in calls))
             calls.clear()
             pad.history = deque()
@@ -126,16 +130,10 @@ class SharedJobs(MockBusTests):
             rumble = "flydigi.drivers.feedback.test_vibration"
             with patch(capture, return_value=None) as record, patch(rumble) as vibrate:
                 for action, run in (("record", record), ("vibration", vibrate)):
-                    if vader:
-                        editor.startLive(editor.revision, action)
-                        stop = editor._pending.stop
-                    else:
-                        stop = Event()
-                        selector = "uid:" + pad.uid
-                        if action == "record":
-                            worker.record_macro(30, selector, pad.slot, stop)
-                        else:
-                            worker.test_vibration(selector, pad.slot, stop)
+                    live = owner.live
+                    approval = live.prepareRecording() if action == "record" else 0
+                    self.assertTrue(live.start(action, approval))
+                    stop = live._stop
                     idle()
                     run.assert_called_once()
                     bound = run.call_args.args[0]
@@ -146,6 +144,11 @@ class SharedJobs(MockBusTests):
                 self.assertEqual((req.uid, req.operation.slot), (pad.uid, 1))
                 self.assertIsInstance(result, jobs.Effect)
             self.assertEqual(sessions, {jobs.Session})
+            selected = [item for item in submitted if isinstance(item.task, (Gpa6ProfileTask, Gpa6Effect))]
+            self.assertEqual({type(item.task) for item in selected}, {Gpa6ProfileTask, Gpa6Effect})
+            for item in selected:
+                self.assertIs(item.target, worker._pad)
+                self.assertEqual(item.target.selector, "uid:" + pad.uid)
 
     def test_apex(self):
         self.exercise(VARIANTS[1])

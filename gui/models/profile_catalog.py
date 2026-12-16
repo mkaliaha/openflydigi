@@ -37,7 +37,6 @@ class ProfileCatalog(QObject):
     changed = Signal()
     entriesChanged = Signal()
     epochChanged = Signal()
-    previewOpened = Signal()
 
     def __init__(self, devices, collections, parent):
         super().__init__(parent)
@@ -46,7 +45,6 @@ class ProfileCatalog(QObject):
         self._index = 0
         self._epoch = self._number = 0
         self._target = self._review = None
-        self._reading = False
         for collection in self._collections:
             collection.store.entriesChanged.connect(partial(self._listed, collection))
             collection.store.changed.connect(self.changed)
@@ -82,7 +80,6 @@ class ProfileCatalog(QObject):
 
     def _switch(self, index):
         self.cancelReview(self._number)
-        self._reading = False
         self._index = index
         self._epoch += 1
         self.epochChanged.emit()
@@ -124,8 +121,6 @@ class ProfileCatalog(QObject):
 
     @Property(str, notify=changed)
     def message(self):
-        if self._reading and self._current.controller.message:
-            return self._current.controller.message
         return self._current.store.message
 
     @Property(int, notify=changed)
@@ -142,8 +137,7 @@ class ProfileCatalog(QObject):
 
     @Property(bool, notify=changed)
     def canBackup(self):
-        return bool(self.slot and self._current.controller.ready and not self.busy
-                    and not self._current.controller.restoring)
+        return bool(self.slot and self._current.controller.ready and not self.busy)
 
     @Property(bool, notify=changed)
     def canRestore(self):
@@ -155,7 +149,6 @@ class ProfileCatalog(QObject):
 
     @Slot()
     def refresh(self):
-        self._reading = False
         self._current.store.refresh()
 
     def _matches(self, epoch):
@@ -164,25 +157,21 @@ class ProfileCatalog(QObject):
     @Slot(int, QUrl)
     def importFile(self, epoch, url):
         if self._matches(epoch):
-            self._reading = False
             self._current.store.importFile(url)
 
     @Slot(int, str, QUrl)
     def exportFile(self, epoch, entry, url):
         if self._matches(epoch):
-            self._reading = False
             self._current.store.exportFile(entry, url)
 
     @Slot(int, str)
     def remove(self, epoch, entry):
         if self._matches(epoch):
-            self._reading = False
             self._current.store.remove(entry)
 
     @Slot(int, str)
     def backup(self, epoch, name):
         if self._matches(epoch) and self.canBackup:
-            self._reading = True
             self._current.store.backup(self._devices.pad, self.slot - 1, name)
 
     @Slot(int, str, result=int)
@@ -190,11 +179,9 @@ class ProfileCatalog(QObject):
         if not self._matches(epoch) or not self.canRestore:
             return 0
         self.cancelReview(self._number)
-        self._reading = True
         store = self._current.store
         review = store.reviewRestore(self._devices.pad, self.slot - 1, entry)
         if not review:
-            # A worker may instead open a reviewed preview on Controller.
             return 0
         if not self._matches(epoch):
             store.cancelReview(review)

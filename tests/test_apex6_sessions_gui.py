@@ -312,7 +312,7 @@ class Gpa6Tests(unittest.TestCase):
         self.devices = Devices(self.pad)
         self.editor = Vader5Model(self.devices)
         self.devices.relayTargetChanged.emit()
-        self.editor.reload(self.editor.revision)
+        self.editor.gpa6Controller.reload(self.editor.revision)
         self.original = vader5.read_config(self.pad, expected_uid=self.pad.uid)
         self.editor.gpa6Controller.finished(self.editor._pending, self.original.freeze(), "")
 
@@ -342,31 +342,31 @@ class Gpa6Tests(unittest.TestCase):
         self.assertTrue(profile.dirty and session.dirty)
 
     def test_vader_late_read_keeps_newer_unfinished_macro(self):
-        self.editor.macros.create(7)
-        self.editor.macros.name = "First"
-        self.editor.reload(self.editor.revision)
+        self.editor.gpa6.macros.create(7)
+        self.editor.gpa6.macros.name = "First"
+        self.editor.gpa6Controller.reload(self.editor.revision)
         request = self.editor._pending
-        self.editor.macros.name = "Later"
+        self.editor.gpa6.macros.name = "Later"
         self.editor.gpa6Controller.finished(request, self.original.freeze(), "")
-        self.assertEqual(self.editor.macros.name, "Later")
+        self.assertEqual(self.editor.gpa6.macros.name, "Later")
         self.assertTrue(self.editor.reloadRequired and self.editor.dirty)
 
     def test_vader_conflicting_probe_cannot_be_its_own_new_baseline(self):
-        self.editor.buttons.addAction()
-        self.editor.revalidate()
+        self.editor.gpa6.buttons.addAction()
+        self.editor.gpa6Controller.revalidate()
         draft = self.editor.gpa6Config.blocks()
         external = self.original.copy()
         external.mapping.set_activators("m1", [dict(type="simple", target="a")])
         self.editor.gpa6Controller.finished(self.editor._checking, external.freeze(), "")
-        self.editor.refreshOnConnect()
+        self.editor.gpa6Controller.refresh()
         self.editor.gpa6Controller.finished(self.editor._pending, external.freeze(), "")
         self.assertTrue(self.editor.verifyRequired and self.editor.dirty)
         self.assertFalse(self.editor.editable)
         self.assertEqual(self.editor.gpa6Config.blocks(), draft)
 
     def test_vader_full_read_adopts_clean_domain_independently(self):
-        self.editor.setLight("mode", 1)
-        self.editor.revalidate()
+        self.editor.gpa6.lights.effect = 1
+        self.editor.gpa6Controller.revalidate()
         external = self.original.copy()
         external.mapping.set_activators("m1", [dict(type="simple", target="a")])
         self.editor.gpa6Controller.finished(self.editor._checking, external.freeze(), "")
@@ -480,6 +480,7 @@ class RestoreTests(MockBusTests):
     def test_restore_blocks_save_and_preserves_a_newer_lighting_draft(self):
         # Direct model calls exercise ownership while the editor page is absent.
         entered, release = Event(), Event()
+        from flydigi.runtime.gpa6_jobs import Restore
         dispatch = apex_profiles.Apex6.restore
 
         def delayed(*args, **kwargs):
@@ -496,7 +497,8 @@ class RestoreTests(MockBusTests):
                 self.profile.write(True)
                 self.lights.effect = 3
                 self.lights.write(True)
-                self.assertFalse(self.profile.writing or self.lights.writing)
+                self.assertIsInstance(self.profile.gpa6Controller.session.request.operation, Restore)
+                self.assertFalse(self.lights.writing)
             finally:
                 release.set()
             until(lambda: not self.library.busy)

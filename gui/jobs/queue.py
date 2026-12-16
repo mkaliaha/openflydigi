@@ -37,7 +37,7 @@ class OrderedQueue(QObject):
             # this failure. Revoke its dispatch authority immediately.
             job.target.offline.set()
         if isinstance(report, (reports.ScreenProgress, reports.DockProgress, reports.DockStatus,
-                               reports.Status, reports.MacroRecordingReady, reports.VaderRecordingReady)):
+                               reports.Status, reports.MacroRecordingReady)):
             self.progress.emit(Progress(job, report))
         else:
             self._reports.append(report)

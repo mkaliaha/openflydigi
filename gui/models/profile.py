@@ -92,7 +92,6 @@ class ProfileModel(QObject):
         super().__init__(parent)
         self._legacy = LegacyDraft()
         self._editor = self._legacy
-        self._restoring = False
         self._files = ProfileFiles(self)
         self._files.finished.connect(self._finish_file)
         self._file_request = None
@@ -126,7 +125,7 @@ class ProfileModel(QObject):
         return self._gpa6_controller
 
     def gpa6Available(self):
-        return not (self._restoring or self.fileBusy or self.macroReviewId)
+        return not (self.fileBusy or self.macroReviewId)
 
     def _gpa6_state(self):
         self.cfgIdChanged.emit()
@@ -440,10 +439,6 @@ class ProfileModel(QObject):
         """
         return self._editor.profile_dirty
 
-    def setRestoreActive(self, active):
-        self._restoring = active
-        self.cfgIdChanged.emit()
-
     @property
     def liveTarget(self):
         if not self.canApply or self._session.baseline is None:
@@ -470,7 +465,7 @@ class ProfileModel(QObject):
         # A late A1 can report the original slot without verifying the
         # retained GPA6 draft. Only a complete read clears recovery.
         return (self._session.slot >= 0 and self._session.slot == self._session.active
-                and not self._restoring and not self.reloadRequired and not self.refreshing
+                and not self.gpa6Controller.restoring and not self.reloadRequired and not self.refreshing
                 and self._editor.can_commit and self.loaded)
 
     @Property(bool, notify=cfgIdChanged)
@@ -565,7 +560,7 @@ class ProfileModel(QObject):
         if self.activeController is not None:
             self.activeController.switch(cfg_id, self.generation)
             return
-        if self._restoring or self.reloadRequired or self.writing:
+        if self.reloadRequired or self.writing:
             return
         self._load(cfg_id, current=False)
 
@@ -629,7 +624,7 @@ class ProfileModel(QObject):
         if self.activeController is not None:
             self.activeController.reload(self.generation)
             return
-        if (self._restoring or self._maintenance_pending is not None
+        if (self.gpa6Controller.restoring or self._maintenance_pending is not None
                 or self._current_read is not None or self._reading_slot is not None):
             return
         self._retire_file()
@@ -742,7 +737,7 @@ class ProfileModel(QObject):
 
     @Slot(bool)
     def write(self, save):
-        if (self._edited is None or self._session.slot < 0 or self.writing or self._restoring
+        if (self._edited is None or self._session.slot < 0 or self.writing
                 or self.reloadRequired or self.fileBusy or self.macroReviewId):
             return
         if self.activeController is not None and self.activeController.macroDraft:

@@ -215,12 +215,9 @@ Kirigami.ScrollablePage {
         }
         Loader {
             Layout.fillWidth: true
-            active: root.overview && root.controller.featureName("backups") !== ""
+            active: root.overview
             visible: active
-            sourceComponent: Gpa6Feature {
-                controller: root.controller
-                sectionId: "backups"
-            }
+            sourceComponent: Gpa6Backups { controller: root.controller }
         }
         FormCard.FormCard {
             visible: root.settings && root.controller.factoryResetWarning !== ""

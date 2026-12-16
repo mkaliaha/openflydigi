@@ -13,7 +13,7 @@ from flydigi.application.gpa6_profiles import EditorWrite, FactoryReset
 from flydigi.application.restore import Preview
 from flydigi.application.settings import SettingChange, SettingsPort, set_setting
 from flydigi.codecs.gpa6.wire import CommandRejected
-from flydigi.domain.devices import Connection, Driver, OperationCancelled, SettingsRoute, valid_uid
+from flydigi.domain.devices import Driver, OperationCancelled, SettingsRoute, valid_uid
 from flydigi.domain.gpa6_profile import Snapshot
 from flydigi.drivers import feedback, gpa6_live
 from flydigi.drivers.apex_profiles import Apex6
@@ -21,7 +21,7 @@ from flydigi.drivers.gpa6_pad import Gpa6Pad, switch_rejected
 from flydigi.drivers.journal import RolledBack
 from flydigi.drivers.settings import ProfileSettings
 from flydigi.drivers.vader5 import Gpa6Vader5
-from flydigi.storage.catalog import reviewed_loader
+from flydigi.storage.catalog import Catalog, reviewed_loader
 from .gpa6_reset import ResetResult, reset_and_read
 
 PAD_TYPES: dict[Driver, type[Gpa6Pad[Any]]] = {Driver.APEX6: Apex6, Driver.VADER5: Gpa6Vader5}
@@ -68,8 +68,16 @@ class CurrentSetting(Setting):
 
 
 @dataclass(frozen=True)
+class Backup:
+    slot: int | None
+    name: str = ""
+    filename: str = ""
+
+
+@dataclass(frozen=True)
 class Restore:
     review: Preview
+    entry: str | None = None
 
     @property
     def baseline(self) -> Snapshot:
@@ -88,7 +96,7 @@ class Vibration:
 
 
 Mutation = Union[Switch, EditorWrite, Setting, Restore, FactoryReset]
-Operation = Union[Poll, Read, Mutation, Record, Vibration]
+Operation = Union[Poll, Read, Backup, Mutation, Record, Vibration]
 Publish = Callable[[Any], Any]
 
 
@@ -98,10 +106,6 @@ class Gpa6Request:
     driver: Driver
     uid: str
     operation: Operation
-
-    @property
-    def connection(self) -> Connection:
-        return self.driver.connection
 
     @classmethod
     def setting(cls, driver: Driver, uid: str, change: SettingChange, baseline: Snapshot | None) -> Gpa6Request:
@@ -120,6 +124,7 @@ class Status:
 @dataclass(frozen=True)
 class Profile:
     snapshot: Snapshot
+    file_error: str = ""
 
 
 @dataclass(frozen=True)
@@ -167,9 +172,6 @@ class Session:
             raise OperationCancelled("Selection retired before dispatch.")
 
     def require_lifetime(self, op: Mutation) -> None:
-        # A standalone library restore has only the queue's selection check.
-        if isinstance(op, Restore) and self.check_cancelled is not None and self.cancelled is None:
-            return
         if self.cancelled is None or self.dispatched is None:
             raise ValueError("Expected retirement and dispatch signals from the original selection")
         if isinstance(op, Setting):
@@ -211,8 +213,21 @@ def dispatch(request: Gpa6Request, session: Session) -> Result:
     session.check()
     if isinstance(op, Poll):
         return Status(pad.status())
-    if isinstance(op, Read):
-        return Profile(pad.read(verify_global=op.verify_global or session.verify_global).freeze())
+    if isinstance(op, (Read, Backup)):
+        observed = pad.read(verify_global=session.verify_global or (isinstance(op, Read) and op.verify_global)).freeze()
+        if isinstance(op, Backup):
+            session.check()
+            catalog = Catalog(driver)
+            try:
+                if op.filename:
+                    catalog.export(op.filename, observed, full=True, expected_slot=op.slot)
+                else:
+                    catalog.add(observed, expected_slot=op.slot, name=op.name or None)
+            except (OSError, ValueError) as exc:
+                # The read can still reveal a slot change even when no file was saved.
+                error = "That file already exists. Choose a new name." if isinstance(exc, FileExistsError) else str(exc)
+                return Profile(observed, error)
+        return Profile(observed)
     if isinstance(op, (Record, Vibration)):
         return _effect(op, session)
 
@@ -243,6 +258,8 @@ def dispatch(request: Gpa6Request, session: Session) -> Result:
         verified = pad.write_editor(op, publish_recovery=publish, check_cancelled=session.check_cancelled,
                                     cancelled=session.cancelled, dispatched=session.dispatched)
     elif isinstance(op, Restore):
+        if op.entry is not None:
+            Catalog(driver).require_entry(op.entry, op.review.package)
         if op.review.plan.save:
             raise ValueError("A desktop restore cannot request Save")
         return Profile(pad.restore(op.review, load=reviewed_loader(op.review.package), publish_recovery=publish,

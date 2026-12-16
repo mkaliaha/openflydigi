@@ -22,7 +22,7 @@ if TYPE_CHECKING:
     from .requests import LegacyProfileWrite, LegacyReset, LegacySwitchCopy
     from flydigi.runtime.library import LibraryRequest
     from .requests import SettingsReply
-    from .requests import Gpa6Job, VaderRequest
+    from .requests import BackupPreview, Gpa6Job
     from ..worker import DeviceWorker
 
 
@@ -68,12 +68,13 @@ class LibraryFinished:
 
 
 @dataclass(frozen=True)
-class LibraryRestored:
-    selector: str
-    snapshot: Snapshot
+class BackupPreviewed:
+    request: BackupPreview
+    observed: Preview | None
+    message: str
 
     def notify(self, port: DeviceWorker) -> None:
-        port.library_restored.emit(self.selector, self.snapshot)
+        port.backup_previewed.emit(self.request, self.observed, self.message)
 
 
 @dataclass(frozen=True)
@@ -87,9 +88,14 @@ class ProfileWriteFinished:
 
 
 @dataclass(frozen=True)
-class VibrationTestFinished:
+class Gpa6EffectFinished:
+    stop: Event
+    steps: list | None
+    error: str
+    reload: bool
+
     def notify(self, port: DeviceWorker) -> None:
-        port.vibration_test_finished.emit()
+        port.gpa6_effect_finished.emit(self.stop, self.steps, self.error, self.reload)
 
 
 @dataclass(frozen=True)
@@ -283,25 +289,6 @@ class VaderSnapshotFinished:
 
     def notify(self, port: DeviceWorker) -> None:
         port.vader_snapshot_finished.emit(self.uid, self.message)
-
-
-@dataclass(frozen=True)
-class VaderConfigFinished:
-    request: VaderRequest
-    observed: Snapshot | Preview | list | None
-    message: str
-    reload: bool
-
-    def notify(self, port: DeviceWorker) -> None:
-        port.vader_config_finished.emit(self.request, self.observed, self.message, self.reload)
-
-
-@dataclass(frozen=True)
-class VaderRecordingReady:
-    request: VaderRequest
-
-    def notify(self, port: DeviceWorker) -> None:
-        port.vader_recording_ready.emit(self.request)
 
 
 @dataclass(frozen=True)

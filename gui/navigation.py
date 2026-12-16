@@ -150,12 +150,12 @@ class Navigation(QObject):
         if controller is not None and intent in (Intent.SLOT, Intent.RELOAD):
             if not controller.canReload or (intent == Intent.SLOT and not controller.ready):
                 return "Wait for the selected controller."
-        elif intent in (Intent.RESET, Intent.RESET_ALL, Intent.SLOT, Intent.IMPORT, Intent.RESTORE):
+        elif intent in (Intent.RESET, Intent.RESET_ALL, Intent.SLOT, Intent.IMPORT):
             if not app.padReady or app.profile.reloadRequired:
                 return "Reload the selected controller before continuing."
         if intent == Intent.GPA6_RESTORE and (not controller or not controller.canRestore):
             return "Review the backup on the selected controller before restoring."
-        if intent == Intent.RESTORE and app.devices.currentIsDock:
+        if intent == Intent.RESTORE and (not controller or not controller.ready):
             return "Select the controller before restoring a library entry."
         return ""
 

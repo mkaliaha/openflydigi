@@ -20,7 +20,14 @@ def with_recovery(message: str, recovery: Recovery) -> str:
 
 
 def _verified(job, result):
-    if isinstance(job.operation, jobs.Switch):
+    op = job.operation
+    if isinstance(op, jobs.Backup):
+        if op.filename:
+            return f"Backed up profile {result.slot + 1} and controller settings to {op.filename}."
+        return f"Profile {result.slot + 1} backed up."
+    if isinstance(op, jobs.Restore):
+        return f"Restored {op.review.package.contents.name} to Profile {result.slot + 1}. Read-back matched."
+    if isinstance(op, jobs.Switch):
         return f"Selected profile {result.slot + 1}."
     if not job.mutates:
         return ""
@@ -55,9 +62,9 @@ def _report(io, job: Gpa6Job, reply, recovery: Recovery) -> reports.SettingsFini
             return reports.Gpa6Finished(job, None, "", False)
         label = "Factory Reset" if isinstance(job.operation, jobs.FactoryReset) else f"Profile {job.action}"
         message = f"{label} failed. {reply.error}"
-        if reply.disconnected and job.uses_selection:
+        if reply.disconnected and job.driver.uses_device_info:
             io.publish(reports.PadUnavailable())
-        if job.uses_selection:
+        if job.driver.uses_device_info:
             io.publish(reports.Failed(message))
         return reports.Gpa6Finished(job, None, with_recovery(message, recovery), reply.reload_required)
 
@@ -68,7 +75,7 @@ def _report(io, job: Gpa6Job, reply, recovery: Recovery) -> reports.SettingsFini
         return reports.SettingsFinished(SettingsReply(
             job.settings_request, dict(reply.fields), reply.confirmed, snapshot=reply.snapshot, job=job,
             recovery_path=str(recovery.path or ""), global_data=reply.global_data))
-    message = with_recovery(_verified(job, reply.snapshot), recovery)
+    message = with_recovery(reply.file_error or _verified(job, reply.snapshot), recovery)
     return reports.Gpa6Finished(job, reply.snapshot, message, False)
 
 
@@ -80,7 +87,7 @@ class Gpa6ProfileTask(Task):
 
     @property
     def needs_ready(self):
-        return self.job.mutates
+        return self.job.mutates and self.job.driver.uses_device_info
 
     def cancel(self):
         if not (self.job.dispatched.is_set() or self.job.done.is_set()):

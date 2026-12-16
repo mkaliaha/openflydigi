@@ -13,7 +13,6 @@ from ..domain.devices import Driver, Operation, ResolvedTarget, selected_driver,
 from ..drivers import access, bus
 from ..drivers.apex_profiles import Apex6
 from ..drivers.legacy_sessions import LegacyProfiles
-from . import gpa6_jobs as jobs
 
 
 def matches_uid(selector: str, uid: str) -> bool:
@@ -53,13 +52,11 @@ class Binding:
             raise identity.WrongDevice("This editor requires a legacy controller")
         return self.ctrl
 
-    def require_editor(self, uid: str) -> None:
-        if self.driver is not Driver.APEX6 or self.uid != uid:
-            raise ValueError("Select the original Apex 6 controller.")
-
-    def apex(self, uid: str) -> Apex6:
-        self.require_editor(uid)
-        return Apex6(self.ctrl, self.uid)
+    def editor_handle(self, driver: Driver, uid: str, path: str = "") -> Any:
+        if (driver not in (Driver.APEX6, Driver.VADER5) or self.driver is not driver
+                or self.uid != uid or (path and self.ctrl.path != path)):
+            raise identity.WrongDevice("Controller or interface changed. Reload before editing.")
+        return self.ctrl
 
     def check_peer(self, pad: Apex6, uid: str | None = None) -> None:
         if self.ctrl is not pad.ctrl or self.uid != pad.uid or (uid is not None and uid != pad.uid):
@@ -124,11 +121,6 @@ class GameBinding:
                     pwmScal=self.left_scale, pwmScalRight=self.right_scale)
 
 
-def vibrate(pad: Apex6, slot: int, stop: Event) -> None:
-    request = jobs.Gpa6Request(pad.driver, pad.uid, jobs.Vibration(slot))
-    jobs.dispatch(request, jobs.Session(pad, stop=stop))
-
-
 def record(connect: Callable[[], Binding], current: str, selector: str, slot: int,
            seconds: float, stop: Event, stopping: Event,
            ready: Callable[[], None]) -> list[dict[str, Any]] | None:
@@ -138,13 +130,6 @@ def record(connect: Callable[[], Binding], current: str, selector: str, slot: in
         return None
     uid = require_selection(selector)
     binding = connect()
-    if binding.driver is Driver.APEX6:
-        pad = binding.apex(uid)
-        request = jobs.Gpa6Request(pad.driver, pad.uid, jobs.Record(slot, seconds))
-        result = jobs.dispatch(request, jobs.Session(pad, stop=stop, ready=ready))
-        if not isinstance(result, jobs.Effect):
-            raise ValueError("Expected a macro recording")
-        return result.steps
     if binding.driver is not Driver.LEGACY or binding.uid != uid:
         raise identity.WrongDevice("Reload the selected controller before recording.")
     return LegacyProfiles(binding.legacy(), uid).record(

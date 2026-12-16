@@ -4,12 +4,12 @@
 """GUI-thread commands and read completion for one GPA6 target."""
 from __future__ import annotations
 
-from PySide6.QtCore import QObject, Property, Signal, Slot
+from PySide6.QtCore import QObject, Property, QUrl, Signal, Slot
 from PySide6.QtQml import QmlElement, QmlUncreatable
 
 from .gpa6_live import Gpa6Live
-from flydigi.runtime.gpa6_jobs import Gpa6Request, Poll, Read, Setting, Switch
-from ..jobs.requests import Gpa6Job
+from flydigi.runtime.gpa6_jobs import Backup, Gpa6Request, Poll, Read, Restore, Setting, Switch
+from ..jobs.requests import BackupPreview, Gpa6Job
 from flydigi.application.gpa6_profiles import EditorWrite, FactoryReset
 from flydigi.application.settings import SETTINGS_BLOCKS
 from flydigi.domain.gpa6_profile import Snapshot
@@ -33,6 +33,7 @@ class Gpa6Controller(QObject):
     profileReplacing = Signal()
     errorsChanged = Signal()
     requested = Signal(object)
+    previewRequested = Signal(object)
     stateChanged = Signal()
     snapshotChanged = Signal(object, object)
     notice = Signal(str)
@@ -45,9 +46,14 @@ class Gpa6Controller(QObject):
         self._path = path
         self._writing = None
         self._publishing = False
+        self._restore = None
         self._reset_result = ("", "")
         self._selected = lambda: True
         self._live = Gpa6Live(self)
+        self._message = ""
+        self.notice.connect(self._set_message)
+        self._live.failed.connect(self._set_message)
+        profile.feedback.connect(self._set_message)
         self._live.changed.connect(self.changed)
         self.stateChanged.connect(self.changed)
         profile.edited.connect(self.changed)
@@ -107,7 +113,8 @@ class Gpa6Controller(QObject):
     def editable(self):
         # A confirmed request freezes submitted bytes, not the next edit.
         # A detached mutation, live effect or preview still owns its view.
-        return (self.active and self.loaded and not self.resetting
+        return (self.active and self.loaded and not self.resetting and not self.restoring and not self.live.running
+                and not isinstance(self.session.request, BackupPreview)
                 and self.session.recovery not in (Recovery.CONFLICT, Recovery.RELOAD)
                 and (not self.writing or self._writing is self.session.request)
                 and (self._view is None or self._view.editable()))
@@ -116,28 +123,77 @@ class Gpa6Controller(QObject):
     def accept_lighting_input(self):
         # The page retires its controls during reload. A modification already
         # on its way from the outgoing picker must still revoke discard approval.
-        return self.editable or (self.active and self.loaded and self.refreshing and not self.writing)
+        replacing = (isinstance(self._writing.operation, Restore) if self.writing else self.refreshing)
+        return self.editable or (self.active and self.loaded and replacing)
 
     @Property(bool, notify=changed)
     def busy(self):
-        return bool(self.live.running) or self.occupied or self._view.busy()
+        return self.occupied
 
     @property
     def driver(self):
         return self.profile.driver
 
-    @property
-    def canRestore(self):
-        return (self._view.restore is not None and self.connected and self.restoring
-                and not (self.busy or self.dirty or self.reloadRequired))
-
-    def restore(self, revision):
-        if self.revision == revision and self.canRestore:
-            self._view.restore(revision)
-
     @Property(bool, notify=changed)
     def restoring(self):
-        return self._view.restoring()
+        return self._restore is not None or (self.writing and isinstance(self._writing.operation, Restore))
+
+    @Property(str, notify=changed)
+    def restoreInfo(self):
+        if self._restore is None:
+            return ""
+        package = self._restore.package
+        source = package.contents.source()
+        text = (f"{package.path}\nCaptured {source['captured_at']} "
+                f"from profile {source['slot'] + 1} on {source['uid']}.")
+        return "\n".join([text, *(issue.message for issue in self._restore.issues)])
+
+    @property
+    def canRestore(self):
+        return (self._restore is not None and self.connected and self._restore.plan.before is self.session.baseline
+                and not (self.busy or self.dirty or self.reloadRequired))
+
+    @Slot(int, QUrl, bool)
+    def chooseFile(self, revision, url, restore):
+        if revision != self.revision or not self.connected or not self.canReload or self.reloadRequired:
+            return
+        path = url.toLocalFile()
+        if not path:
+            self.notice.emit("Choose a local JSON file.")
+            self.stateChanged.emit()
+        elif not restore:
+            self.backup(Backup(self.session.slot if self.loaded else None, filename=path))
+        elif self.ready and not self.dirty:
+            self.cancel_probe()
+            self.session.invalidate()
+            request = BackupPreview(self.driver, path, self.session.baseline)
+            self.session.submit(request)
+            self.previewRequested.emit(request)
+            if request is self.session.request:
+                self.notice.emit("")
+                self.stateChanged.emit()
+
+    @Slot(object, object, str)
+    def previewed(self, request, result, message):
+        job = self.session.finish(request)
+        if job is None:
+            return
+        if job.revision == self.revision and request.baseline is self.session.baseline and self.connected:
+            self._restore = result
+            self.notice.emit(message)
+        self.stateChanged.emit()
+
+    @Slot()
+    def cancelRestore(self):
+        if self._restore is not None:
+            self._restore = None
+            self.session.invalidate()
+            self.stateChanged.emit()
+
+    def restore(self, revision):
+        if revision == self.revision and self.canRestore:
+            review, self._restore = self._restore, None
+            self.submit_restore(Restore(review))
 
     @Property(bool, notify=changed)
     def reloadRequired(self):
@@ -166,7 +222,7 @@ class Gpa6Controller(QObject):
 
     @Property(bool, notify=changed)
     def canFactoryReset(self):
-        return self.ready and not self.restoring and bool(self.factoryResetWarning)
+        return self.ready and bool(self.factoryResetWarning)
 
     @Property(bool, notify=changed)
     def resetting(self):
@@ -190,9 +246,15 @@ class Gpa6Controller(QObject):
     def macroDraft(self):
         return self.profile.macros.draftDirty
 
+    def _set_message(self, message):
+        self._message = message
+
     @Property(str, notify=changed)
     def message(self):
-        return self._view.message()
+        macros = self.profile.macros
+        if not self._message and macros.recorded_draft:
+            return macros.validation or "Review the recorded draft and choose Update macro."
+        return self._message
 
     @Property(str, constant=True)
     def warning(self):
@@ -228,7 +290,7 @@ class Gpa6Controller(QObject):
 
     @Property(bool, notify=changed)
     def canReload(self):
-        return self.active and not self.live.running and not self.occupied and self._available()
+        return self.active and not self.restoring and not self.occupied and self._available()
 
     def reload(self, revision):
         if self.revision != revision or not self.canReload:
@@ -260,13 +322,13 @@ class Gpa6Controller(QObject):
     def repairing(self):
         return bool(self.profile.mappingIssue)
 
-    @property
+    @Property(int, notify=changed)
     def revision(self):
         return self.session.revision
 
     @property
     def ready(self):
-        return (self.connected and not self.live.running
+        return (self.connected and not self.restoring
                 and self.session.recovery == Recovery.NORMAL and not self.occupied
                 and self.session.slot >= 0 and self.session.active == self.session.slot
                 and isinstance(self.session.baseline, Snapshot) and self._available())
@@ -341,7 +403,7 @@ class Gpa6Controller(QObject):
 
     @property
     def profile_busy(self):
-        return self._publishing or self.writing or self.session.pending is not None
+        return self._publishing or self.writing or bool(self.live.running) or self.session.pending is not None
 
     @property
     def occupied(self):
@@ -351,6 +413,14 @@ class Gpa6Controller(QObject):
     def refreshing(self):
         job = self.session.request
         return isinstance(job, Gpa6Job) and isinstance(job.operation, (Read, Switch))
+
+    def backup(self, operation: Backup):
+        if self.canReload and not self.reloadRequired:
+            return self._submit(operation, preserve=True)
+
+    def submit_restore(self, operation: Restore):
+        if self.ready and not self.dirty and operation.baseline is self.session.baseline:
+            return self._submit(operation)
 
     def switch(self, slot, revision):
         if revision != self.revision or type(slot) is not int or slot not in range(4):
@@ -366,9 +436,14 @@ class Gpa6Controller(QObject):
 
     def retire(self, *, drained=False):
         """Revoke this generation. A detached write still owes us settlement."""
+        self._restore = None
+        self._message = ""
+        self._live.retire()
         self.cancel_probe()
         job = self.session.request
-        if isinstance(job, Gpa6Job):
+        if isinstance(job, BackupPreview):
+            self.session.finish(job)
+        elif isinstance(job, Gpa6Job):
             job.cancelled.set()
             if job.mutates:
                 self.session.failed(dispatched=job.dispatched.is_set())
@@ -403,6 +478,7 @@ class Gpa6Controller(QObject):
         if not background and job is self.session.request:
             self.notice.emit("")
             self.stateChanged.emit()
+        return job
 
     def check_again(self):
         if not self.canReload or not self.verifyRequired or not self.loaded:
@@ -419,7 +495,7 @@ class Gpa6Controller(QObject):
 
     def revalidate(self, *, slot_only=False):
         recovery = self.session.recovery
-        if not self.connected or self.occupied or recovery == Recovery.RELOAD:
+        if not self.connected or self.restoring or self.occupied or recovery == Recovery.RELOAD:
             return
         if slot_only and recovery == Recovery.CONFLICT:
             return
@@ -444,7 +520,7 @@ class Gpa6Controller(QObject):
             self.refresh()
 
     def status(self, state):
-        if not self.loaded or self.occupied:
+        if not self.loaded or self.restoring or self.occupied:
             return
         observation = self.profile.observe(state)
         if observation == Observation.AWAY:
@@ -528,6 +604,8 @@ class Gpa6Controller(QObject):
                 # is still needed before giving either editor authority.
                 self.session.failed()
                 accepted = False
+            elif isinstance(op, Restore):
+                accepted = self.read(result, revision=submitted.revision, destination=op.baseline.slot)
             elif isinstance(op, Setting):
                 accepted = self.written(result, submitted=submitted.candidate, written=SETTINGS_BLOCKS)
             elif isinstance(op, EditorWrite):
@@ -536,9 +614,10 @@ class Gpa6Controller(QObject):
                                         before=submitted.baseline)
             else:
                 accepted = self.read(result, preserve=job.preserve_edits,
-                                     verification=job.preserve_edits and not job.background,
+                                     verification=isinstance(op, Read) and job.preserve_edits and not job.background,
                                      revision=None if job.background else submitted.revision,
-                                     destination=op.destination if isinstance(op, Switch) else None)
+                                     destination=op.destination if isinstance(op, Switch) else None,
+                                     context=message if isinstance(op, Backup) else "")
         finally:
             self._publishing = False
             if self._writing is job:

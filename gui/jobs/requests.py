@@ -4,10 +4,9 @@
 """Frozen submissions shared by desktop editors and the device queue."""
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from threading import Event
+from dataclasses import dataclass
 
-from flydigi.application.restore import Preview
+from flydigi.domain.devices import Driver
 from flydigi.domain.gpa6_profile import Snapshot
 from flydigi.runtime.gpa6_sessions import Gpa6Job
 from flydigi.runtime.settings import SettingsRequest, SettingsTarget
@@ -56,21 +55,8 @@ class LegacyReset:
 
 
 @dataclass(frozen=True)
-class VaderRequest:
-    """A queued operation owns its copies and can never follow a new selection."""
-    action: str
-    path: str
-    uid: str
-    baseline: Snapshot | None = None
-    preview: Preview | None = None
-    filename: str = ""
-    layer: int = 0
-    macro_id: int = -1
-    stop: Event = field(default_factory=Event)
-    cancelled: Event = field(default_factory=Event)
-    dispatched: Event = field(default_factory=Event)
-    done: Event = field(default_factory=Event)
-
-    @property
-    def mutates(self) -> bool:
-        return self.preview is not None
+class BackupPreview:
+    driver: Driver
+    filename: str
+    baseline: Snapshot
+    mutates = False

@@ -203,7 +203,7 @@ class Gpa6SessionTests(MockBusTests):
         self.assertEqual(editor.gpa6Config.cfg_id, 2)
         self.assertFalse(editor.verifyRequired)
         poll()
-        (editor.buttons if vader else editor.gpa6Buttons).addAction()
+        editor.gpa6Controller.profile.buttons.addAction()
         draft = editor.gpa6Config.freeze()
         if spec.get("firmware") in ("9.0.8.6", "7.2.2.8"):
             # Only these two builds have a qualified same-slot XMUL hint.
@@ -241,7 +241,7 @@ class Gpa6SessionTests(MockBusTests):
         poll(locked=True)
         assert_editor(False)
         self.assertTrue(editor.verifyRequired)
-        (editor.refreshOnConnect if vader else editor.checkAgain)()
+        editor.gpa6Controller.checkAgain()
         until(lambda: not self.app.thread.worker._pending)
         self.assertIn(0xa3, [cmd for cmd, _ in pad.history])
         self.assertFalse(editor.verifyRequired)

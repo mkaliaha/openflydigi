@@ -9,7 +9,9 @@ from threading import Event
 
 from flydigi.application.screens import AfterUpload, Picture, panel_for, upload_screen
 from flydigi.drivers.screens import ScreenTransport
-from flydigi.runtime import controller
+from flydigi import gpa6, identity
+from flydigi.runtime import controller, gpa6_jobs as jobs
+from flydigi.runtime.gpa6_sessions import run_effect
 
 from . import reports
 from .base import Task
@@ -17,28 +19,32 @@ from .executor import DeviceExecutor
 
 
 @dataclass(frozen=True)
-class TestFeedback(Task):
-    selector: str
-    slot: int
+class Gpa6Effect(Task):
+    request: jobs.Gpa6Request
     stop: Event
     drain_on_retirement = True
+    needs_ready = False  # The editor owns readiness. Verify its UUID on the selected handle.
 
     def cancel(self):
         self.stop.set()
 
     def reject(self, publish):
-        publish(reports.VibrationTestFinished())
+        publish(reports.Gpa6EffectFinished(self.stop, None, "", False))
 
     def run(self, io: DeviceExecutor):
-        selector, stop = self.selector, self.stop
+        if self.stop.is_set():
+            return self.reject(io.publish)
+        op = self.request.operation
         try:
-            if stop.is_set():
-                return
-            controller.vibrate(io._gpa6_target(selector), self.slot, stop)
+            result = run_effect(self.request, cached=io.editor_handle, check_cancelled=io.check_cancelled,
+                                stop=self.stop, ready=lambda: io.publish(reports.MacroRecordingReady(self.stop)))
+            io.publish(reports.Gpa6EffectFinished(self.stop, result.steps, "", False))
         except Exception as exc:
-            io.publish(reports.ProfileWriteRefused(f"Vibration test: {exc}"))
-        finally:
-            io.publish(reports.VibrationTestFinished())
+            label = "Recording" if isinstance(op, jobs.Record) else "Vibration test"
+            reload = isinstance(exc, (gpa6.ReloadRequired, identity.WrongDevice, OSError))
+            if io._uid == self.request.uid and isinstance(exc, (identity.WrongDevice, OSError)):
+                io._drop()
+            io.publish(reports.Gpa6EffectFinished(self.stop, None, f"{label} failed. {exc}", reload))
 
 
 @dataclass(frozen=True)
