@@ -136,13 +136,27 @@ as well as the status. Both builds preserved staging across A3 reads, so
 the driver can recheck the complete review before committing on those
 builds. A switch after the last check can still redirect a commit.
 
-A2 selects a resident slot. On both images A2 echoed the destination
-with outgoing checksums before its task stored the outgoing profile.
-The [desktop](../development/gpa6-session.md#what-a-write-can-change)
-sends A2 once and immediately queries RAM 1 with A3. This confirms
-the active slot and starts the destination read. A reply showing the
-previous slot allows another query after 100 ms. The CLI confirms with
-A1. A third slot stops verification. Neither path retries A2.
+A2 selects a resident slot. Its immediate reply echoes the destination
+with outgoing checksums before activation. Keep the same receive window
+open for the controller's queued A1 status. A valid A1 naming the requested
+slot confirms activation. An explicit A2 rejection stops the operation.
+Never resend A2 or poll to confirm a switch.
+
+In [firmware replay](../../tools/firmware_acceptance/gpa6_profiles.py) the
+switch task sets a pending flag. The report service builds A1 from the
+current state and clears the flag. All 12 changes between distinct slots
+produced one A1 on Apex 6 and Pro 9.0.8.6 and Vader 5 Pro 7.2.2.8.
+Selecting the current slot produced none. Two changes before the report
+service ran produced one A1 for the latest slot. The service and TX enqueue
+addresses are 0x08018DB4 and 0x080176D4 on Apex, 0x0801EBDC and 0x0801D36C
+on Vader. Delivery to the host depends on the transport.
+
+On a Pro 9.0.8.6 receiver, sending one A3 query immediately after A2 on
+Profile 2 → 3 sometimes produced two identical replies with 0x36 and A1
+between them. This occurred with both RAM 1 and RAM 4, even with no further
+host request. In a controlled run both immediate queries duplicated.
+All 11 queries sent after the matching A1 returned once, including four
+Profile 2 → 3 changes. The capture does not locate the source of the repeat.
 
 A7 acknowledged even a stale slot and its task stored
 the active profile. Both tasks can persist globals. The [live review](../development/gpa6-session.md)

@@ -69,8 +69,9 @@ Reconnect and Reload read the running profile without selecting another slot.
 
 Only deliberate slot selection can send A2. Ask for confirmation only
 when the switch would discard an unapplied draft. The desktop skips
-outgoing reads and recovery files. It [checks the destination](gpa6-session.md#what-a-write-can-change)
-before replacing the drafts.
+outgoing reads and recovery files. The [queued A1 report](gpa6-session.md#what-a-write-can-change)
+confirms selection. If loading the new profile then fails, the desktop
+reports the selected slot and requires a reload before editing.
 
 ### Apex 6 and Apex 6 Pro
 

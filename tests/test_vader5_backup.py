@@ -257,7 +257,7 @@ class BackupTests(unittest.TestCase):
         self.assertEqual(self.mutations(), [(0xa2, bytes([1]))])
         self.assertEqual(backup.load_config(self.recovery).blocks(), self.current.blocks())
 
-    def test_switch_detects_a_late_local_remap_before_dispatch_in_ack_or_while_queued(self):
+    def test_switch_detects_a_late_local_remap_before_dispatch_or_while_queued(self):
         self.pad.auto_advance = False
         send = self.pad.send
         original, remap = self.current.blocks()[5], self.wanted.blocks()[5]
@@ -277,9 +277,10 @@ class BackupTests(unittest.TestCase):
                         self.pad.configs[2][5] = remap
                     replies = send(report, **kwargs)
                     if command == 0xa2:
-                        # Isolate the ACK check from the post-switch A1 check.
-                        self.pad.configs[2][5] = remap if stage == "queued" else original
+                        if stage == "queued":
+                            self.pad.configs[2][5] = remap
                         self.pad.run_tasks()
+                        replies.append(self.pad._reply(0xa1, self.pad.config_state()))
                     return replies
 
                 with patch.object(self.pad, "send", shortcut), self.assertRaisesRegex(
@@ -289,16 +290,25 @@ class BackupTests(unittest.TestCase):
                 self.assertEqual(self.pad.slot, 2 if stage == "before" else 1)
                 self.assertEqual(backup.load_config(self.recovery).blocks(), self.current.blocks())
 
-    def test_gpa6_slot_readback_waits_only_for_previous_slot_or_missed_read(self):
+    def test_gpa6_switch_requires_a_valid_queued_status_for_the_destination(self):
         for pad in (self.pad, FakeApex6()):
-            protocol = gpa6.Protocol(pad)
-            with patch.object(protocol, "slot", side_effect=[2, gpa6.ReplyTimeout("late"), 1]) as read:
-                protocol.select_slot(1, previous=2)
-                self.assertEqual(read.call_count, 3)
-            with patch.object(protocol, "slot", return_value=3) as read, self.assertRaises(gpa6.ProtocolError):
-                protocol.select_slot(2, previous=1)
-            read.assert_called_once_with()
-            self.assertEqual([cmd for cmd, _ in pad.history if cmd == 0xa2], [0xa2, 0xa2])
+            for fault in ("wrong", "checksum", "missing"):
+                with self.subTest(pad=pad.path, fault=fault):
+                    pad.change_profile(0)
+                    pad.history.clear()
+                    send = pad.send
+
+                    def interfere(report, **kwargs):
+                        ack, status = send(report, **kwargs)
+                        if fault == "wrong":
+                            status = pad._reply(0xa1, b"\x02" + pad.config_state()[1:])
+                        if fault == "checksum":
+                            status = status[:-1] + bytes([status[-1] ^ 1])
+                        return [ack] if fault == "missing" else [ack, status]
+
+                    with patch.object(pad, "send", interfere), self.assertRaises(gpa6.ProtocolError):
+                        gpa6.Protocol(pad).select_slot(1)
+                    self.assertEqual(list(pad.history), [(0xa2, b"\x01")])
 
     def test_roundtrip_preserves_identity_title_unknown_bytes_and_other_slots(self):
         original = self.current.blocks()

@@ -175,7 +175,7 @@ class Gpa6QueueTests(MockBusTests):
             history = list(self.pad.history)
             self.assertEqual(history[0], (0xa2, b"\x02"))
             self.assertTrue(all(cmd == 0xa3 for cmd, _ in history[1:]))
-            self.assertCountEqual([body[1] for _, body in history[1:] if body[0] == 1], [1, 4, 5, 6])
+            self.assertEqual([body[1] for _, body in history[1:] if body[0] == 1], [4, 5, 6])
             self.assertFalse(any(body[:2] == b"\x00\x01" for _, body in history[1:]))
             self.assertEqual(switched.blocks(), {ram: self.pad.ram(ram) for ram in saved.blocks()})
 
@@ -641,6 +641,8 @@ class Gpa6QueueTests(MockBusTests):
                 result, message, reload_required = self.perform(switch)
             self.assertIsNone(result)
             self.assertTrue(switch.dispatched.is_set() and reload_required, message)
+            self.assertIn("Profile 3 selected", message)
+            self.assertNotIn("switch failed", message)
             self.assertEqual(self.pad.slot, 2)
             current = self.read(background=True)
             refused = self.job(gpa6.Switch(current, 1))

@@ -5,12 +5,12 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from contextlib import contextmanager
+from datetime import datetime, timezone
 from threading import Event
-from typing import Any, Callable, Generic, Iterator, TypeVar, final
+from typing import Any, Callable, Generic, TypeVar, final
 
 from .. import gpa6, identity
-from ..application.gpa6_profiles import BatchWrite, EditorWrite, FactoryReset, plan_active, plan_switch
+from ..application.gpa6_profiles import BatchWrite, EditorWrite, FactoryReset, check_switch, plan_active
 from ..application.restore import Preview
 from ..application.settings import SettingChange, plan_settings
 from ..codecs.gpa6 import rules
@@ -75,11 +75,6 @@ class _Selection(gpa6.Protocol):
         self.sent = True
         if self.signal is not None:
             self.signal.set()
-
-    def select_profile(self, slot: int, before: Snapshot) -> dict[int, bytes]:
-        """One A3 per block. The first query also confirms deferred activation."""
-        _, settings = self._select_and_confirm(slot, before.slot, first_ram=1)
-        return gpa6_capture.read_profile_blocks(self, settings, before)
 
 
 class Gpa6Pad(ABC, Generic[C]):
@@ -195,12 +190,11 @@ class Gpa6Pad(ABC, Generic[C]):
             return self.read(verify_global=verify_global)
         with self.ctrl.claim(timeout=0):
             reader = self.connection.reader(self.ctrl, self.driver, self.uid)
-            settings = reader.protocol.ram_info(1)
-            blocks = gpa6_capture.read_profile_blocks(reader.protocol, settings, baseline)
+            slot, blocks = gpa6_capture.read_profile_blocks(reader.protocol, baseline)
             self.ctrl.check_connected()
             if verify_global:
-                global_config(blocks[1], reader.versions[0], slot=settings[0])
-            return self.config_type.from_active(blocks, reader.source(settings[0], mock=bus.is_mock(self.ctrl.path)))
+                global_config(blocks[1], reader.versions[0], slot=slot)
+            return self.config_type.from_active(blocks, reader.source(slot, mock=bus.is_mock(self.ctrl.path)))
 
     @final
     def write_editor(self, edit: EditorWrite | BatchWrite, *, publish_recovery: Callable[[C], object] | None = None,
@@ -380,84 +374,74 @@ class Gpa6Pad(ABC, Generic[C]):
         return verified
 
     @final
-    def switch(self, slot: int, *, expected_config: Snapshot | None,
+    def switch(self, slot: int, *, expected_config: Snapshot | None = None,
                publish_recovery: Callable[[C], object] | None = None, expected_slot: int | None = None,
-               check_cancelled: Check | None = None, dispatched: Event | None = None) -> C:
-        """Select the requested slot once and load its active configuration."""
+               check_cancelled: Check | None = None, dispatched: Event | None = None) -> C | None:
+        """Select once. Only callers with a profile open need the destination bytes."""
         with self.ctrl.claim(timeout=0):
-            self._check_switch_review(expected_config)
-            if publish_recovery is None:
-                if self.connection is None or expected_config is None:
-                    raise ValueError("Switching without a backup requires a reviewed profile on the selected connection")
-                return self._switch_reviewed(slot, expected_config, expected_slot, check_cancelled, dispatched)
-            capture = self.snapshot(operation=Operation.SWITCH, switch_review=expected_config)
-            before = self.from_snapshot(capture)
-            original = checked_global(capture)
-            baseline = before.freeze()
-            plan = plan_switch(baseline, slot, expected_slot=expected_slot, expected_config=expected_config)
-            if plan.before.slot == slot:
-                return before
+            if expected_config is not None:
+                self._check_switch_review(expected_config)
+            capture = None
+            if publish_recovery is not None:
+                capture = self.snapshot(operation=Operation.SWITCH, switch_review=expected_config)
+                current = capture["active_slot"]
+                outgoing = self.from_snapshot(capture)
+                if expected_config is not None and not outgoing.freeze().same_baseline(expected_config):
+                    raise gpa6.ReloadRequired("Configuration changed before switch. No switch was sent.")
+            else:
+                current = self._switch_source(expected_config, expected_slot)
 
-            verify_crc = rules.from_info(capture["info"]).verify_mapping_crc
-            mapping = baseline.block(5)
-            if verify_crc:
-                gpa6.check_mapping_crc(active_state(capture), mapping, "before switch")
-            publish_recovery(before.copy())
+            check_switch(current, slot, expected_slot)
+            if slot == current:
+                return self.config_type.thaw(expected_config) if expected_config is not None else None
+            if capture is not None:
+                assert publish_recovery is not None
+                original = checked_global(capture)
+                if rules.from_info(capture["info"]).verify_mapping_crc:
+                    gpa6.check_mapping_crc(active_state(capture), ram(capture)[5], "before switch")
+                publish_recovery(outgoing)
 
-            outgoing = capture["active_slot"]
-            with self._selection(slot, check_cancelled, dispatched, after_backup=capture) as protocol:
-                ack = protocol.select_slot(slot, previous=outgoing)
-                # A2 can acknowledge before the outgoing profile is flushed.
-                # A zero inactive CRC is ambiguous on a factory slot.
-                crc = capture["slot_crc16"][outgoing]
-                if verify_crc and ack[1 + outgoing] != crc:
-                    raise gpa6.ProtocolError("Outgoing mapping changed during switch")
-                observed = self.snapshot()
-                after = self.from_snapshot(observed)
-                result = after.freeze()
-                plan.verify_destination(result)
-                if original != checked_global(observed):
+            transport = _OneShot(self.ctrl, gpa6.frame(0xa2, bytes([slot])))
+            protocol = _Selection(transport, capture, check_cancelled, dispatched)
+            try:
+                state = protocol.select_slot(slot)
+            except Exception as exc:
+                if not protocol.sent or switch_rejected(exc):
+                    raise
+                raise gpa6.ReloadRequired(f"Profile switch unconfirmed. Reload the active profile. {exc}") from exc
+
+            try:
+                if capture is not None and rules.from_info(capture["info"]).verify_mapping_crc:
+                    previous = capture["active_slot"]
+                    stored = state[1 + previous]
+                    if stored and stored != capture["slot_crc16"][previous]:
+                        raise gpa6.ProtocolError("Outgoing mapping changed during switch")
+                if expected_config is None:
+                    return None
+                _, blocks = gpa6_capture.read_profile_blocks(protocol, expected_config, selection=state)
+                self.ctrl.check_connected()
+                origin = expected_config.source()
+                global_config(blocks[1], origin["format_versions"][0], slot=slot)
+                if capture is not None and original != blocks[1][2:]:
                     raise gpa6.ProtocolError("Global settings changed during switch")
-                if verify_crc:
-                    stored = observed["slot_crc16"][outgoing]
-                    if stored and stored != crc:
-                        raise gpa6.ProtocolError("Outgoing mapping changed after switch acknowledgment")
-                    gpa6.check_mapping_crc(active_state(observed), result.block(5), "after switch")
-                return after
+                origin.update(slot=slot, captured_at=datetime.now(timezone.utc).isoformat())
+                return self.config_type.from_active(blocks, origin)
+            except Exception as exc:
+                raise gpa6.ReloadRequired(f"Profile {slot + 1} selected. Reload to refresh its settings. {exc}") from exc
 
-    def _switch_reviewed(self, slot: int, before: Snapshot, expected_slot: int | None,
-                         check_cancelled: Check | None, dispatched: Event | None) -> C:
-        """The desktop selects an absolute destination. No outgoing RAM is written by the app."""
-        assert self.connection is not None
-        reader = self.connection.reader(self.ctrl, self.driver, self.uid)
-        resolve_target(self.connection.target.observation, Operation.SWITCH)
+    def _switch_source(self, before: Snapshot | None, expected_slot: int | None) -> int | None:
+        """A new CLI session needs the slot number. The desktop already has it."""
+        if before is not None and self.connection is None:
+            raise ValueError("An open profile requires its selected connection")
+        connection = self.connection or gpa6_capture.Connection(self.ctrl, self.driver, self.uid)
+        reader = connection.reader(self.ctrl, self.driver, self.uid)
+        resolve_target(connection.target.observation, Operation.SWITCH)
+        if before is None:
+            return reader.protocol.slot()
         origin = before.source()
         if (before.blocks().keys() != RAM_BLOCKS.keys() or origin["slot"] != before.slot
                 or origin["uid"] != reader.uid or origin.get("mock") is not bus.is_mock(self.ctrl.path)
                 or build_id(origin) != build_id(reader.found["info"])
                 or tuple(origin["format_versions"]) != reader.versions):
             raise gpa6.ReloadRequired("Expected a complete review from this controller.")
-        plan_switch(before, slot, expected_slot=expected_slot, expected_config=None)
-        if expected_slot is not None and reader.protocol.slot() != expected_slot:
-            raise gpa6.ReloadRequired("Active slot changed before switch")
-        if slot == before.slot:
-            return self.config_type.thaw(before)
-
-        with self._selection(slot, check_cancelled, dispatched) as protocol:
-            blocks = protocol.select_profile(slot, before)
-            self.ctrl.check_connected()
-            global_config(blocks[1], reader.versions[0], slot=slot)
-            return self.config_type.from_active(blocks, reader.source(slot, mock=bus.is_mock(self.ctrl.path)))
-
-    @contextmanager
-    def _selection(self, slot: int, check_cancelled: Check | None, dispatched: Event | None,
-                   *, after_backup: Capture | None = None) -> Iterator[_Selection]:
-        """Only an explicit A2 rejection can rule out a switch after dispatch."""
-        transport = _OneShot(self.ctrl, gpa6.frame(0xa2, bytes([slot])))
-        protocol = _Selection(transport, after_backup, check_cancelled, dispatched)
-        try:
-            yield protocol
-        except Exception as exc:
-            if not protocol.sent or switch_rejected(exc):
-                raise
-            raise gpa6.ReloadRequired(f"Profile switch unconfirmed. Reload the active profile. {exc}") from exc
+        return before.slot if expected_slot is None else reader.protocol.slot()

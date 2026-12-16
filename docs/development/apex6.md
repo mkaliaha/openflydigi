@@ -32,7 +32,7 @@ on the base model remains unverified.
 The [GPA6 job adapter](../../gui/jobs/gpa6_profile.py) connects the
 [profile driver](../../flydigi/drivers/apex_profiles.py) to the desktop worker.
 [Apex telemetry](../../gui/apex6.py) supplies background status on the selected
-handle. Reconnect reads the running slot. A mismatch blocks Apply and keeps
+handle. Reconnect reads the running slot. A mismatch blocks saves and keeps
 the original draft available for review. The desktop selection and the
 Apex 5 game daemon preference are independent.
 
@@ -78,8 +78,8 @@ Format versions must match except for the verified upgrade from
 requires [XMUL 1.10](../protocol/gpa6.md#xmul-110-on-pro-firmware-9086),
 the planner converts 1.9 before writing. There is no reverse conversion.
 
-The [transaction](gpa6-session.md) verifies a recovery copy before
-mutation. Changed trigger records must be reproducible with area 0 commands.
+The [restore transaction](gpa6-session.md#profile-backups-and-restores) verifies a recovery copy before
+writing. Changed trigger records must be reproducible with area 0 commands.
 The plan leaves all motor bytes outside the two trigger records intact. RAM 6 never
 uses A4. A transition that would erase unknown bytes is refused. Save (A7)
 is outside rollback. A missing reply leaves persistence uncertain.

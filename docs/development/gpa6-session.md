@@ -43,20 +43,25 @@ alone when the mapping is unchanged. Editing a 1.9 mapping upgrades it to
 1.10. Grip output follows the controller's feature flags.
 
 The desktop asks for confirmation only when switching would discard a
-draft. A2 selects an absolute slot, so a shortcut on the pad before
-dispatch does not redirect the request. On the selected connection,
-A2 is the first command. The first A3 query confirms the active slot
-and supplies the checksum for RAM 1. Wait and retry the read if the
-controller still reports the previous slot. Never resend A2.
+draft. A2 selects an absolute slot. The [shared selector](../protocol/gpa6.md)
+sends it once and waits for the controller's queued A1 to name the
+destination. The CLI reads the slot number first to handle an already
+active slot and check any source guard. The desktop has the slot in its
+open profile. Neither issues a confirmation request.
 
-The desktop queries each destination block once. It updates the slot
-byte in its cached RAM 1 header, then reuses any block whose length and
-CRC32 match. Every downloaded chunk must report the requested slot, index
-and length. The assembled bytes must match the queried CRC32. This costs
-five requests when all blocks match, plus one per 16 bytes of each changed
-block, rounded up. A change after a block was read can surface on a later
-poll, reload or write. CLI switches still back up the outgoing profile and
-recheck it after writing the file.
+Once A1 arrives the desktop loads the destination for editing. On builds
+with a known global checksum, matching settings need only a new RAM 1
+header. Otherwise the desktop queries RAM 1. It queries lighting, mapping
+and motors once each, reusing cached bytes when the length and CRC32
+match. This costs four requests including A2 when everything matches,
+plus one per 16 bytes of each changed profile block, rounded up. Each
+downloaded chunk must name the correct slot, index and length, and the
+assembled block must match its CRC32. A failed refresh after A1 leaves
+the new profile selected and requires a reload before editing.
+
+Routine switches create no backup. The CLI can save the outgoing profile
+with `--recovery` or the Apex `--directory` option. The driver rechecks
+the outgoing profile after writing the requested file.
 
 ## Profile backups and restores
 

@@ -353,13 +353,14 @@ class ApexSwitchTests(unittest.TestCase):
                 def during_switch(packet, **kwargs):
                     if packet[3] == 0xa2 and change == "remap":
                         pad.configs[0][5] = profile.timing(pad.ram(5), long_ms=710)
+                    if packet[3] == 0xa2 and change == "settings":
+                        pad.global_data[5] += 1
                     response = send(packet, **kwargs)
                     if packet[3] == 0xa2:
                         if change == "remap_after_ack":
                             pad.configs[0][5] = profile.timing(pad.ram(5), long_ms=710)
                             pad.run_tasks()
-                        elif change == "settings":
-                            pad.global_data[5] += 1
+                            response.append(pad._reply(0xa1, pad.config_state()))
                         elif change == "read_failure":
                             pad.faults[0xa3] = deque(["packet_error"])
                     return response

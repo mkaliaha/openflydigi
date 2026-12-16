@@ -220,7 +220,7 @@ def test_everything_that_opens_a_pad_to_write_takes_the_guard():
                              "BatchWrite(current.freeze(), wanted.freeze(), save=self.save",
                              "self.pad.write_editor(request, publish_recovery=self.publish_recovery)")
                     checks = ("ProfileSettings(job.pad, baseline=before", "reset_and_read(",
-                              "job.pad.switch(destination, expected_config=review",
+                              "job.pad.switch(destination, expected_slot=job.expected_slot",
                               "job.pad.restore(review, load=reviewed_loader(package)")
                     if ("Commands(Gpa6Vader5)" in vader and "required = self.pad_type.driver is Driver.VADER5" in entry
                             and "required and (expected_slot(args) is None or not consent)" in entry

@@ -22,7 +22,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "tools")]
 from firmware_acceptance.apex import ApexLoader
-from firmware_acceptance.gpa6_profiles import ApexProfiles, settings
+from firmware_acceptance.gpa6_profiles import ApexProfiles, queued_status, settings, switch_reports
 from firmware_acceptance.machine import FLASH, INPUT
 from firmware_acceptance.vader import Firmware
 from flydigi.application.gpa6_profiles import plan_profile
@@ -958,7 +958,7 @@ def shortcuts(fw, base, root):
     print("On-pad remap preserved before A4 commit (including an exact match) and before A7")
 
     # A2 can flush a shortcut that completed after the recovery snapshot.
-    # Exercise the last query, the outgoing CRC in A2, and the queued switch.
+    # Compare the backup to the outgoing CRC in the queued A1.
     for when in ("before", "ack", "queued"):
         p = fw.boot()
         p.set_global(23, b"\1")
@@ -985,6 +985,7 @@ def shortcuts(fw, base, root):
             else:
                 fw.call(0x22108)
                 assert fw.activate() == [0]
+            replies.extend(queued_status(fw))
             return replies
 
         with patch.object(fw, "send", switch_race):
@@ -1294,19 +1295,15 @@ def guarded_writes(fw, root):
     print("Guarded editor: rotary levels, independent triggers, lost ACK rollback, C macro, Save and restore passed")
 
     def switch(before, slot, *, prefix="leaving"):
-        # The dispatcher's A2 acknowledgment precedes the event pump.
-        # Let the first A1 return the old slot, then run the actual tasks.
-        pending = False
         selections = []
+
         def dispatch(report, **kwargs):
-            nonlocal pending
             replies = send(report, **kwargs)
             if report[3] == 0xa2:
                 selections.append(report[5])
-                pending = True
-            elif pending and report[3] == 0xa1:
-                pending = False
-                fw.call(0x22108)
+                assert not kwargs["until"](replies)
+                replies.extend(switch_reports(fw))
+                assert kwargs["until"](replies)
                 assert fw.activate() == [0]
             return replies
 
@@ -1314,7 +1311,7 @@ def guarded_writes(fw, root):
         with patch.object(fw, "send", dispatch):
             selected = vader5.Gpa6Vader5(fw, uid).switch(
                 slot, expected_config=before.freeze(), publish_recovery=partial(backup.publish_recovery, recovery))
-        assert not pending and selections == [slot] and selected.cfg_id == slot
+        assert selections == [slot] and selected.cfg_id == slot
         assert backup.load_config(recovery).blocks() == before.blocks()
         assert selected.blocks() == snapshot(p)
         return selected

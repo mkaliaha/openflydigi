@@ -460,20 +460,16 @@ on DeviceType 130 with main 7.2.2.8, features `0x27` and command 7 formats
 and the automatic recovery copy include any pending RAM changes and
 the global settings shared by all profiles.
 
-- Only the explicit slot selector sends A2. After verifying the outgoing
-  recovery file, it rereads the source and rechecks the slot, length and
-  CRC32 of all four RAM blocks before sending one A2. The shared GPA6
-  selector allows up to three A1 reads if the previous slot is still active
-  or a reply times out. A different selection fails immediately. After a
-  switch the Vader editor verifies the destination, controller identity,
-  formats and unchanged global payload. It checks the outgoing slot's
-  CRC16 in the A2 reply and checks any nonzero outgoing CRC16 in A1 after
-  the switch. Zero in an inactive slot is ambiguous. A clean factory slot
-  had no stored record. An edited profile with a left trigger midpoint of
-  (138, 189) and a 329 ms double-press window had a stored record with
-  CRC16 zero. Both switched back byte-for-byte in the replay. The editor
-  keeps the recovery copy and verifies the active destination in both cases.
-  It never retries or reverses A2.
+- Only the explicit slot selector sends A2. The [shared GPA6 selector](../protocol/gpa6.md)
+  waits for the firmware's queued A1 status. A2 itself only echoes the
+  requested slot with outgoing checksums. The selector never repeats or
+  reverses A2. If a recovery file was requested, the driver checks the
+  outgoing RAM after writing it and compares any nonzero outgoing mapping
+  CRC16 in the queued A1 with the backup. Zero in an inactive slot is
+  ambiguous. A clean factory slot had no stored record. An edited profile
+  with a left trigger midpoint of (138, 189) and a 329 ms double-press window
+  had a stored record with CRC16 zero. Both switched back byte-for-byte in
+  the replay.
 - [Full backups](../../flydigi/storage/gpa6_packages.py) use
   `openflydigi.gpa6.backup.v2` with scope `vader-backup`. They contain
   raw blocks 1, 4, 5 and 6, the
@@ -548,9 +544,8 @@ When the pending edit was itself M2 → A, the shortcut produced bytes
 identical to the proposal. Aborting before commit preserved those bytes
 and M2 still produced A. A separate slot-switch replay injected the same
 shortcut at three points. A change during the last source read stopped
-A2. A change at dispatch appeared in the A2 reply and was already saved
-to the outgoing slot. A change while the switch was queued was detected
-by the post-switch check. All three required a reload. The recovery file
+A2. The queued A1 exposed a change at dispatch and a change while the
+switch was queued. All three required a reload. The requested backup
 still described the original reviewed profile.
 
 An XMUL 1.8 profile with custom curves and zones on both triggers loaded
@@ -577,8 +572,9 @@ the writer applied a Z → Y binding, disabled both triggers and turned off
 lighting. Each slot retained the changes and played Y after initialization.
 Restoring each recovery file reproduced the original slot after a second
 initialization. The harness ran the production slot selector for each
-switch, letting the first A1 return the old slot before running the
-firmware event pump.
+switch, running the queued switch task and the status report service
+after the early A2 reply. The selector received the firmware's A1 without
+sending a status request.
 
 The replay also exported and reimported a named C → X macro from slot 4.
 Switching to slot 1 persisted the slot 4 mapping without A7. The replay

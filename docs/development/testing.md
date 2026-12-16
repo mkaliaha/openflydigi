@@ -200,7 +200,10 @@ RAM before the firmware loads and plays the edited bytes. A separate
 [paired profile replay](../../tools/firmware_acceptance/gpa6_profiles.py)
 runs the Apex handlers with base and Pro board flags and the Vader dispatcher
 from boot. It compares all eight A0 fields, LGHT, XMUL, A2 and A7 before
-and after their storage tasks, plus selected motor commands. On both builds
+and after their storage tasks, plus selected motor commands. The switch
+test runs each image's status service and collects A1 at the transmit
+queue. It verifies that the early A2 reply leaves the receive window open
+and the queued A1 completes selection without polling. On both builds
 the Factory Reset check verifies the early AF FF acknowledgement before
 storage changes. This leaves radio pairing and restart timing untested. The test
 also checks known refusals of runtime motor replay. It cannot establish

@@ -26,7 +26,7 @@ from flydigi.runtime.settings import SettingsRequest, SettingsTarget
 from flydigi.storage.catalog import Catalog, Publisher
 
 from .apex import ApexLoader
-from .gpa6_profiles import ApexProfiles, _read
+from .gpa6_profiles import ApexProfiles, _read, switch_reports
 from .machine import FLASH, INPUT
 from .vader import Firmware
 
@@ -61,7 +61,7 @@ class Desktop:
             history.append((report[3], bytes(report[5:report[4] + 3])))
             reply = send(report, **kwargs)
             if report[3] == 0xa2:
-                self.chip.call(self.chip.switch_task)
+                reply.extend(switch_reports(self.chip))
             return reply
 
         with patch.object(self.chip, "send", dispatch):
@@ -110,7 +110,8 @@ class Desktop:
                 assert snapshot.slot == operation.destination
                 reads = history[1:]
             assert all(cmd == 0xa3 for cmd, _ in reads)
-            assert sorted(body[1] for _, body in reads if body[0]) == [1, 4, 5, 6]
+            domains = [4, 5, 6] if isinstance(operation, Switch) else [1, 4, 5, 6]
+            assert sorted(body[1] for _, body in reads if body[0]) == domains
         if isinstance(operation, EditorWrite):
             assert not any(cmd == 0xa3 and not body[0] for cmd, body in history)
             assert sum(cmd == 0xa7 for cmd, _ in history) == int(operation.save)
