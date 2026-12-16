@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
 # SPDX-License-Identifier: MIT
-FROM docker.io/library/archlinux:base AS guest
+FROM public.ecr.aws/docker/library/archlinux:base AS guest
 RUN pacman -Syu --noconfirm --needed linux mkinitcpio dbus-broker-units polkit python-gobject fuse3 \
     libglvnd mesa ttf-dejavu xorg-server-xvfb xorg-xauth && pacman -Scc --noconfirm \
     && useradd --create-home tester \
@@ -19,7 +19,7 @@ RUN chmod +x /opt/test/guest-test /opt/test/user-test && mkdir -p /etc/systemd/s
     && ln -s ../appimage-test.service /etc/systemd/system/multi-user.target.wants/ \
     && systemctl mask serial-getty@ttyS0.service
 
-FROM docker.io/library/debian:trixie
+FROM public.ecr.aws/docker/library/debian:trixie
 RUN apt-get update && apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils e2fsprogs \
     && rm -rf /var/lib/apt/lists/*
 RUN --mount=from=guest,target=/guest \
