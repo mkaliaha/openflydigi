@@ -292,9 +292,12 @@ def upload(args, frames, interval):
         raise ValueError("recovery --port requires serial upload without --device")
     if driver is Driver.APEX6 and not args.device and not args.port:
         raise ValueError("Apex 6 requires either --device SELECTOR or an explicit recovery --port")
+    if interval == 0 and (args.command != "send" or args.via != "serial"):
+        raise ValueError("--interval 0 requires a serial Apex 5 .bin upload with --restore-default")
     picture = Picture(driver, frames, interval, args.restore_default)
-    print(f"{len(picture.frames)} frame(s), {len(picture.frames) * panel.FRAME_LEN} bytes, "
-          f"{interval} ms per frame")
+    timing = ("Space Station stock frame_rate 0 (playback speed unverified)"
+              if interval == 0 else f"{interval} ms per frame")
+    print(f"{len(picture.frames)} frame(s), {len(picture.frames) * panel.FRAME_LEN} bytes, {timing}")
     if args.via == "hid":
         return upload_over_hid(args, picture.frames, interval)
     if args.port is not None:
@@ -455,7 +458,8 @@ def command(argv, context):
 
     p = sub.add_parser("send", parents=[sending], epilog=recovery_help, help="upload a .bin unchanged")
     p.add_argument("file")
-    p.add_argument("--interval", type=int, help="milliseconds per frame")
+    p.add_argument("--interval", type=int, help="milliseconds per frame (default 100). For Apex 5 serial "
+                   "send with --restore-default, 0 sends Space Station's raw frame_rate 0")
     register(p, do_send, Effect.WRITE)
 
     args = parser.parse_args(argv)

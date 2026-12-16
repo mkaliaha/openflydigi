@@ -94,8 +94,11 @@ class Picture:
             raise OtaError("Unsupported panel driver")
         spec = _FORMATS[driver]
         if (isinstance(interval_ms, bool) or not isinstance(interval_ms, (int, float))
-                or not math.isfinite(interval_ms) or interval_ms <= 0):
-            raise OtaError("frame interval must be finite and positive")
+                or not math.isfinite(interval_ms) or interval_ms < 0):
+            raise OtaError("frame interval must be finite and nonnegative")
+        # Space Station passes a raw zero to the updater for Apex 5 stock images.
+        if interval_ms == 0 and not (driver is Driver.LEGACY and restore_default is True):
+            raise OtaError("frame interval 0 requires an Apex 5 stock restore")
         if spec.strict_limits and not spec.minimum_ms <= interval_ms <= spec.maximum_ms:
             raise OtaError(f"Apex 6 frame interval must be {spec.minimum_ms}..{spec.maximum_ms} ms")
         maximum = spec.max_frames

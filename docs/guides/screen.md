@@ -33,9 +33,10 @@ synchronization and restart. Allow about 15 seconds after the last write.
 
 The picture count is one byte. HID and serial uploads reject more than 255
 frames. The Apex 5 GUI takes the first 255 and warns when the image reader
-reports more. The CLI validates frame count, dimensions, header and a finite
-positive interval before switching modes. The Apex 6 CLI and desktop reject
-animations over 150 frames.
+reports more. The CLI validates the frame count, dimensions, header and
+interval before switching modes. Only an [Apex 5 stock restore](#restore-the-apex-5-stock-animation)
+can use interval zero. The Apex 6 CLI and desktop reject animations over
+150 frames.
 
 ### Command 242 is not a harmless screen test
 
@@ -62,7 +63,7 @@ editor loads images with Qt. The CLI's `check` command uses only the backend.
 | `probe` | Send only the HID-family start envelope for command 208. |
 | `show IMAGE` | Upload the first source frame at a 100 ms frame interval. |
 | `animate IMAGE` | Use one interval for all frames. The longest source delay wins, with a 100 ms fallback. Override with `--interval`. |
-| `send FILE.bin` | Upload encoded frames unchanged at `--interval` or 100 ms. Keep it at 255 frames or fewer. |
+| `send FILE.bin` | Upload encoded frames unchanged at `--interval` or 100 ms. Use [stock restore timing](#restore-the-apex-5-stock-animation) to reproduce Space Station’s zero value. |
 
 Controller-facing subcommands accept `--device SELECTOR` and `--wait`. The
 selector can be a node path, UID or UID prefix, MAC address, or nickname.
@@ -104,12 +105,43 @@ The checkout CLI equivalent is `tools/apex5-setup install-rules`.
 If permission fails after the switch, correct the rules and retry with
 `--port`. The app never retries a whole upload automatically.
 
-For an Apex 5 factory image, provide `default_screen_image_<deviceType>.bin`
-to `send` with `--restore-default`. This flag marks the uploaded image as
-stock. The file contains no timing data. OpenFlydigi uses 100 ms per frame
-unless you set `--interval`. The [Apex 5 factory playback speed](../../PROTOCOL.md#apex-5-stock-animation-timing)
-is unconfirmed. The Apex 5 desktop uploader always sends custom images.
-[Apex 6](apex6.md#apex-6-screen-uploads) offers **Restore stock image**.
+## Restore the Apex 5 stock animation
+
+**This replaces the stored animation.** The controller cannot export it.
+Use the CLI for an Apex 5 stock restore. The desktop app sends custom
+images on Apex 5 and offers **Restore stock image** on [Apex 6](apex6.md#apex-6-screen-uploads).
+
+Connect the pad by USB. Copy its full selector from `list` and check the
+device type with `show`.
+
+~~~bash
+tools/flydigi-devices list --pads
+tools/flydigi-devices show --device uid:YOUR_UID
+~~~
+
+Use the matching file from Space Station’s
+`Configs/Controller/k5/default/default_screen_image_<deviceType>.bin`.
+For **device type 128** only, Flydigi’s [standard 137-frame download](https://space_station.flydigi.com/assets/default_screen_image_149-CKZaevgU.bin)
+is byte-identical to the Apex 5 file. Replace `STOCK_FILE.bin` with your
+file path and check the frames offline.
+
+~~~bash
+tools/flydigi-screen check STOCK_FILE.bin
+~~~
+
+To reproduce [Space Station’s restore request](../../PROTOCOL.md#apex-5-stock-animation-timing),
+use both flags. `--restore-default` marks the supplied frames as stock.
+`--interval 0` sends the raw frame-rate byte `0`. The actual playback speed
+on hardware is unknown. Omit `--interval` for the usual 100 ms per frame or
+set a positive value in milliseconds.
+
+~~~bash
+tools/flydigi-screen send STOCK_FILE.bin --device uid:YOUR_UID --restore-default --interval 0
+~~~
+
+Allow about an hour for 137 frames. Keep the pad powered and connected
+through synchronization and restart. For [recovery](#safety-requirements),
+retain both flags and replace `--device uid:YOUR_UID` with the verified `--port`.
 
 ## GUI behavior
 

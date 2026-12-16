@@ -91,7 +91,8 @@ def test_the_picture_metadata_matches_space_stations():
     # two paths disagree and this is the one that reaches the screen.
     check("100 ms is 10", screen_ota.frame_rate(100) == 10)
     check("40 ms is 4", screen_ota.frame_rate(40) == 4)
-    check("never zero", screen_ota.frame_rate(1) == 1)
+    check("explicit stock restore zero is preserved", screen_ota.frame_rate(0) == 0)
+    check("positive intervals never round to zero", screen_ota.frame_rate(1) == 1)
     check("never past a byte", screen_ota.frame_rate(100000) == 255)
 
 

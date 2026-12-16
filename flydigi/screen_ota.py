@@ -380,6 +380,10 @@ def frame_rate(interval_ms):
     Not the `/100` the HID start packet uses. The two paths disagree, and this
     is the one that reaches the screen.
     """
+    # Picture reserves explicit zero for Apex 5 stock restores. Positive
+    # intervals still round to at least one tick.
+    if interval_ms == 0:
+        return 0
     return max(1, min(255, int(round(interval_ms / 10.0))))
 
 
