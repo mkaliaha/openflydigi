@@ -34,11 +34,12 @@ Wait for the restart and check playback before attempting recovery.
 ### Serial uploads are limited to 255 frames
 
 The picture count is one byte. HID and serial uploads reject more than 255
-frames. The Apex 5 GUI takes the first 255 and warns when the image reader
-reports more. The CLI validates the frame count, dimensions, header and
-interval before switching modes. Only an [Apex 5 stock restore](#restore-the-apex-5-stock-animation)
-can use interval zero. The Apex 6 CLI and desktop reject animations over
-150 frames.
+frames. For custom images the Apex 5 GUI takes the first 255 and warns
+when the image reader reports more. It rejects oversized stock files.
+The CLI validates the frame count, dimensions, header and interval before
+switching modes. Only an [Apex 5 stock restore](#restore-the-apex-5-stock-animation)
+can use interval zero. The [Apex 6 CLI and desktop](apex6.md#apex-6-screen-uploads)
+reject animations over 150 frames.
 
 ### Command 242 is not a harmless screen test
 
@@ -55,6 +56,7 @@ editor loads images with Qt. The CLI's `check` command uses only the backend.
 
 | Subcommand | Behavior |
 |---|---|
+| `fetch-stock TYPE` | Download and verify the stock animation for a device type. Prints the local path. Requires `curl` and no controller. |
 | `check FILE` | Decode and re-encode every frame of a `.bin` and compare bytes. |
 | `preview FILE OUT.png` | Decode a `.bin` to a vertical frame sheet, or one frame with `--frame N`. |
 | `convert IMAGE OUT.bin` | Convert offline with `--mode` set to `fill`, `fit` or `stretch`. |
@@ -112,33 +114,58 @@ never retries a whole upload automatically.
 
 ## Restore the Apex 5 stock animation
 
-**This replaces the stored animation.** The controller cannot export it.
-Use the CLI for an Apex 5 stock restore. The desktop app sends custom
-images on Apex 5 and offers **Restore stock image** on [Apex 6](apex6.md#apex-6-screen-uploads).
+**Restoring replaces the stored animation.** The controller cannot export
+it. OpenFlydigi ships no Flydigi artwork. Downloading and previewing an
+animation leave the controller untouched.
 
-Connect the pad by USB. Copy its full selector from `list` and check the
-device type with `show`.
+1. Select the wired controller and open **Screen**.
+2. Choose **Download stock from Flydigi**. The app selects the edition,
+   checks the download’s SHA-256 and opens the preview. If you already
+   have the matching `.bin`, use **Choose stock file…** instead.
+3. Check the preview and choose **Restore stock image**. The app sends the
+   original frames with [Space Station’s restore flag and raw rate of zero](../../PROTOCOL.md#apex-5-stock-animation-timing).
+   The preview uses 100 ms per frame. Actual playback speed with the stock
+   rate has yet to be measured.
+
+Downloads use `curl` and save only the verified `.bin` in
+`$XDG_DATA_HOME/openflydigi/screen/` (usually
+`~/.local/share/openflydigi/screen/`). If Flydigi changes a file and
+verification fails, the previous download stays in place.
+
+| Apex 5 edition | Type | Source |
+|---|---:|---|
+| Standard | 128 | [Flydigi’s 137-frame download](https://space_station.flydigi.com/assets/default_screen_image_149-CKZaevgU.bin), identical to the Windows `128` file |
+| EVA | 129 | Space Station for Windows |
+| Wuchang | 133 | Space Station for Windows |
+| Castorice | 134 | Space Station for Windows |
+| Skirk · Void Star | 135 | Space Station for Windows |
+| Dragon Ball Z | 136 | Space Station for Windows |
+
+For the five special editions, OpenFlydigi requests the first 28 MiB of
+[Space Station 4.2.3.1](https://tencent-android.cdn.flydigi.com/PC/SpaceStation4.0/Flydigi%20Space%20Station_setup_4.2.3.1.exe)
+and extracts the selected animation in memory on Linux. It never runs the
+installer. If you have Space Station on Windows, you can also copy
+`Configs/Controller/k5/default/default_screen_image_<deviceType>.bin`
+from its installation directory. The local picker checks frame format.
+Choose the right edition yourself because the file contains no edition ID.
+
+### Restore from the CLI
+
+Copy the selector from `list` and check the device type with `show`.
+Replace `128` with that number. The download command prints the path to
+use for `STOCK_FILE.bin`.
 
 ~~~bash
 tools/flydigi-devices list --pads
 tools/flydigi-devices show --device uid:YOUR_UID
-~~~
-
-Use the matching file from Space Station’s
-`Configs/Controller/k5/default/default_screen_image_<deviceType>.bin`.
-For **device type 128** only, Flydigi’s [standard 137-frame download](https://space_station.flydigi.com/assets/default_screen_image_149-CKZaevgU.bin)
-is byte-identical to the Apex 5 file. Replace `STOCK_FILE.bin` with your
-file path and check the frames offline.
-
-~~~bash
+tools/flydigi-screen fetch-stock 128
 tools/flydigi-screen check STOCK_FILE.bin
 ~~~
 
-To reproduce [Space Station’s restore request](../../PROTOCOL.md#apex-5-stock-animation-timing),
-use both flags. `--restore-default` marks the supplied frames as stock.
-`--interval 0` sends the raw frame-rate byte `0`. The actual playback speed
-on hardware is unknown. Omit `--interval` for the usual 100 ms per frame or
-set a positive value in milliseconds.
+To reproduce Space Station’s restore request, use both flags.
+`--restore-default` marks the supplied frames as stock. `--interval 0` sends
+the raw rate byte `0`. Omitting `--interval` uses the usual 100 ms per frame.
+You can also specify a positive interval in milliseconds.
 
 ~~~bash
 tools/flydigi-screen send STOCK_FILE.bin --device uid:YOUR_UID --restore-default --interval 0
@@ -155,7 +182,7 @@ For [recovery](#safety-requirements), retain both flags and replace
 Preview shows the encoded frames. Wait for the crop and preview to finish
 before sending. **Uploads cannot be cancelled once started.**
 
-| Screen | Estimated upload time before final synchronization | Interval control |
+| Screen | Estimated upload time before final synchronization | Custom image interval |
 |---|---|---|
 | Apex 5 | 5.5 seconds plus 0.8 seconds per frame | 10–2550 ms |
 | Apex 6 and Pro | 5.5 seconds plus 1.75 seconds per frame, based on the Pro | 1–2500 ms |

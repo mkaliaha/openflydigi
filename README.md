@@ -151,6 +151,8 @@ of the factory profile data. The following paths are local and ignored:
 
 - `gamelist.json` and `configs/` as checkout fallbacks. [Game downloads](docs/guides/gaming.md#fetch-game-data)
   normally go to `$XDG_DATA_HOME/openflydigi/` (default `~/.local/share/openflydigi/`).
+- [Stock screen animations](docs/guides/screen.md#restore-the-apex-5-stock-animation)
+  downloaded from Flydigi on request go to `$XDG_DATA_HOME/openflydigi/screen/`.
 - `mods/` for optional mod archives downloaded into the checkout.
 - `decompiled/`, `bundle/`, `asar/`, `bin/SpaceStationService.exe`,
   `installer-listing.txt`, and `work/`, produced during local protocol research.

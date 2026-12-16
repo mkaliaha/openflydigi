@@ -52,7 +52,7 @@ class PanelFormat:
     maximum_ms: int
     step_ms: int
     after_upload: AfterUpload
-    accepts_stock: bool
+    fixed_stock_interval_ms: int | None  # The editor follows Space Station. CLI overrides remain explicit.
     idle_settings: bool
     requires_report: bool
     strict_limits: bool
@@ -71,10 +71,12 @@ class PanelFormat:
 # Apex 5 clamps positive delays. Apex 6 rejects out-of-range delays before handover.
 LEGACY_PANEL = PanelFormat(Driver.LEGACY, LEGACY_MAX_FRAMES, 10, 2550, 10,
                            after_upload=AfterUpload.REFRESH_SETTINGS,
-                           accepts_stock=False, idle_settings=True, requires_report=False, strict_limits=False)
+                           fixed_stock_interval_ms=0, idle_settings=True,
+                           requires_report=False, strict_limits=False)
 APEX6_PANEL = PanelFormat(Driver.APEX6, APEX6_MAX_FRAMES, 1, 2500, 1,
                           after_upload=AfterUpload.RECONNECT,
-                          accepts_stock=True, idle_settings=False, requires_report=True, strict_limits=True)
+                          fixed_stock_interval_ms=None, idle_settings=False,
+                          requires_report=True, strict_limits=True)
 _PANELS = {"k5": LEGACY_PANEL, "k6": APEX6_PANEL}
 _FORMATS = {spec.driver: spec for spec in _PANELS.values()}
 
@@ -86,11 +88,13 @@ def panel_for(code: str) -> PanelFormat:
     return _PANELS[code]
 
 
-def panel_status(info: Mapping[str, Any]) -> tuple[str, PanelFormat, bool]:
-    """Keep offline drafts editable even before a supported controller is selected."""
+def panel_status(info: Mapping[str, Any]) -> tuple[str, PanelFormat, bool, int | None]:
+    """Allow offline editing, but scope stock files to a known controller edition."""
     device_type = info.get("device_type")
     code = code_for(device_type) if type(device_type) is int else None
-    return info.get("connect_type", ""), _PANELS.get(code or "", LEGACY_PANEL), bool(info.get("screen"))
+    panel_format = _PANELS.get(code or "")
+    return (info.get("connect_type", ""), panel_format or LEGACY_PANEL, bool(info.get("screen")),
+            device_type if panel_format else None)
 
 
 @dataclass(frozen=True, init=False)
@@ -109,7 +113,7 @@ class Picture:
                 or not math.isfinite(interval_ms) or interval_ms < 0):
             raise OtaError("frame interval must be finite and nonnegative")
         # Space Station passes a raw zero to the updater for Apex 5 stock images.
-        if interval_ms == 0 and not (driver is Driver.LEGACY and restore_default is True):
+        if interval_ms == 0 and not (spec.fixed_stock_interval_ms == 0 and restore_default is True):
             raise OtaError("frame interval 0 requires an Apex 5 stock restore")
         if spec.strict_limits and not spec.minimum_ms <= interval_ms <= spec.maximum_ms:
             raise OtaError(f"Apex 6 frame interval must be {spec.minimum_ms}..{spec.maximum_ms} ms")
