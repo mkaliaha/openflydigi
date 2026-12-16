@@ -12,8 +12,9 @@ from ..codecs.gpa6 import blocks, inspection, migration, profile
 from ..codecs.gpa6.feedback import HapticConfig
 from ..codecs.gpa6.profiles import ProfileConfig, validate
 from ..codecs.gpa6.wire import ProtocolError
-from ..domain.gpa6_profile import Plan, RestoreScope, Snapshot, Step
 from ..domain.gpa6_plan import Triggers, plan_blocks
+from ..domain.gpa6_profile import Plan, RestoreScope, Snapshot, Step
+from ..domain.models import APEX6_PRO_SKUS
 from .gpa6_profiles import bind_mapping, check_full_source
 
 # IMU, lighting, trigger haptics/vibration and grip technology affect profiles.
@@ -36,7 +37,9 @@ def plan_profile(baseline: Snapshot, candidate: Snapshot, *, trigger_haptic: boo
         raise ProtocolError("Cannot transfer profiles between mock and physical controllers")
     if include_globals:
         check_full_source(baseline, candidate)
-    if wanted.source["device_type"] != before.source["device_type"]:
+    source_type, target_type = wanted.source["device_type"], before.source["device_type"]
+    portable_pro = restore and not full and source_type in APEX6_PRO_SKUS and target_type in APEX6_PRO_SKUS
+    if source_type != target_type and not portable_pro:
         raise ProtocolError("backup device_type is incompatible with the selected controller")
     source_formats = wanted.source["format_versions"]
     target_formats = before.source["format_versions"]

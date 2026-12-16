@@ -8,6 +8,7 @@ from dataclasses import replace
 from functools import partial
 import hashlib
 from io import StringIO
+from itertools import permutations
 import json
 import os
 from pathlib import Path
@@ -27,7 +28,7 @@ from flydigi.codecs.gpa6 import blocks, inspection, rules, wire
 from flydigi.domain.devices import Driver
 from flydigi.domain.gpa6_profile import RestoreScope
 from flydigi.drivers import apex_profiles, bus, restore, vader5
-from flydigi.mock.apex6 import FakeApex6, FakeVader5
+from flydigi.mock.apex6 import FakeApex6, FakeVader5, build_pad
 from flydigi.storage import apex6, gpa6_packages, packages, vader5 as recovery, vader5_library
 from flydigi.storage.catalog import Catalog, reviewed_loader
 
@@ -492,6 +493,57 @@ class RestoreTests(unittest.TestCase):
             preview(self.load(self.path), self.original.freeze())
             self.assertIs(inspect.call_args.kwargs["rules"], build)
         self.assert_no_changes()
+
+    def test_portable_restore_between_pro_editions_uses_the_destination_identity(self):
+        for source, target in permutations((150, 152, 153), 2):
+            with self.subTest(source=source, target=target):
+                spec = dict(code="k6", firmware="9.0.8.6")
+                original = build_pad("mock:pad0", 0, dict(spec, device_type=source))
+                pad = build_pad("mock:pad1", 1, dict(spec, device_type=target))
+                profile = apex_profiles.read_config(original)
+                profile.mapping.set_activators("m1", [dict(type="simple", target="x")])
+                path = self.root / f"{source}-{target}.json"
+                apex6.export_config(path, profile)
+                before = apex_profiles.read_config(pad).freeze()
+                review = preview(apex6.load_package(path), before, save=True)
+                copies = []
+                result = restore.apex(pad, review, load=apex6.load_package, publish_recovery=copies.append)
+                self.assertEqual(review.package.contents.source()["device_type"], source)
+                self.assertEqual((result.uid, result.source()["device_type"]), (pad.uid, target))
+                self.assertTrue(copies[0].freeze().same_baseline(before))
+                self.assertEqual(result.global_data, before.global_data)
+                self.assertEqual(blocks.mapping_header(result.block(5))["version"], "1.10")
+                pad.power_cycle()
+                saved = apex_profiles.read_config(pad)
+                self.assertEqual(saved.mapping.activators("m1")[0]["target"]["id"], "x")
+
+    def test_pro_edition_compatibility_is_limited_to_portable_profiles(self):
+        self.prepare(RestoreScope.APEX_PROFILE)
+        destination = self.original.copy()
+        destination.source["device_type"] = 153
+        with self.assertRaisesRegex(ValueError, "Full backup"):
+            preview(apex6.load_recovery(self.path), destination.freeze())
+        with self.assertRaisesRegex(ValueError, "device_type"):
+            apex_profiles.write_config(self.pad, destination)
+        for changed, reason in ((dict(device_type=149), "device_type"),
+                                (dict(features_raw=destination.source["features_raw"] ^ 128), "capabilities"),
+                                (dict(format_versions=[25, 19, 10]), "format_versions")):
+            with self.subTest(changed=changed):
+                other = destination.copy()
+                other.source.update(changed)
+                with self.assertRaisesRegex(ValueError, reason):
+                    preview(self.load(self.path), other.freeze())
+        self.assert_no_changes()
+
+    def test_a_different_pro_edition_never_counts_as_the_original_slot(self):
+        source = build_pad("mock:pad0", 0, dict(code="k6", device_type=152, firmware="9.0.8.6"))
+        original = apex_profiles.read_config(source)
+        apex6.export_config(self.path, original)
+        package = apex6.load_package(self.path)
+        self.assertFalse(preview(package, original.freeze()).converted)
+        other = original.copy()
+        other.source["device_type"] = 153
+        self.assertTrue(preview(package, other.freeze()).converted)
 
     def test_restore_refuses_unreviewed_steps_even_with_the_original_file(self):
         for scope in RestoreScope:

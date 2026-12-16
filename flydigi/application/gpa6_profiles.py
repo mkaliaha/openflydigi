@@ -107,7 +107,7 @@ def bind_mapping(current: profiles.Gpa6Config, wanted: profiles.Gpa6Config, *, r
     if unchanged and not review_unchanged:
         return
     same_origin = all(wanted.source[key] == current.source[key]
-                      for key in ("uid", "slot", "firmware", "format_versions"))
+                      for key in ("uid", "device_type", "slot", "firmware", "format_versions"))
     retain = same_origin and (restore is not None or unchanged)
     mapped = migration.mapping_for_write(blob, current.source["format_versions"][1],
                                          retain_for=current.source if retain else None)
