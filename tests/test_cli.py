@@ -153,7 +153,7 @@ class Dispatch(unittest.TestCase):
         pad = FakeApex6()
         result = SimpleNamespace(confirmed=False, observed={"quick_switch": False})
         with patch.object(registry, "open_apex6", return_value=(pad, SimpleNamespace(uid=pad.uid))), \
-                patch("flydigi.cli.apex6.controller.change_setting", return_value=result) as edit:
+                patch("flydigi.cli.gpa6.controller.change_setting", return_value=result) as edit:
             args = ["--experimental", "set-setting", "quick_switch", "on"]
             self.assertEqual(apex6.main(args, self.context), 1)
             edit.assert_called_once()

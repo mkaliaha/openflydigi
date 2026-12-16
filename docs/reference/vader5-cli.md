@@ -42,8 +42,9 @@ Keep backups private. They contain the full controller ID. Full restore requires
 the same controller, firmware, formats and active slot. The tool checks the
 backup digest and validates all four blocks. It refuses to overwrite a file
 or change unsupported global or motor bytes. For an undecodable configuration
-you can still try `tools/flydigi-devices vader5-snapshot diagnostic.json --device "$selector"`.
-That diagnostic file cannot be restored.
+try `tools/flydigi-vader5 --device "$selector" snapshot diagnostic.json`.
+The existing `flydigi-devices vader5-snapshot` command also works.
+These diagnostic files cannot be restored.
 
 If `show` reports a self-binding on XMUL 1.10, follow the
 [local mapping recovery steps](../guides/controllers.md#local-mapping-on-vader-5-pro-7228)
@@ -54,6 +55,34 @@ in the base layer, use the following JSON.
 ~~~json
 {"bindings":[{"source":"m1","activators":null},{"source":"m2","activators":null}]}
 ~~~
+
+## Single commands
+
+The [GPA6 command reference](apex6-cli.md) covers the shared options for
+`info`, `settings`, `profile`, `set-setting`, `map`, `bind`, `layer-add`,
+`timing`, `macros`, `macro`, `light`, `vibration` and `vibration-test`.
+Vader also uses the same [zone](apex6-cli.md#action-zones),
+[stick and trigger](apex6-cli.md#response-curves), [gyro](apex6-cli.md#gyro)
+and [XMUL 1.10](apex6-cli.md#xmul-110-mappings) commands.
+
+Use the Vader tool and selector. Add `--from-slot` and `--yes` after the
+command for edits, Save and the vibration test. Check the active slot first.
+Each edit takes effect immediately and can persist even without `--save`.
+For a preview or several changes under one backup, use an [edit file](#edit-file).
+
+~~~sh
+tools/flydigi-vader5 --device "$selector" profile
+tools/flydigi-vader5 --device "$selector" bind m1
+tools/flydigi-vader5 --device "$selector" map m1 b --from-slot 1 --yes
+tools/flydigi-vader5 --device "$selector" vibration grips --level 2 --from-slot 1 --yes
+tools/flydigi-vader5 --device "$selector" vibration-test --duration 10 --from-slot 1 --yes
+~~~
+
+For the test, hold either trigger past 20% and release both to stop rumble.
+The test uses the selected gamepad’s Linux input device and leaves the
+profile unchanged. Firmware 7.2.2.8 fixes long press at 300 ms and has
+[its own output limits](#buttons-and-macros). It supports rotary vibration.
+Trigger scenes, audio playback and the `light --vibration` switch are Apex-only.
 
 ## Switch slots and copy a profile
 

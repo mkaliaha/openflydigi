@@ -376,7 +376,7 @@ class CommandTests(unittest.TestCase):
         parser = argparse.ArgumentParser()
         parser.set_defaults(effect=Effect.LIVE, experimental=True)
         output = Context(stdout=io.StringIO(), stderr=io.StringIO())
-        with patch.object(apex6, "build_parser", return_value=parser), \
+        with patch.object(apex6.cli, "build_parser", return_value=parser), \
                 patch.object(registry, "open_apex6") as opened:
             self.assertEqual(apex6.main([], output), 2)
         self.assertIn("missing command handler", output.stderr.getvalue())
@@ -473,7 +473,7 @@ class CommandTests(unittest.TestCase):
         output, errors = io.StringIO(), io.StringIO()
         with patch.object(gpa6.Protocol, "read_ram", switch_after_read), \
                 redirect_stdout(output), redirect_stderr(errors):
-            with self.assertRaisesRegex(gpa6.ProtocolError, "active profile changed before save"):
+            with self.assertRaisesRegex(gpa6.ReloadRequired, "RAM fingerprint changed before read"):
                 invoke(pad, "--experimental", "light", "--save")
         self.assertFalse(any(cmd in (0xa4, 0xa7) for cmd, _ in pad.history))
         self.assertEqual(output.getvalue(), "")

@@ -206,21 +206,25 @@ def test_everything_that_opens_a_pad_to_write_takes_the_guard():
                 # The GPA6 CLI binds the restricted handle to the UUID
                 # discovered under its model and firmware gate. Only its
                 # checked driver may read the profile or authorize writes.
-                if (rel == "flydigi/cli/vader5.py"
+                if (rel == "flydigi/cli/gpa6/session.py"
                         and sum(body.count(marker) for marker in OPENS_A_PAD) == 1):
-                    with open(os.path.join(root, "flydigi/cli/gpa6_profiles.py")) as source:
+                    with open(os.path.join(root, "flydigi/cli/gpa6/profiles.py")) as source:
                         dispatch = source.read()
-                    bound = ("driver = Driver.VADER5", "require_origin = True",
-                             "target = registry.resolve_vader5(self.args.device)",
-                             "bus.open_gpa6_pad(target.observation.path)",
-                             "return vader5.Gpa6Vader5(ctrl, target.uid)")
-                    checks = ("pad.driver is not self.driver", "current = self.pad.read(",
-                              "BatchWrite(current.freeze(), wanted.freeze(), save=self.save",
-                              "self.pad.write_editor(request, publish_recovery=self.publish_recovery)",
-                              "ProfileSettings(job.pad, baseline=before", "reset_and_read(",
+                    with open(os.path.join(root, "flydigi/cli/gpa6/__init__.py")) as source:
+                        entry = source.read()
+                    with open(os.path.join(root, "flydigi/cli/vader5.py")) as source:
+                        vader = source.read()
+                    bound = ("if self.driver is Driver.VADER5:", "target = registry.resolve_vader5(self.args.device)",
+                             "bus.open_gpa6_pad(target.observation.path)", "pad = self.pad_type(ctrl, target.uid)",
+                             "pad.driver is not self.driver", "current = self.pad.read(",
+                             "BatchWrite(current.freeze(), wanted.freeze(), save=self.save",
+                             "self.pad.write_editor(request, publish_recovery=self.publish_recovery)")
+                    checks = ("ProfileSettings(job.pad, baseline=before", "reset_and_read(",
                               "job.pad.switch(destination, expected_config=review",
                               "job.pad.restore(review, load=reviewed_loader(package)")
-                    if all(marker in body for marker in bound) and all(marker in dispatch for marker in checks):
+                    if ("Commands(Gpa6Vader5)" in vader and "required = self.pad_type.driver is Driver.VADER5" in entry
+                            and "required and (expected_slot(args) is None or not consent)" in entry
+                            and all(marker in body for marker in bound) and all(marker in dispatch for marker in checks)):
                         continue
                 # After AF the old node may be gone. A new handle is
                 # restricted to a same-UUID, firmware-qualified snapshot.

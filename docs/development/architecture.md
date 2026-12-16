@@ -73,7 +73,10 @@ source to flash.
 
 ## GPA6 profiles
 
-The [shared CLI commands](../../flydigi/cli/gpa6_profiles.py) and the
+Both GPA6 tools bind a driver to the same [command parser](../../flydigi/cli/gpa6/parser.py)
+and [invocation](../../flydigi/cli/gpa6/session.py). Single commands use the
+desktop [mapping checks](../../flydigi/application/gpa6_draft.py) against the
+reviewed profile. The [shared CLI commands](../../flydigi/cli/gpa6/profiles.py) and the
 [desktop editors](gpa6-desktop.md) use [Gpa6Pad](../../flydigi/drivers/gpa6_pad.py).
 The [transaction guide](gpa6-session.md) covers the four RAM blocks, the
 changes each editor can submit and how readback resolves a draft.

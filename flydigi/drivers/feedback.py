@@ -9,8 +9,6 @@ rollback. This is separate from the native engine's area-1 streaming lifecycle.
 """
 import contextlib
 import select
-import threading
-import time
 
 from .. import gpa6, identity
 from ..application.apex_profiles import plan_feedback
@@ -18,7 +16,6 @@ from ..codecs.gpa6.blocks import mapping_header
 from ..codecs.gpa6.feedback import HapticConfig
 from ..codecs.gpa6.motors import SIDES
 from . import apex_profiles, gpa6_live
-from .gpa6_capture import ReadOnly
 from .gpa6_editor import ApexEditor
 from .journal import write_profile_steps
 
@@ -83,30 +80,27 @@ def edit(ctrl, transform, *, save=False, expected_uid=None, expected_slot=None, 
         return config
 
 
-class VibrationTest:
-    """Vendor-style test: either trigger above 20% requests ordinary rumble.
+class ProfileVibrationTest:
+    """One finite evdev rumble effect for the desktop and both GPA6 tools.
 
-    Refresh a 150-ms effect every 50 ms, matching the browser test cadence.
-    Use the verified settings snapshot for the entire test. The worker
-    watches for disconnects without issuing status queries between holds.
-    Closing the output descriptor also removes the effect.
+    Status queries rearm held rumble on Apex 6 Pro. Verify the slot and UID
+    before each hold, then poll only the selected descriptor for disconnects.
     """
 
-    def __init__(self, ctrl, *, expected_uid=None, stop=None):
-        self.ctrl, self.expected_uid = ctrl, expected_uid
-        self._requested_stop = stop
-        self._stack = None
-
-    def _read_config(self):
-        return read(self.ctrl, expected_uid=self.expected_uid)
+    def __init__(self, pad, *, expected_slot, stop):
+        self._pad = pad
+        self.ctrl = pad.ctrl
+        self._target = gpa6_live.Target(pad.uid, expected_slot)
+        self._stop = stop
 
     def __enter__(self):
         from .. import evdev, evdev_rumble
-        stack = contextlib.ExitStack()
-        try:
+        with contextlib.ExitStack() as stack:
             stack.enter_context(self.ctrl.claim(timeout=0))
-            self.config = self._read_config()
-            self._enabled = any(self.config.vibration(target)["enabled"] for target in ("grips", *SIDES))
+            config = self._pad.read()
+            self._target.check_slot(config.active_slot())
+            self._protocol = self._pad.reader
+            self._enabled = any(config.vibration(target)["enabled"] for target in ("grips", *SIDES))
             root = evdev.usb_device_of_hidraw(self.ctrl.path)
             if not root:
                 raise gpa6.ProtocolError("cannot resolve selected controller's USB input device")
@@ -120,35 +114,15 @@ class VibrationTest:
             self.output = evdev_rumble.RumbleOutput(path)
             stack.callback(self.output.close)
             # Either path can be recycled on detach. Check all three open
-            # descriptors before the output thread can issue any effect.
+            # descriptors before issuing any effect.
             if not (evdev.input_belongs_to(self.ctrl.fd, self.ctrl.path, root)
                     and evdev.input_belongs_to(self.reader.fileno(), path, root)
                     and evdev.input_belongs_to(self.output.fd, path, root)):
                 raise gpa6.ProtocolError("selected controller changed while opening vibration test")
             self.output.require_gamepad_rumble()
             self._active = False
-            self._error = None
-            self._reported_error = None
-            self._start_output(stack)
             self._stack = stack.pop_all()
             return self
-        finally:
-            stack.close()
-
-    def _start_output(self, stack):
-        self._stop = threading.Event()
-        self._worker = threading.Thread(target=self._run_output, name="gpa6-vibration-test", daemon=True)
-        self._worker.start()
-        stack.callback(self._stop_output)
-
-    def tick(self):
-        if self._stack is None:
-            raise RuntimeError("vibration test is not started")
-        error = self._error
-        if error is not None:
-            self._reported_error = error
-            raise error
-        return self._active
 
     def _pressed(self):
         from .. import evdev
@@ -157,8 +131,15 @@ class VibrationTest:
                 break
         return any(self.reader.axis(code) > .2 for code in (evdev.ABS_Z, evdev.ABS_RZ))
 
-    def _tick_output(self):
-        active = self._pressed() and self._enabled
+    def tick(self):
+        self.ctrl.check_connected()
+        active = self._enabled and self._pressed()
+        if active and not self._active:
+            self._target.verify(self._protocol)
+            # The trigger may have been released while waiting for the reply.
+            active = self._pressed()
+        if self._stop.is_set():
+            return False
         if active:
             # The web's dual-rumble request uses max(grip, trigger) on each
             # side, with either enabled trigger setting both request levels.
@@ -166,75 +147,20 @@ class VibrationTest:
         elif self._active:
             self.output.stop()
         self._active = active
-
-    def _run_output(self):
-        try:
-            while not self._stop.is_set() and not (self._requested_stop and self._requested_stop.is_set()):
-                start = time.monotonic()
-                self.ctrl.check_connected()
-                self._tick_output()
-                self._stop.wait(max(0, .05 - (time.monotonic() - start)))
-        except Exception as exc:
-            self._error = exc
-        finally:
-            try:
-                self.output.stop()
-            except Exception as exc:
-                if self._error is None:
-                    self._error = exc
-            self._active = False
-
-    def _stop_output(self):
-        self._stop.set()
-        self._worker.join()
+        return active
 
     def __exit__(self, exc_type, exc_value, traceback):
-        if self._stack is not None:
-            stack, self._stack = self._stack, None
-            stack.close()
-            # The worker may fail after the last tick, including while
-            # stopping output. Inspect its final error only after the join.
-            if exc_type is None and self._error is not None and self._error is not self._reported_error:
-                raise self._error
-
-
-class ProfileVibrationTest(VibrationTest):
-    """Desktop test bound to the reviewed GPA6 profile on the device worker.
-
-    HID status queries were measured to rearm held rumble on Apex 6 Pro.
-    Verify before each hold. Never block release on HID.
-    """
-
-    def __init__(self, pad, *, expected_slot, stop):
-        super().__init__(pad.ctrl, expected_uid=pad.uid, stop=stop)
-        self._pad = pad
-        self._target = gpa6_live.Target(pad.uid, expected_slot)
-
-    def _read_config(self):
-        config = self._pad.read()
-        self._target.check_slot(config.cfg_id)
-        return config
-
-    def _start_output(self, stack):
-        self._protocol = gpa6.Protocol(ReadOnly(self.ctrl))
-        stack.callback(self.output.stop)
-
-    def tick(self):
-        # The original fd detects disconnects even if the path is reused.
-        # During a hold, do not send status requests to the controller.
-        self.ctrl.check_connected()
-        if not self._active:
-            if not self._enabled or not self._pressed():
-                return False
-            self._target.verify(self._protocol)
-        if not self._requested_stop.is_set():
-            # Sample again in case the trigger was released during verification.
-            self._tick_output()
-        return self._active
+        with self._stack:
+            try:
+                self.output.stop()
+            except OSError:
+                # A disconnect can fail both the tick and the final stop.
+                if exc_type is None:
+                    raise
 
 
 def test_vibration(pad, *, expected_slot, stop, seconds=10):
-    """Refresh ordinary evdev rumble on the pad bound to this desktop request."""
+    """Refresh ordinary evdev rumble on the selected pad and slot."""
     if stop.is_set():
         return
     with ProfileVibrationTest(pad, expected_slot=expected_slot, stop=stop) as test:

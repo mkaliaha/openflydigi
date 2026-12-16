@@ -8,8 +8,8 @@ import argparse
 from pathlib import Path
 from typing import Any
 
-from ..registry import DEVICE_HELP
-from .common import Effect
+from ...registry import DEVICE_HELP
+from ..common import Effect
 
 
 class _Guard(argparse.Action):
@@ -42,14 +42,15 @@ def zero_based_guard(parser: argparse.ArgumentParser) -> None:
                         help="older zero-based alternative to --from-slot (0..3)")
 
 
-def write_options(parser: argparse.ArgumentParser, *, require_slot: bool = False,
-                  require_consent: bool = False, slot_alias: bool = False) -> None:
-    slot_guard(parser, required=require_slot, alias=slot_alias)
-    parser.add_argument("--recovery", type=Path, action=_Guard, metavar="NEW_FILE",
-                        help="choose the automatic pre-write backup path")
+def write_options(parser: argparse.ArgumentParser, *, required: bool = False,
+                  slot_alias: bool = False, live: bool = False) -> None:
+    slot_guard(parser, required=required, alias=slot_alias)
+    if not live:
+        parser.add_argument("--recovery", type=Path, action=_Guard, metavar="NEW_FILE",
+                            help="choose the automatic pre-write backup path")
     parser.add_argument("--yes", "--experimental", action="store_true", dest="experimental",
-                        default=argparse.SUPPRESS, required=require_consent,
-                        help="allow experimental writes that may persist immediately")
+                        default=argparse.SUPPRESS, required=required,
+                        help="allow vibration output" if live else "allow experimental writes that may persist immediately")
 
 
 def expected_slot(args: argparse.Namespace) -> int | None:
@@ -60,7 +61,7 @@ def expected_slot(args: argparse.Namespace) -> int | None:
 
 
 def check_guards(parser: argparse.ArgumentParser, args: argparse.Namespace, effect: Effect) -> None:
-    """Only show and edit previews read a complete slot on the inspection path."""
+    """Only show and edit previews accept an explicit slot on the inspection path."""
     if effect is Effect.INSPECT:
         if getattr(args, "recovery", None) is not None:
             parser.error("--recovery requires a write")

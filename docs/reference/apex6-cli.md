@@ -17,6 +17,10 @@ Spell consent flags in full and specify each guard and recovery path only once.
 The controller-wide `factory-reset` requires `--device` and
 typed confirmation. Consent flags cannot bypass its warning.
 
+The [Vader 5 Pro GPA6 tool](vader5-cli.md#single-commands) shares these
+profile commands. Follow its selector and slot requirements, backup defaults
+and firmware limits. Trigger scenes, lighting sync and playback require Apex.
+
 | Task | Commands |
 |---|---|
 | [Inspect a controller](#inspect-a-controller) | `show`, `info`, `settings`, `profile` |
@@ -544,7 +548,9 @@ node. With feedback enabled, hold either trigger beyond 20% to request rumble. T
 pull the trigger being tested. On the tested Pro, feedback followed that trigger's
 own movement even with a constant rumble request. Release both to stop the output,
 and press Ctrl-C to end the test early. The test uses the settings it read
-at startup. Restart it after changing profiles. It erases its effect on exit and
+at startup. It checks the slot and UUID before each hold and watches the
+open device for disconnects during a hold. Restart it after changing profiles.
+It erases its effect on exit and
 does not change configuration or enter waveform streaming mode. Read-only
 settings need no opt-in. Writes and tests require explicit consent.
 

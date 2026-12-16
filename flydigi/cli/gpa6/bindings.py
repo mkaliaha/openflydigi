@@ -6,9 +6,9 @@
 import json
 import sys
 
-from ...codecs.gpa6 import actions as gpa6_actions, edits, layout, playback, profile, rules, wire
+from ...codecs.gpa6 import actions as gpa6_actions, layout, playback, wire
 from ...domain import controls
-from .profile import mapping_config, report_write
+from .mapping import mapping_config
 from .session import Invocation
 
 
@@ -38,9 +38,8 @@ def bind(job: Invocation) -> int:
                 bindings.append({"type": kind, "target": action_target(target)})
         except ValueError as exc:
             parser.error(str(exc))
-    protocol = job.device.protocol
-    build = rules.from_info(protocol.info()) if args.command == "bind" else rules.APEX
-    policy = edits.EditPolicy(build, edits.Mode.COMMAND)
+    policy = job.policy
+    build = policy.rules
 
     def binding_warnings(config, actions):
         try:
@@ -49,8 +48,7 @@ def bind(job: Invocation) -> int:
             macros = []  # Opaque definitions should not block unrelated binding repairs.
         return playback.button_playback_warnings(actions, layer=args.layer, macros=macros, rules=build)
 
-    def edit_bindings(data):
-        config = profile.MappingConfig(data)
+    def edit_bindings(config):
         if args.command == "layer-add":
             config.ensure_layer(args.number)
         elif args.action is not None or args.clear:
@@ -59,17 +57,15 @@ def bind(job: Invocation) -> int:
                 actions = config.activators(args.source, layer=args.layer)
                 for warning in binding_warnings(config, actions):
                     print(warning, file=sys.stderr)
-        return config.blob
 
     config = mapping_config(job, edit_bindings)
     result = ({"source": args.source, "layer": args.layer,
                "activators": config.activators(args.source, layer=args.layer)}
               if args.command == "bind" else {"layers": config.layer_ids()})
-    if build.measured:
+    if args.command == "bind" and build.measured:
         warnings = binding_warnings(config, result["activators"])
         if warnings:
             result["playback_warnings"] = warnings
-    report_write(job)
     print(json.dumps(result, indent=2))
     return 0
 
@@ -99,9 +95,6 @@ def zones(job: Invocation) -> int:
                 zone_values.append(zone)
         except ValueError as exc:
             parser.error(str(exc))
-    protocol = job.device.protocol
-    build = rules.from_info(protocol.info())
-    policy = edits.EditPolicy(build, edits.Mode.COMMAND)
 
     def change_zones(config):
         values = [] if args.clear else zone_values
@@ -112,18 +105,9 @@ def zones(job: Invocation) -> int:
         else:
             config.set_stick_zones(args.side, values, angle_mode=zone_mode, layer=args.layer)
 
-    def edit_zones(data):
-        config = profile.MappingConfig(data)
-        policy.apply_analog(config, change_zones, previous=config)
-        return config.blob
-
-    config = mapping_config(job, edit_zones, prepare_analog=True)
+    config = mapping_config(job, change_zones, analog=True)
     result = (config.trigger_zones(args.side, layer=args.layer) if args.command == "trigger-zones"
               else config.stick_zones(args.side, layer=args.layer))
-    report_write(job)
-    if build.measured:
-        for warning in playback.zone_playback_warnings(config, rules=build):
-            print(warning, file=sys.stderr)
     print(json.dumps(result, indent=2))
     return 0
 
@@ -149,9 +133,8 @@ def macro(job: Invocation) -> int:
                 step = {"delay": int(delay), "event": controls.MACRO_PRESS if event == "press" else controls.MACRO_RELEASE}
                 step["target" if target.startswith("{") else "key"] = json.loads(target) if target.startswith("{") else target
                 macro_steps.append(step)
-    protocol = job.device.protocol
-    build = rules.from_info(protocol.info())
-    policy = edits.EditPolicy(build, edits.Mode.COMMAND)
+    policy = job.policy
+    build = policy.rules
 
     def warn_macro(config, macro):
         if build.measured and macro is not None:
@@ -160,8 +143,7 @@ def macro(job: Invocation) -> int:
             for warning in warnings:
                 print(f"Layer {args.layer} macro {macro['macro_id']}. {warning}", file=sys.stderr)
 
-    def edit_macro(data):
-        config = profile.MappingConfig(data)
+    def edit_macro(config):
         if args.clear:
             config.clear_macro(args.id, layer=args.layer)
         else:
@@ -173,11 +155,9 @@ def macro(job: Invocation) -> int:
                 binding = {"type": "simple", "target": {"type": "macro", "macro_id": args.id}}
                 policy.set_activators(config, args.bind, [binding], layer=args.layer)
             warn_macro(config, config.macro(args.id, layer=args.layer))
-        return config.blob
 
     config = mapping_config(job, edit_macro)
     result = config.macros(layer=args.layer) if args.command == "macros" else config.macro(args.id, layer=args.layer)
-    report_write(job)
     if not job.edited:
         for macro in result if args.command == "macros" else [result]:
             warn_macro(config, macro)

@@ -8,11 +8,11 @@ import argparse
 import json
 from typing import Any, Callable
 
-from ..codecs.gpa6 import blocks, inspection, rules
-from ..codecs.gpa6.profiles import Gpa6Config
-from ..storage.gpa6_packages import load_changes
-from .common import Effect, register
-from .gpa6_options import slot_guard, write_options
+from ...codecs.gpa6 import blocks, inspection, rules
+from ...codecs.gpa6.profiles import Gpa6Config
+from ...storage.gpa6_packages import load_changes
+from ..common import Effect, register
+from .options import slot_guard, write_options
 
 
 def _effect(args: argparse.Namespace) -> Effect:
@@ -52,5 +52,5 @@ def show(config: Gpa6Config, *, preview: bool) -> None:
         "settings": blocks.global_config(snapshot.block(1), source["format_versions"][0]),
         "lighting": blocks.lighting_config(snapshot.block(4)),
         "mapping": inspection.describe(snapshot.block(5), rules=rules.from_info(source)),
-        "vibration": {target: config.vibration(target) for target in ("grips", "left", "right")},
+        "vibration": config.feedback().vibrations(),
     }, ensure_ascii=False, indent=2))

@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: MIT
 
-"""All Apex command leaves bind a handler and declare their effects here."""
+"""One GPA6 command grammar. Only Apex offers trigger scenes and playback."""
 from __future__ import annotations
 
 import argparse
@@ -11,17 +11,18 @@ from functools import partial
 from ...codecs.gpa6 import actions as gpa6_actions, gyro as gyro_codec, layout, macros as macro_codec
 from ...codecs.gpa6.feedback import SCENES
 from ...codecs.gpa6.lighting import MODES
+from ...domain.devices import Driver
 from ...domain.settings import GLOBAL_VALUES
 from ..common import Effect, register
-from ..gpa6_profiles import register_profiles
-from ..gpa6_options import device_selector, write_options
-from . import bindings, controller, feedback, motion, playback, profile
-from .session import Invocation, ProfileOptions
+from . import bindings, controller, feedback, mapping, motion
+from .options import device_selector, write_options
+from .profiles import register_profiles
+from .session import ProfileOptions
 
 
 CURVE = ("curve_start", "curve_end", "point", "clear_points")
 AXES = ("invert_x", "invert_y")
-SOURCE_NOTE = "C and Z are stored IDs with no physical Apex buttons."
+SOURCE_NOTE = "C and Z have physical buttons only on Vader."
 
 
 class _Command(argparse.ArgumentParser):
@@ -54,19 +55,26 @@ class _Command(argparse.ArgumentParser):
         return super().format_usage()
 
 
-def build_parser() -> argparse.ArgumentParser:
+def build_parser(driver: Driver) -> argparse.ArgumentParser:
+    apex = driver is Driver.APEX6
     parser = argparse.ArgumentParser(allow_abbrev=False,
-        description="Experimental Apex 6 / 6 Pro settings, profiles, snapshots and grip output.")
+        description=("Experimental Apex 6 / 6 Pro settings, profiles, snapshots and grip output." if apex else
+                     "Experimental configuration for Vader 5 Pro GPA6 (130, 7.2.2.8)."),
+        epilog=None if apex else "Tested in firmware emulation only. Apply can persist without Save. "
+                                "Use --device and add --from-slot and --yes for edits. See docs/reference/vader5-cli.md.")
     device_selector(parser)
-    parser.add_argument("--experimental", "--yes", action="store_true",
-                        help="enable Apex 6 configuration writes or grip output")
-    parser.add_argument("--reconnect", action="store_true", help="resume only the same UUID after unplug/sleep")
+    if apex:
+        parser.add_argument("--experimental", "--yes", action="store_true",
+                            help="enable Apex 6 configuration writes or grip output")
+        parser.add_argument("--reconnect", action="store_true", help="resume only the same UUID after unplug/sleep")
     sub = parser.add_subparsers(dest="command", required=True, parser_class=_Command)
 
     def leaf(name, handler, effect, options=None, **kwargs):
         def configure(item):
-            if effect in (Effect.WRITE, Effect.SAVE, Effect.SELECT) or callable(effect):
-                write_options(item)
+            if isinstance(effect, ProfileOptions):
+                item.add_argument("--save", action="store_true", help="also save the active slot after verified edits")
+            if isinstance(effect, ProfileOptions) or effect is Effect.WRITE or name == "vibration-test":
+                write_options(item, live=effect is Effect.LIVE)
             if options is not None:
                 options(item)
 
@@ -75,9 +83,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     leaf("info", controller.info, Effect.INSPECT, help="read identity, capabilities and format versions")
     leaf("settings", controller.settings, Effect.INSPECT, help="read global controller settings")
-    leaf("profile", profile.describe, Effect.INSPECT,
+    leaf("profile", mapping.describe, Effect.INSPECT,
          help="read active profile buttons, timings and response curves")
-    register_profiles(sub, Invocation)
+    register_profiles(sub, driver)
 
     tilt_options = ProfileOptions((*CURVE, *AXES, "state", "axis_x", "axis_y", "output", "activation",
                                    "clear_activation", "default_activation"))
@@ -101,15 +109,13 @@ def build_parser() -> argparse.ArgumentParser:
          help="read/edit GPA6 grip vibration or trigger-bound feedback")
     leaf("vibration-test", feedback.vibration_test, Effect.LIVE, _vibration_test,
          help="hold either trigger to test ordinary rumble; Ctrl-C stops")
-    leaf("trigger-scene", feedback.scene, ProfileOptions(("scene", "travel", "frequency")), _scene,
-         help="read/select GPA6 trigger haptic scenes")
     leaf("set-setting", controller.set_setting, Effect.WRITE, _setting, help="apply and verify one global setting")
-    leaf("map", profile.remap, ProfileOptions(), _remap,
+    leaf("map", mapping.remap, ProfileOptions(), _remap,
          help="replace one button's activators with a simple button mapping", epilog=SOURCE_NOTE)
     leaf("bind", bindings.bind, ProfileOptions(("action", "clear")), _bind,
          help="read or replace one button's full activator list", epilog=SOURCE_NOTE)
     leaf("layer-add", bindings.bind, ProfileOptions(), _layer_add, help="create an empty Shift layer if absent")
-    leaf("timing", profile.timing, ProfileOptions(), _timing,
+    leaf("timing", mapping.timing, ProfileOptions(), _timing,
          help="set profile long/double-press timing in milliseconds")
     for command in ("trigger-zones", "stick-zones"):
         leaf(command, bindings.zones, ProfileOptions(("zone", "mode", "clear")), partial(_zones, command=command),
@@ -119,23 +125,39 @@ def build_parser() -> argparse.ArgumentParser:
                     else ("zero", "end"))
         leaf(command, motion.response, ProfileOptions((*CURVE, *controls)), partial(_response, command=command),
              help=f"read or edit one {command}'s response")
-    leaf("light", feedback.light, light_options, _light, help="read or edit the active profile's lighting")
+    leaf("light", feedback.light, light_options, partial(_light, allow_sync=apex),
+         help="read or edit the active profile's lighting")
     leaf("snapshot", controller.snapshot, Effect.INSPECT, _snapshot,
          help="export active RAM to a new JSON file (no restore support)")
-    leaf("tone", playback.tone, Effect.LIVE, _tone, help="play a quiet stereo test tone")
-    leaf("play", playback.play, Effect.LIVE, _play,
-         help="play 48 kHz s16 PCM WAV; stereo or four-channel DualSense capture")
-    leaf("forza-play", playback.forza, Effect.LIVE, _racing,
-         help="experimental Horizon Data Out haptic triggers and optional linear grips on Apex 6")
-    leaf("fusion-preview", playback.fusion, Effect.LIVE, partial(_fusion, play=False),
-         help="report game rumble to xhaptics-render (stdout only)")
-    leaf("fusion-play", playback.fusion, Effect.LIVE, partial(_fusion, play=True),
-         help="play Fusion on supported triggers and linear grips")
+    if apex:
+        from ..apex6 import playback
+
+        leaf("trigger-scene", feedback.scene, ProfileOptions(("scene", "travel", "frequency")), _scene,
+             help="read/select GPA6 trigger haptic scenes")
+        leaf("tone", playback.tone, Effect.LIVE, _tone, help="play a quiet stereo test tone")
+        leaf("play", playback.play, Effect.LIVE, _play,
+             help="play 48 kHz s16 PCM WAV; stereo or four-channel DualSense capture")
+        leaf("forza-play", playback.forza, Effect.LIVE, _racing,
+             help="experimental Horizon Data Out haptic triggers and optional linear grips on Apex 6")
+        leaf("fusion-preview", playback.fusion, Effect.LIVE, partial(_fusion, play=False),
+             help="report game rumble to xhaptics-render (stdout only)")
+        leaf("fusion-play", playback.fusion, Effect.LIVE, partial(_fusion, play=True),
+             help="play Fusion on supported triggers and linear grips")
     return parser
 
 
 def _layer(parser):
     parser.add_argument("--layer", type=int, choices=range(4), default=0)
+
+
+def _curve(parser):
+    parser.add_argument("--curve-start", type=int, nargs=2, metavar=("X", "Y"),
+                        help="absolute input/output start, 0..255")
+    parser.add_argument("--curve-end", type=int, nargs=2, metavar=("X", "Y"), help="absolute input/output end, 0..255")
+    points = parser.add_mutually_exclusive_group()
+    points.add_argument("--point", type=int, nargs=2, action="append", metavar=("X", "Y"),
+                        help="replace up to two midpoints, 0..255")
+    points.add_argument("--clear-points", action="store_true")
 
 
 def _motion_mapping(parser, *, tilt):
@@ -149,18 +171,13 @@ def _motion_mapping(parser, *, tilt):
         keys = parser.add_mutually_exclusive_group()
         keys.add_argument("--activation", nargs=2, action="append", metavar=("MODE", "BUTTON"),
                           help="replace activation buttons, e.g. --activation hold lt (up to two). "
-                               "C and Z are stored IDs with no physical Apex buttons")
+                               + SOURCE_NOTE)
         keys.add_argument("--clear-activation", action="store_true", help="store an empty activation list")
         keys.add_argument("--default-activation", action="store_true", help="use firmware activation defaults")
     else:
         parser.add_argument("--source", choices=layout.MOUSE_SOURCES)
         parser.add_argument("--suspend-native-output", choices=("on", "off"))
-    parser.add_argument("--curve-start", type=int, nargs=2, metavar=("X", "Y"))
-    parser.add_argument("--curve-end", type=int, nargs=2, metavar=("X", "Y"))
-    points = parser.add_mutually_exclusive_group()
-    points.add_argument("--point", type=int, nargs=2, action="append", metavar=("X", "Y"))
-    points.add_argument("--clear-points", action="store_true")
-    parser.add_argument("--save", action="store_true")
+    _curve(parser)
 
 
 def _zone_output(output):
@@ -168,7 +185,6 @@ def _zone_output(output):
     output.add_argument("side", choices=("left", "right"))
     output.add_argument("state", nargs="?", choices=("default", "keep", "suppress"))
     _layer(output)
-    output.add_argument("--save", action="store_true")
 
 
 def _gyro(gyro):
@@ -181,14 +197,7 @@ def _gyro(gyro):
     for flag in ("invert-x", "invert-y"):
         gyro.add_argument("--" + flag, choices=("on", "off"))
     gyro.add_argument("--mouse-window-radius", type=int, help="mouse deadzone, raw 0..255 scale")
-    gyro.add_argument("--curve-start", type=int, nargs=2, metavar=("X", "Y"),
-                      help="absolute input/output start, 0..255")
-    gyro.add_argument("--curve-end", type=int, nargs=2, metavar=("X", "Y"), help="absolute input/output end, 0..255")
-    gyro_points = gyro.add_mutually_exclusive_group()
-    gyro_points.add_argument("--point", type=int, nargs=2, action="append", metavar=("X", "Y"),
-                             help="replace up to two midpoints, 0..255")
-    gyro_points.add_argument("--clear-points", action="store_true")
-    gyro.add_argument("--save", action="store_true", help="also explicitly save; edits may already persist")
+    _curve(gyro)
 
 
 def _macro(macro):
@@ -209,14 +218,12 @@ def _macro(macro):
     macro.add_argument("--name", help="v1.9 macro name; an empty string clears it")
     macro.add_argument("--bind", choices=tuple(gpa6_actions.BUTTONS),
                        help="replace this button's activators with the macro binding. " + SOURCE_NOTE)
-    macro.add_argument("--save", action="store_true", help="also explicitly save; edits may already persist")
 
 
 def _vibration(vibration):
     vibration.add_argument("target", choices=("grips", "left", "right"), nargs="?")
     vibration.add_argument("--enabled", choices=("on", "off"))
     vibration.add_argument("--level", type=int, choices=range(1, 6))
-    vibration.add_argument("--save", action="store_true", help="also explicitly save; edits may already persist")
 
 
 def _vibration_test(vibration_test):
@@ -230,7 +237,6 @@ def _scene(scene):
                        help="normal resets selected base trigger curves/zones when leaving haptics, like web Pro mode")
     scene.add_argument("--travel", type=int, choices=range(1, 4))
     scene.add_argument("--frequency", type=int, choices=range(1, 4), help="looping scenes only")
-    scene.add_argument("--save", action="store_true")
 
 
 def _setting(setting):
@@ -242,8 +248,6 @@ def _remap(remap):
     remap.add_argument("source", choices=tuple(gpa6_actions.BUTTONS))
     remap.add_argument("target", choices=(*gpa6_actions.BUTTONS, "default"))
     _layer(remap)
-    remap.add_argument("--save", action="store_true",
-                       help="also send explicit profile save; applied edits may already persist")
 
 
 def _bind(bind):
@@ -255,18 +259,15 @@ def _bind(bind):
                          + "; TARGET: button/none, layer-hold:N, layer-toggle:N, or GPA6 target JSON")
     actions.add_argument("--clear", action="store_true",
                          help="remove the override, restoring inherited/default behavior")
-    bind.add_argument("--save", action="store_true")
 
 
 def _layer_add(layer_add):
     layer_add.add_argument("number", type=int, choices=range(1, 4))
-    layer_add.add_argument("--save", action="store_true")
 
 
 def _timing(timing):
     timing.add_argument("--long-ms", type=int)
     timing.add_argument("--double-ms", type=int)
-    timing.add_argument("--save", action="store_true")
 
 
 def _zones(zones, *, command):
@@ -278,7 +279,6 @@ def _zones(zones, *, command):
                          help="replace all zones; repeat up to " + ("eight" if command == "stick-zones" else "four")
                          + " times; ranges use 0..255; targets match bind")
     changes.add_argument("--clear", action="store_true", help="remove this side/layer's zone section")
-    zones.add_argument("--save", action="store_true")
     if command == "stick-zones":
         zones.add_argument("--mode", choices=layout.ANGLE_MODES,
                            help="preserve existing angle mode by default; new sections use 4way")
@@ -286,14 +286,7 @@ def _zones(zones, *, command):
 
 def _response(response, *, command):
     response.add_argument("side", choices=("left", "right"))
-    response.add_argument("--curve-start", type=int, nargs=2, metavar=("X", "Y"),
-                          help="absolute input/output start, 0..255")
-    response.add_argument("--curve-end", type=int, nargs=2, metavar=("X", "Y"),
-                          help="absolute input/output end, 0..255")
-    response.add_argument("--point", type=int, nargs=2, action="append", metavar=("X", "Y"),
-                          help="replace midpoints; repeat at most twice, 0..255")
-    response.add_argument("--clear-points", action="store_true")
-    response.add_argument("--save", action="store_true")
+    _curve(response)
     if command == "stick":
         response.add_argument("--preset", choices=("default", "instant", "delay", "custom"),
                               help="shared curve presets; custom keeps the current shape")
@@ -306,14 +299,16 @@ def _response(response, *, command):
         response.add_argument("--end", type=int, help="end of linear travel window, 0..255")
 
 
-def _light(light):
+def _light(light, *, allow_sync):
     light.add_argument("--mode", choices=MODES)
     light.add_argument("--color", nargs="+",
                        help="one RRGGBB color for solid, up to eight for breathing or gradient")
     light.add_argument("--brightness", type=int, help="brightness for any mode except off")
     light.add_argument("--speed", type=int, help="speed for any mode except off or solid")
-    light.add_argument("--vibration", choices=("on", "off"))
-    light.add_argument("--save", action="store_true")
+    if allow_sync:
+        light.add_argument("--vibration", choices=("on", "off"))
+    else:
+        light.set_defaults(vibration=None)
 
 
 def _snapshot(snapshot):
