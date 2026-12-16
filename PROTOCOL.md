@@ -573,6 +573,20 @@ picker carries `ICF_TRUE_COLOR_ARGB8332 / 8565 / 8565_RBSWAP / 8888` and `CF_RAW
 `default_screen_image_<deviceType>.bin` is per device *type*, not per model: an Apex 5 has six
 (128 `K5`, 129 `K5Eva`, 133 `K5Mm`, 134 `K5Srs`, 135 `K5GS`, 136 `K5LZ`).
 
+#### Apex 5 stock animation timing
+
+The standard Apex 5 file (128) is byte-identical to the
+[standard Apex 6 file](docs/protocol/waveforms.md#stock-lcd-animations).
+Neither file specifies a playback interval.
+
+On a stock restore, Space Station [4.2.3.1 for Windows](https://tencent-android.cdn.flydigi.com/PC/SpaceStation4.0/Flydigi%20Space%20Station_setup_4.2.3.1.exe)
+sets `frameInterval` to 4 for Apex 5 EVA (129) and 1 for the other Apex 5
+editions. The serial upload path uses `Math.round(frameInterval / 10)`, so both
+cases pass `--frame_rate 0` to the updater with `--is_restore_default 1`.
+Versions 4.2.1.5 and 4.2.2.3 do the same. The resulting playback speed on
+the panel is unknown. OpenFlydigi keeps the [Apex 5 CLI](docs/guides/screen.md#serial-upload-path)
+default of 100 ms per frame and accepts an explicit positive interval.
+
 ### 8b. Picture upload — the SDK's HID path, which puts no picture on the panel
 
 **All four commands are live on an Apex 5 and no picture reaches the panel.** Across two complete

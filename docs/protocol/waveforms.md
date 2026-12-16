@@ -135,11 +135,17 @@ share a file. Each special edition has its own.
 | 152 | [Pro Phantom Blade Zero (PBZ)](https://space_station.flydigi.com/assets/default_screen_image_152-DseUPZv5.bin) | 11 | 281,644 | `39a2b31768ae3af88c339e8283aa27ffb9cd1d27f6d5ce785c8acdff106a49f6` |
 | 153 | [Pro Zenless Zone Zero (ZZZ)](https://space_station.flydigi.com/assets/default_screen_image_153-jnkQHoFE.bin) | 109 | 2,790,836 | `ef514d3cea9a220e9baae5a1eb3296870964aa057172d87890102baecdb59034` |
 
-The files contain only frames. Space Station supplies the interval separately.
-On December 16, 2026 its restore page used **40 ms per frame** for all three
-downloads. An earlier capture used 100 ms for the standard animation.
-OpenFlydigi defaults to 100 ms for stock files. See the
-[restore instructions](../guides/apex6.md#apex-6-screen-uploads) to select 40 ms.
+The files contain only frames. On December 16, 2026 the web client supplied
+**40 ms per frame** for all three stock restores. The
+[upload request](https://space_station.flydigi.com/assets/index-DLutIhwW.js)
+carries one `frameInterval` for the whole animation. The November 7 capture
+and the standard Pro hardware test above used 100 ms per frame.
+
+OpenFlydigi defaults to 100 ms for `.bin` files. The
+[restore instructions](../guides/apex6.md#apex-6-screen-uploads) show how to
+select 40 ms. The [Apex 5 restore path](../../PROTOCOL.md#apex-5-stock-animation-timing)
+passes a different value to the updater even though the standard models
+share the same file.
 
 `tools/flydigi-screen check` decoded and re-encoded every frame of all three
 downloads byte for byte. Upload and display on both special editions still

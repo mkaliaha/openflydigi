@@ -104,9 +104,11 @@ The checkout CLI equivalent is `tools/apex5-setup install-rules`.
 If permission fails after the switch, correct the rules and retry with
 `--port`. The app never retries a whole upload automatically.
 
-For a factory image, provide `default_screen_image_<deviceType>.bin`
+For an Apex 5 factory image, provide `default_screen_image_<deviceType>.bin`
 to `send` with `--restore-default`. This flag marks the uploaded image as
-stock. The Apex 5 desktop uploader always sends custom images.
+stock. The file contains no timing data. OpenFlydigi uses 100 ms per frame
+unless you set `--interval`. The [Apex 5 factory playback speed](../../PROTOCOL.md#apex-5-stock-animation-timing)
+is unconfirmed. The Apex 5 desktop uploader always sends custom images.
 [Apex 6](apex6.md#apex-6-screen-uploads) offers **Restore stock image**.
 
 ## GUI behavior
