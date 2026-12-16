@@ -27,15 +27,9 @@ def _verified(job, result):
         return f"Profile {result.slot + 1} backed up."
     if isinstance(op, jobs.Restore):
         return f"Restored {op.review.package.contents.name} to Profile {result.slot + 1}. Read-back matched."
-    if isinstance(op, jobs.Switch):
-        return f"Selected profile {result.slot + 1}."
-    if not job.mutates:
-        return ""
-    message = "Profile save acknowledged. Flash persistence is unconfirmed." if job.save else "Applied to RAM."
-    message += " Read-back matched."
-    if job.action == "profile":
-        message += " Check playback on the controller."
-    return message
+    if isinstance(op, jobs.EditorWrite):
+        return f"Profile {result.slot + 1} · " + ("Save accepted" if op.save else "Changes applied")
+    return ""
 
 
 def _report(io, job: Gpa6Job, reply, recovery: Recovery) -> reports.SettingsFinished | reports.Gpa6Finished:
@@ -75,7 +69,9 @@ def _report(io, job: Gpa6Job, reply, recovery: Recovery) -> reports.SettingsFini
         return reports.SettingsFinished(SettingsReply(
             job.settings_request, dict(reply.fields), reply.confirmed, snapshot=reply.snapshot, job=job,
             recovery_path=str(recovery.path or ""), global_data=reply.global_data))
-    message = with_recovery(reply.file_error or _verified(job, reply.snapshot), recovery)
+    message = reply.file_error or _verified(job, reply.snapshot)
+    if not isinstance(job.operation, (jobs.EditorWrite, jobs.Switch)):
+        message = with_recovery(message, recovery)
     return reports.Gpa6Finished(job, reply.snapshot, message, False)
 
 
@@ -108,7 +104,7 @@ class Gpa6ProfileTask(Task):
 
         try:
             reply = job.execute(selector=io._selector, unverified=io._unverified_profiles, recovery=recovery,
-                                profile_matches=io._profile_target_matches, cached=io.editor_handle,
+                                profile_matches=io._profile_target_matches, cached=io.editor_binding,
                                 check_cancelled=io.check_cancelled)
             report = _report(io, job, reply, recovery)
         finally:

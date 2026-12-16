@@ -63,8 +63,8 @@ chord in the unbound draft before choosing **Update macro**. The editor
 validates a complete draft so both halves of a pair can change together.
 Changing the name or repeat gap of an unsupported body preserves its bytes.
 
-An unfinished macro survives page navigation and blocks profile Apply and
-Save. It stays out of lighting submissions. Replacing the profile cancels
+An unfinished macro survives page navigation and blocks **Save profile**.
+It stays out of lighting submissions. Replacing the profile cancels
 the recording and retires the draft after the required discard review.
 
 On Vader, a factory mapping can contain several bindings that prevent
@@ -84,10 +84,10 @@ needs repair. See [loader behavior](../research/vader5.md#guarded-configuration)
 - [Vader vibration](../../flydigi/application/gpa6_draft.py) starts from the confirmed
   motor curves. Returning the slider to its original level preserves distinct
   grip curves and trigger midpoints. A trigger turned off and on before
-  Apply retains its parameters. Choosing level 1 repairs a zero-strength
+  saving retains its parameters. Choosing level 1 repairs a zero-strength
   curve. Physical vibration and recording still need testing.
 - [Lighting](../../gui/models/lighting.py) retains each effect's palette,
-  brightness and speed until Apply or replacement. Retire colour pickers
+  brightness and speed until saving or replacement. Retire colour pickers
   and active gestures when replacing a profile.
 
 ## Profile library

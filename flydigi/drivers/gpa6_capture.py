@@ -44,7 +44,7 @@ def verified_uid(protocol: gpa6.Protocol, driver: Driver, expected_uid: str | No
     if not valid_uid(uid, driver):
         raise identity.WrongDevice("Invalid controller UUID")
     if expected_uid is not None and uid != expected_uid:
-        raise identity.WrongDevice("Selected controller UUID changed")
+        raise identity.WrongDevice("Selected controller UUID changed while opening")
     return uid
 
 
@@ -92,19 +92,57 @@ def qualify(ctrl: Any, driver: Driver, *, expected_uid: str | None = None,
     return Reader(protocol, uid, found, versions)
 
 
+class Connection:
+    """Keep one qualification for the lifetime of the selected open descriptor.
+
+    The receiver is paired one-to-one. It cannot swap controllers on the fly.
+    Losing the pad disconnects the interface. A reopened path must qualify again.
+    """
+
+    def __init__(self, ctrl: Any, driver: Driver, uid: str) -> None:
+        reader = qualify(ctrl, driver, expected_uid=uid)
+        self.target = verified_target(ctrl, reader.found, reader.uid, driver=driver, expected_uid=uid,
+                                      operation=Operation.CONNECT, versions=reader.versions)
+        self.ctrl = ctrl
+        self._found = reader.found
+        self._versions = reader.versions
+
+    def check(self, ctrl: Any, driver: Driver, uid: str | None) -> None:
+        if (ctrl is not self.ctrl or driver is not self.target.driver or uid != self.target.uid
+                or ctrl.path != self.target.observation.path):
+            raise identity.WrongDevice("Selected controller connection changed.")
+        # Poll the original fd. Reusing the hidraw path cannot revive a disconnected handle.
+        ctrl.check_connected()
+
+    def reader(self, ctrl: Any, driver: Driver, uid: str | None, *, refresh_build: bool = False) -> Reader:
+        self.check(ctrl, driver, uid)
+        transport = ReadOnly(ctrl)
+        protocol = gpa6.Protocol(transport)
+        if refresh_build:
+            # Reload can update firmware and format gates without a UUID exchange.
+            found = identity.identify(transport)
+            versions = protocol.versions()
+            self.target = verified_target(ctrl, found, self.target.uid, driver=driver, expected_uid=self.target.uid,
+                                          operation=Operation.CONNECT, versions=versions)
+            self._found, self._versions = found, versions
+        return Reader(protocol, self.target.uid, self._found, self._versions)
+
+
 def read(ctrl: Any, *, expected_uid: str | None, driver: Driver,
-         recheck_info: bool = True, operation: Operation | None = None) -> Capture:
+         recheck_info: bool = True, operation: Operation | None = None,
+         connection: Connection | None = None, refresh_build: bool = False) -> Capture:
     if driver is Driver.VADER5 and expected_uid is None:
         raise identity.WrongDevice("Expected the selected Vader 5 Pro UUID")
     if operation is not None and (expected_uid is None or not valid_uid(expected_uid, driver)):
         raise identity.WrongDevice("Expected a full device identity")
     with ctrl.claim(timeout=0):
-        reader = qualify(ctrl, driver, expected_uid=expected_uid, confirm_build=True)
+        reader = (connection.reader(ctrl, driver, expected_uid, refresh_build=refresh_build) if connection is not None
+                  else qualify(ctrl, driver, expected_uid=expected_uid, confirm_build=True))
         if operation is not None and expected_uid is not None:
             verified_target(ctrl, reader.found, reader.uid, driver=driver, expected_uid=expected_uid,
                             operation=operation, versions=reader.versions)
         model = "vader5" if driver is Driver.VADER5 else "apex6"
-        capture = _read_snapshot(reader, f"openflydigi.{model}.snapshot.v1", recheck_info)
+        capture = _read_snapshot(reader, f"openflydigi.{model}.snapshot.v1", recheck_info, connection)
         if driver is Driver.VADER5 and any(not block["length"] for block in capture["blocks"].values()):
             raise gpa6.ProtocolError("empty Vader 5 Pro configuration block")
         capture["mock"] = bus.is_mock(getattr(ctrl, "path", ""))
@@ -112,9 +150,11 @@ def read(ctrl: Any, *, expected_uid: str | None, driver: Driver,
 
 
 def read_domains(protocol: gpa6.Protocol, domains: tuple[int, ...], *,
-                 expected_slot: int | None) -> tuple[int, Blocks]:
+                 expected_slot: int | None,
+                 fingerprints: dict[int, tuple[int, int, int]] | None = None) -> tuple[int, Blocks]:
     """Bind the requested A3 blocks to one slot and check for edits across transfers."""
-    fingerprints = {ram: protocol.ram_info(ram) for ram in domains}
+    if fingerprints is None:
+        fingerprints = {ram: protocol.ram_info(ram) for ram in domains}
     slot = fingerprints[domains[0]][0]
     if ((expected_slot is not None and slot != expected_slot)
             or any(fp[0] != slot for fp in fingerprints.values())):
@@ -126,12 +166,15 @@ def read_domains(protocol: gpa6.Protocol, domains: tuple[int, ...], *,
     return slot, blocks
 
 
-def _read_snapshot(reader: Reader, schema: str, recheck_info: bool) -> Capture:
+def _read_snapshot(reader: Reader, schema: str, recheck_info: bool, connection: Connection | None = None) -> Capture:
     protocol, uid, found, versions = reader
     info = found["info"]
     build = rules.from_info(info)
+    # A switch or write ends with A1. Start the next desktop capture with
+    # A3 to avoid the firmware's delay for two consecutive identical reads.
+    fingerprints = {ram: protocol.ram_info(ram) for ram in RAM_BLOCKS} if connection is not None else None
     state = protocol.config_state()
-    _, data_by_ram = read_domains(protocol, tuple(RAM_BLOCKS), expected_slot=state[0])
+    _, data_by_ram = read_domains(protocol, tuple(RAM_BLOCKS), expected_slot=state[0], fingerprints=fingerprints)
     blocks: dict[str, dict[str, Any]] = {}
     for ram_id, name in RAM_BLOCKS.items():
         data = data_by_ram[ram_id]
@@ -150,15 +193,17 @@ def _read_snapshot(reader: Reader, schema: str, recheck_info: bool) -> Capture:
                 except gpa6.ProtocolError:
                     pass
         blocks[name] = block
-    if protocol.config_state() != state or protocol.versions() != versions:
+    if protocol.config_state() != state or (connection is None and protocol.versions() != versions):
         raise gpa6.ReloadRequired("configuration state/versions changed during snapshot")
     # Finish with the UUID so a fresh command 1 after the recovery backup
     # doesn't incur the GPA6 transport's 100 ms repeat delay.
-    if recheck_info:
+    if connection is not None:
+        connection.ctrl.check_connected()
+    elif recheck_info:
         final = protocol.info()
         if build_id(final) != build_id(info):
             raise identity.WrongDevice("controller identity or firmware changed during snapshot")
-    if protocol.uid() != uid:
+    if connection is None and protocol.uid() != uid:
         raise identity.WrongDevice("selected controller UUID changed during snapshot")
     info = {**info, "firmware": list(info["firmware"])}
     return {"schema": schema, "experimental": True,

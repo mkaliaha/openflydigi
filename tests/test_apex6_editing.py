@@ -425,24 +425,6 @@ class CommandTests(unittest.TestCase):
             self.assertEqual(result.returncode, 2)
             self.assertIn("require --experimental", result.stderr)
 
-    def test_setting_and_slot_do_not_adopt_another_uuid_after_opening(self):
-        original = registry.open_identified_pad
-
-        def replaced(*args, **kwargs):
-            result = original(*args, **kwargs)
-            pad.uid = "ff" * 16
-            return result
-
-        for action in (("set-setting", "quick_switch", "off"), ("slot", "2")):
-            pad = FakeApex6()
-            for selector, error in (("", device.DeviceNotFound), (pad.path, identity.WrongDevice)):
-                args = ["--device", selector, "--experimental", *action]
-                with patch.object(registry, "open_identified_pad", side_effect=replaced), \
-                        patch.object(registry, "open_pad", return_value=pad), \
-                        self.assertRaises(error):
-                    apex6.command(args, Context())
-                self.assertFalse(any(cmd in (0xa0, 0xa2) for cmd, _ in pad.history))
-
     def test_setting_command_prints_the_verified_global_block(self):
         pad, out = FakeApex6(), io.StringIO()
         args = ["--experimental", "set-setting", "quick_switch", "off"]

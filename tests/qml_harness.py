@@ -12,6 +12,7 @@ ended up in the blob. `PadProbe` is that window, and nothing more.
 The pad itself is `tests.fake_pad.FakePad`, shared with the backend tests, plus
 the two commands only the desktop app asks for.
 """
+from collections import deque
 import json
 import os
 import sys
@@ -406,6 +407,8 @@ class Fixture(QObject):
     def useApex6(self, updated=False):
         from flydigi.mock.apex6 import FakeApex6
         self._gpa6_pad = FakeApex6(versions=(25, 110, 10)) if updated else FakeApex6()
+        # gpa6SaveCount covers the whole test, including earlier writes.
+        self._gpa6_pad.history = deque()
         worker = self._app.thread.worker
         worker.executor._drop()
         worker.executor._controller = lambda: bind_worker(worker, self._gpa6_pad)

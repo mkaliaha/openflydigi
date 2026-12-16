@@ -248,10 +248,10 @@ A7 is explicit and addresses the current profile as a whole, but **A4 edits can
 already persist without it**: the user restarted the controller and receiver,
 and an A-to-B edit made without A7 was still present. Exact flash-write timing
 is not established. The generic Apex mock conservatively models persistence
-at A4 commit. On the [9.0.8.6 Pro replay](../../tools/firmware_acceptance/parity.py),
-A4 and idle tasks alone issued no storage writes. Processing A2 persisted
-the outgoing slot and A7 persisted the active one, even when the request
-named another slot. The mock for this exact build follows those tasks.
+at A4 commit. In the [9.0.8.6 Pro replay](#profile-and-motor-state-in-pro-9086-replay),
+the firmware scheduled storage after A4. Processing A2 persisted the
+outgoing slot and A7 persisted the active one, even when the request
+named another slot. The mock for this exact build models A2 and A7.
 A lost A7 ACK leaves flash persistence unconfirmed.
 Unplugging or a third-party writer can still prevent restoration.
 
@@ -614,11 +614,20 @@ begun in slot 0 and committed after switching to slot 1 wrote slot 1.
 The commit reply identified slot 1 after the write. A7 naming slot 0
 returned success and the save task at `0x0801d600` stored slot 1.
 
+Running the [emulated firmware](../../tools/firmware_acceptance/gpa6_profiles.py)
+through the full countdown without A2 or A7 wrote mapping and lighting
+to the active slot and global settings to their separate record after
+10,000 calls to the profile task at `0x0801c7c8`. A persistent trigger
+edit reached storage after 30,000 calls. The same edits with A7 reached
+the same records on the next task pass. The stored profile bytes matched
+in both cases. A7 after the countdown caused no additional storage calls.
+These counts measure task iterations in emulation. The time to complete a
+physical flash write remains unknown.
+
 The [mock](../../flydigi/mock/apex6.py) normally advances queued work after
 dispatch. Set `auto_advance=False` to inspect the gap before `run_tasks()`.
-In this mode A4 edits stay in RAM until a switch or Save runs. Firmware can
-also store a mapping later without A7 (`0x0801de30`). The mock does not
-simulate elapsed time or establish physical flash timing.
+In this mode A4 edits stay in RAM until a switch or Save runs. The mock
+does not simulate elapsed time.
 
 During area-1 streaming, A3 returned the profile's motor records in RAM 6
 bytes 0–31 and the live overrides in bytes 32–63. Switching profiles changed

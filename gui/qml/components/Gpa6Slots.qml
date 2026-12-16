@@ -52,6 +52,8 @@ ColumnLayout {
                     && !root.controller.verifyRequired && root.controller.slot === index + 1
                 enabled: root.controller.canSwitch && root.controller === App.navigation.currentGpa6
                 text: "Profile " + (index + 1)
+                Controls.ToolTip.visible: hovered && !checked && root.controller.saveNeeded
+                Controls.ToolTip.text: "Switching can save changes already applied to the current profile."
                 Accessible.description: checked ? status.text : ""
                 contentItem: RowLayout {
                     spacing: Kirigami.Units.largeSpacing

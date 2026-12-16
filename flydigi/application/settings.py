@@ -59,7 +59,8 @@ class PendingSettings:
 
         # A failed or superseded readback cannot authorize a second field.
         if (not confirmed or not reviewed
-                or (baseline is not None and (current is None or current.global_data != observed))):
+                or (baseline is not None and (current is None or current.global_data is None
+                    or observed is None or current.global_data[2:] != observed[2:]))):
             self.wanted.clear()
             return None
         if wanted != change:
@@ -164,9 +165,10 @@ def _with_settings(before: Snapshot, changes: tuple[SettingChange, ...], target:
 
 
 def rebase_setting(before: Snapshot, change: SettingChange, observed: bytes) -> Snapshot | None:
-    """A readback may advance the review only if it matches the exact requested change."""
+    """Keep the editor's slot and replace only its verified shared settings."""
     expected = _with_settings(before, (change,), before)
-    return expected if expected.global_data == observed else None
+    data = expected.global_data
+    return expected if data is not None and data[2:] == observed[2:] else None
 
 
 def plan_settings(before: Snapshot, changes: tuple[SettingChange, ...], *,

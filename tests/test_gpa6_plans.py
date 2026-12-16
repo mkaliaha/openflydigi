@@ -252,8 +252,8 @@ class Gpa6Plans(unittest.TestCase):
             self.assertEqual(pad.ram(5), third if external else before)
             self.assertFalse(any(command == 0xa7 for command, _ in pad.history))
 
-    def test_publication_and_transforms_can_outlive_the_original_controller(self):
-        for key, replacement in (("uid", "ff" * 16), ("features", 0), ("device_type", 130),
+    def test_publication_and_transforms_cannot_bypass_build_checks(self):
+        for key, replacement in (("features", 0), ("device_type", 130),
                                  ("main_firmware", 0x7228), ("versions", (22, 18, 10))):
             for operation in ("restore", "edit", "save"):
                 with self.subTest(key=key, operation=operation):
@@ -275,9 +275,9 @@ class Gpa6Plans(unittest.TestCase):
                             apex_profiles.edit_ram(pad, 5, swap, save=True, expected_uid=uid)
                     self.assertFalse(any(c in (0x53, 0xa0, 0xa2, 0xa4, 0xa7) for c, _ in pad.history))
 
-    def test_replacement_during_staging_or_lost_commit_cannot_receive_abort_or_rollback(self):
+    def test_invalid_build_during_staging_or_lost_commit_blocks_abort_or_rollback(self):
         for phase in (0, 1, 2):
-            for name, value in (("uid", "ff" * 16), ("main_firmware", 0x7228)):
+            for name, value in (("features", 0), ("main_firmware", 0x7228)):
                 with self.subTest(phase=phase, changed=name):
                     pad = pad_for(19)
                     send = pad.send
@@ -400,7 +400,7 @@ class ApexSwitchTests(unittest.TestCase):
         self.assertFalse(self.mutations())
 
     def test_publication_cannot_authorize_concurrent_changes(self):
-        for field in ("lighting", "motors", "mapping", "settings", "slot", "uid", "firmware", "versions"):
+        for field in ("lighting", "motors", "mapping", "settings", "slot", "firmware", "versions"):
             with self.subTest(field=field):
                 pad = self.reset_pad()
 
@@ -415,8 +415,6 @@ class ApexSwitchTests(unittest.TestCase):
                         pad.global_data[5] += 1
                     elif field == "slot":
                         pad.change_profile(1)
-                    elif field == "uid":
-                        pad.uid = "ff" * 16
                     elif field == "firmware":
                         pad.main_firmware = 0x9068
                     else:

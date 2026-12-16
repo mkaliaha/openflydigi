@@ -56,16 +56,15 @@ TestCase {
         toggle(page, "left", true);
         findChild(page, "gpa6FeedbackLevel_left").moved(3);
         verify(!App.profile.gpa6Haptics.right.enabled);
-        findChild(page, "applyButton").clicked();
-        findChild(page, "gpa6WriteDialog").customFooterActions[0].trigger();
+        findChild(page, "saveButton").clicked();
         tryCompare(App.profile, "writing", false, 5000);
         compare(App.profile.dirty, false);
         compare(Fixture.gpa6Feedback("grips").vibration.level, 2);
         compare(Fixture.gpa6Feedback("left").vibration.enabled, true);
         compare(Fixture.gpa6Feedback("left").vibration.level, 3);
         compare(Fixture.gpa6Feedback("right").vibration.enabled, false);
+        findChild(page, "forceWriteCheckBox").click();
         findChild(page, "saveButton").clicked();
-        findChild(page, "gpa6WriteDialog").customFooterActions[0].trigger();
         tryVerify(() => Fixture.gpa6SaveCount() === 1, 5000);
         tryCompare(App.profile, "writing", false, 5000);
     }
@@ -82,8 +81,7 @@ TestCase {
         choose(page, "gpa6SceneFrequency_left", 0);
         compare(App.profile.gpa6Haptics.left.modeText, "Rifle");
         compare(App.profile.gpa6Triggers.nodes[0].x, 30);
-        findChild(page, "applyButton").clicked();
-        findChild(page, "gpa6WriteDialog").customFooterActions[0].trigger();
+        findChild(page, "saveButton").clicked();
         tryCompare(App.profile, "writing", false, 5000);
         compare(Fixture.gpa6Feedback("left").scene.scene, "rifle");
         compare(Fixture.gpa6Feedback("left").scene.travel, 3);
@@ -95,8 +93,7 @@ TestCase {
         compare(App.profile.gpa6Triggers.nodes[0].x, 0);
         compare(App.profile.gpa6Triggers.zoneNames.length, 0);
         verify(!findChild(page, "gpa6SceneTravel_left").visible);
-        findChild(page, "applyButton").clicked();
-        findChild(page, "gpa6WriteDialog").customFooterActions[0].trigger();
+        findChild(page, "saveButton").clicked();
         tryCompare(App.profile, "writing", false, 5000);
         compare(App.profile.dirty, false);
         compare(Fixture.gpa6Feedback("left").scene.mode, "normal");

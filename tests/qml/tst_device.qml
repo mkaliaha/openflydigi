@@ -2,8 +2,7 @@
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// The device-settings page. Nothing here is part of a profile, so there is no
-// apply/save footer -- a control writes as it is touched.
+// The Device page sends switches and menus immediately. Sleep has its own Apply.
 //
 // Every assertion about a write goes through `Pad`, not through the model: the
 // model shows a switch as moved the moment it is clicked, so asserting against
@@ -132,8 +131,14 @@ TestCase {
         let spin = findChild(page, "sleepMinutes");
         verify(spin, "no sleep control");
         let seen = Fixture.settingsReads;
+        const apply = findChild(page, "applySleepButton");
+        verify(!apply.enabled);
         spin.value = 45;
         spin.valueModified();
+        verify(apply.enabled);
+        compare(Pad.sleepMinutes, 15);
+        mouseClick(apply);
+        verify(!apply.enabled);
         tryVerify(() => Fixture.settingsReads > seen, 5000, "the write was never answered");
         compare(Pad.sleepMinutes, 45, "the pad kept the old sleep time");
         compare(App.settings.sleepText, "45 min");
@@ -144,6 +149,7 @@ TestCase {
         let seen = Fixture.settingsReads;
         spin.value = 0;
         spin.valueModified();
+        mouseClick(findChild(page, "applySleepButton"));
         tryVerify(() => Fixture.settingsReads > seen, 5000, "the write was never answered");
         compare(Pad.sleepMinutes, 0);
         compare(findChild(page, "sleepExplanation").text,

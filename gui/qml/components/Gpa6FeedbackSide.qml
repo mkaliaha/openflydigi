@@ -48,6 +48,6 @@ FormCard.FormCard {
     FormCard.FormTextDelegate {
         visible: root.editor.supportsScenes
         text: "Current mode: " + root.editor.modeText
-        description: "Choose a scene on the Triggers page. Changes take effect with Apply or Save profile."
+        description: "Choose a scene on the Triggers page. Changes take effect when you click Save profile."
     }
 }

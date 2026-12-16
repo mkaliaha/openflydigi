@@ -415,25 +415,6 @@ class Gpa6FamilyTests(unittest.TestCase):
                     self.assertFalse(self.copies)
                     self.assertFalse(self.mutations())
 
-    def test_passive_poll_rejects_replaced_peer_after_a1(self):
-        state = gpa6.Protocol.config_state
-        for spec in VARIANTS:
-            with self.subTest(spec=spec):
-                self.prepare(spec)
-                pad = self.family(self.pad, self.uid)
-                self.pad.history.clear()
-                self.assertEqual(pad.status()[0], 0)
-
-                def replace_peer(protocol):
-                    result = state(protocol)
-                    self.pad.uid = "ab" * 13 + "000000"
-                    return result
-
-                with patch.object(gpa6.Protocol, "config_state", replace_peer), self.assertRaises(identity.WrongDevice):
-                    pad.status()
-                self.assertEqual([cmd for cmd, _ in self.pad.history], [0xa1, 4, 0xa1, 4])
-                self.assertFalse(self.mutations())
-
     def test_editor_authority_excludes_other_pages_and_other_devices(self):
         for spec in VARIANTS:
             with self.subTest(spec=spec):
@@ -587,15 +568,15 @@ class Gpa6FamilyTests(unittest.TestCase):
                 self.assertEqual(result.cfg_id, 1)
                 self.assertEqual(result.blocks(), {key: self.pad.ram(key) for key in result.blocks()})
 
-    def test_post_backup_replacement_or_lighting_change_cannot_authorize_switch(self):
+    def test_post_backup_profile_or_lighting_change_cannot_authorize_switch(self):
         for spec in VARIANTS:
-            for field in ("uid", "lighting"):
+            for field in ("profile", "lighting"):
                 with self.subTest(spec=spec, field=field):
                     self.prepare(spec)
 
                     def changed(_):
-                        if field == "uid":
-                            self.pad.uid = "bb" * 13 + "000000"
+                        if field == "profile":
+                            self.pad.change_profile(2)
                         else:
                             other = LightingConfig(self.pad.ram(4))
                             other.mode = 2

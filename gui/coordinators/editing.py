@@ -249,7 +249,9 @@ class Editing(QObject):
             self._device.status = message
 
     def gpa6_snapshot(self, snapshot, decision):
-        self._device.status = f"Profile {snapshot.slot + 1} read"
+        # A write's verification read is part of the same operation.
+        if not self._profile.gpa6Controller.writing:
+            self._device.status = f"Profile {snapshot.slot + 1} read"
 
     def gpa6_status(self, state):
         # A connection info reply includes A1. Route it through the same

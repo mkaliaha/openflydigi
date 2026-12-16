@@ -4,11 +4,9 @@
 
 // The pad's own settings, as opposed to a profile's.
 //
-// No apply/save footer, unlike every other editing page here: these are
-// standalone commands that take effect as they land, and there is nothing to
-// commit. What each control shows is what the pad reported after the write, not
-// what was asked for -- a command-19 reply echoes the value and never the
-// sub-id, so the read-back is the only thing that knows which setting moved.
+// Switches and menus write immediately. The sleep timer has its own Apply.
+// A command-19 reply echoes only the value. Read back the block to verify
+// which setting moved.
 //
 // Rows the pad reports as unsupported are hidden rather than greyed. On this
 // hardware that is motion debounce and audio, and a switch that the firmware
@@ -82,27 +80,13 @@ Kirigami.ScrollablePage {
 
             FormCard.FormDelegateSeparator { visible: App.settings.mappingSwitchUsable }
 
-            FormCard.AbstractFormDelegate {
-                background: null
-                contentItem: RowLayout {
-                    Controls.Label { text: "Sleep after (minutes)"; Layout.fillWidth: true; wrapMode: Text.WordWrap }
-                    SleepTimer {
-                        objectName: settingsPage.settingsReady ? "sleepMinutes" : ""
-                        enabled: settingsPage.settingsReady
-                        to: App.settings.sleepMax
-                        minutes: App.settings.sleepMinutes
-                        onWriteRequested: wanted => App.settings.sleepMinutes = wanted
-                    }
-                }
-            }
-
-            FormCard.FormTextDelegate {
-                objectName: settingsPage.settingsReady ? "sleepExplanation" : ""
-                text: App.settings.sleepMinutes === 0
-                      ? "The pad never sleeps on its own"
-                      : "Sleeps after " + App.settings.sleepText + " idle"
-                description: "A sleeping pad disconnects from USB, and anything "
-                             + "applied but not saved is lost with it. Zero means never."
+            SleepTimer {
+                minutes: App.settings.sleepMinutes
+                maximum: App.settings.sleepMax
+                writing: App.settings.sleepPending
+                onWriteRequested: wanted => App.settings.sleepMinutes = wanted
+                Controls.ToolTip.visible: hovered
+                Controls.ToolTip.text: "Sleep disconnects the pad from USB and discards unsaved changes."
             }
         }
 

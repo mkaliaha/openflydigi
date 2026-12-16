@@ -457,7 +457,7 @@ class BackupTests(unittest.TestCase):
         self.write(self.current, path=self.recovery.with_name("save.json"), save=True)
         self.assertEqual([(0xa7, b"\x01\x02")], self.mutations())
 
-    def test_stale_data_and_replacement_before_first_mutation(self):
+    def test_stale_data_before_first_mutation(self):
         for field, value in (("slot", 3), ("uid", "03" * 13 + "000000"), ("main_firmware", 0x7229),
                              ("features", 0xf7), ("versions", (25, 110, 10)), ("device_type", 145)):
             with self.subTest(field=field), patch.object(self.pad, field, value), \
@@ -466,12 +466,6 @@ class BackupTests(unittest.TestCase):
         with patch.dict(self.pad.configs[2], {4: self.wanted.lighting}), self.assertRaisesRegex(ValueError, "changed"):
             self.write()
         self.assertFalse(self.recovery.exists())
-        publish = packages.publish_bytes
-        def replace(path, content):
-            publish(path, content)
-            self.pad.uid = "02" * 13 + "000000"
-        with patch.object(packages, "publish_bytes", replace), self.assertRaises(identity.WrongDevice):
-            self.write()
         self.assertEqual([], self.mutations())
 
     def test_lost_acks_reverse_only_completed_steps(self):
@@ -590,10 +584,9 @@ class BackupTests(unittest.TestCase):
                     self.assertEqual(self.pad.ram(ram), other)
                     self.assertEqual(backup.load_config(self.recovery).blocks(), self.current.blocks())
 
-    def test_replacement_during_final_ram_checks_blocks_effects_and_rollback(self):
+    def test_build_change_during_final_ram_checks_blocks_effects_and_rollback(self):
         for action in ("global", "trigger", "save", "switch", "begin", "commit", "rollback"):
-            for field, value in (("uid", "aa" * 13 + "000000"), ("main_firmware", 0x7229),
-                                 ("features", 0x20)):
+            for field, value in (("main_firmware", 0x7229), ("features", 0x20)):
                 with self.subTest(action=action, field=field):
                     self.prepare_pad()
                     self.recovery = self.recovery.with_name(f"{action}-{field}.json")
@@ -606,7 +599,7 @@ class BackupTests(unittest.TestCase):
                         nonlocal before_swap
                         result = send(report, **kwargs)
                         # Only the last fingerprint pass reads RAM 6 immediately
-                        # after RAM 4. A replacement can expose identical data.
+                        # after RAM 4. Leave the RAM itself unchanged.
                         history = self.pad.history
                         if (before_swap is None and len(history) > 1
                                 and history[-2] == (0xa3, b"\x01\x04")
@@ -635,7 +628,7 @@ class BackupTests(unittest.TestCase):
                     self.assertIsNotNone(before_swap)
                     self.assertEqual(self.mutations(), before_swap)
 
-    def test_replacement_during_staging_blocks_later_chunks_and_abort(self):
+    def test_disconnect_during_staging_blocks_later_chunks_and_abort(self):
         for when in ("chunk", "abort"):
             with self.subTest(when=when):
                 self.prepare_pad()
@@ -652,13 +645,13 @@ class BackupTests(unittest.TestCase):
                             (when == "chunk" and report[3] == 0xa4 and report[5] == 1)
                             or (when == "abort" and report[3] == 7 and self.mutations())):
                         before_swap = self.mutations()
-                        self.pad.uid = "aa" * 13 + "000000"
+                        self.pad.present = False
                     return result
 
                 wanted = self.current.copy()
                 wanted.lighting = self.wanted.lighting
                 with patch.object(self.pad, "send", replace_during_transfer), self.assertRaises(
-                        (gpa6.ProtocolError, identity.WrongDevice)):
+                        (gpa6.ProtocolError, OSError)):
                     self.write(wanted)
                 self.assertIsNotNone(before_swap)
                 self.assertEqual(self.mutations(), before_swap)

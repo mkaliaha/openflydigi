@@ -240,8 +240,14 @@ def test_everything_that_opens_a_pad_to_write_takes_the_guard():
                         and sum(body.count(marker) for marker in OPENS_A_PAD) == 1
                         and "bus.open_gpa6_pad(selected.observation.path)" in body
                         and "with ctrl.claim(" in body
-                        and "access.verify_handle(ctrl, expected_uid=uid, driver=selected.driver," in body
-                        and "operation=Operation.CONNECT" in body):
+                        and "gpa6_capture.Connection(ctrl, selected.driver, uid)" in body):
+                    with open(os.path.join(root, "flydigi/drivers/gpa6_capture.py")) as source:
+                        connection = source.read().split("class Connection:", 1)[-1]
+                    if ("qualify(ctrl, driver, expected_uid=uid)" not in connection
+                            or "verified_target(ctrl, reader.found, reader.uid" not in connection
+                            or "operation=Operation.CONNECT" not in connection):
+                        offenders.append(rel)
+                        continue
                     with open(os.path.join(root, "flydigi/runtime/gpa6_jobs.py")) as source:
                         dispatch = source.read()
                     checks = ("type(pad) is not PAD_TYPES.get(driver)", "pad.driver is not driver",

@@ -427,6 +427,11 @@ blocks exactly. **Switching slots with A2 also persisted a pending mapping
 without A7.** Its acknowledgement preceded the actual slot change. Do not
 cycle slots for a read-only export.
 
+Without A2 or A7, the task at `0x08022108` stored the edited lighting,
+mapping and global settings after 10,000 calls and the persistent trigger
+record after 30,000 calls. The stored bytes matched the A7 run. These are
+emulated task counts. Physical write timing remains unverified.
+
 The [mock](../../flydigi/mock/apex6.py) builds synthetic defaults from the
 7.2.2.8 field values. These include the command 1 version tuple, a 182-byte
 XMUL 1.8 mapping, stick centers at 13/255, LB gyro activation and asymmetric
@@ -598,8 +603,8 @@ effect. Recording processes each Linux input frame, preserving a 19 ms tap
 even when both edges share a read. The original run checked the UUID and
 slot at each rumble refresh. Both tests left all four blocks and emulated
 storage unchanged. The shared GPA6 test now checks the UUID and slot before
-each hold and polls the open descriptor during the hold. A switch on a
-connected receiver can go undetected until the next hold. Physical input
+each hold and polls the open descriptor during the hold. A profile shortcut
+on the pad can go undetected until the next hold. Physical input
 routing, rumble smoothness and an onboard recording gesture remain unverified.
 
 A separate run through a simulated unnumbered 2401 receiver and the same

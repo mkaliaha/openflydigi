@@ -8,8 +8,9 @@ import json
 import unittest
 from unittest.mock import patch
 
-from test_apex6_gui import App, Backup, MockBusTests, QUrl, apex_library, mock, until, vader_packages
+from test_apex6_gui import App, MockBusTests, QUrl, mock, until
 from test_gpa6_family import VARIANTS
+from flydigi.storage.gpa6_packages import Backup
 
 
 class DesktopEdits(MockBusTests):
@@ -59,6 +60,7 @@ class DesktopEdits(MockBusTests):
         self.assertEqual(pad.ram(5), before.block(5))
         self.assertEqual(pad.global_data[5], 22)
         self.assertFalse(any(c in (0xa0, 0xa2, 0xa7) for c, _ in pad.history))
+        self.assertTrue(owner.saveNeeded)
 
         owner.chooseFile(owner.revision, url, True)
         until(lambda: not owner.busy)
@@ -81,6 +83,11 @@ class DesktopEdits(MockBusTests):
         self.assertTrue(owner.session.baseline.same_baseline(before))
         self.assertEqual(sum(cmd == 0xa0 for cmd, _ in pad.history), 1)
         self.assertFalse(owner.restoring)
+        self.assertTrue(owner.saveNeeded)
+        nav.proceed(nav.requestGpa6Write(owner, False, True))
+        until(lambda: owner.ready)
+        self.assertFalse(owner.saveNeeded)
+        self.assertEqual(sum(cmd == 0xa7 for cmd, _ in pad.history), 1)
 
     def test_base_backups(self):
         self.check_backups(VARIANTS[0])
@@ -181,7 +188,6 @@ class DesktopEdits(MockBusTests):
         pad.history = deque()
         before = {ram: pad.ram(ram) for ram in (1, 4, 5, 6)}
         directory = self.bus.parent / "data/openflydigi" / ("vader5" if vader else "apex6") / "recovery"
-        load_recovery = vader_packages.load_config if vader else apex_library.load_backup
 
         controller = nav.currentGpa6
         self.assertIs(controller, (v if vader else p).gpa6Controller)
@@ -249,10 +255,7 @@ class DesktopEdits(MockBusTests):
         self.assertEqual(pad.ram(5), before[5])
         self.assertTrue(controller.profileDirty)
         self.assertNotIn(0xa7, changes())
-        first, = directory.glob("*.json")
-        backup = load_recovery(first)
-        self.assertEqual(backup.freeze().blocks(), before)
-        self.assertEqual(backup.source["uid"], pad.uid)
+        self.assertFalse(list(directory.glob("*.json")))
 
         before = {ram: pad.ram(ram) for ram in (1, 4, 5, 6)}
         consent = review(False, True)
@@ -261,16 +264,15 @@ class DesktopEdits(MockBusTests):
         self.assertEqual(changes().count(0xa7), 1)
         self.assertNotEqual(pad.ram(5), before[5])
         self.assertFalse(controller.dirty)
-        second, = set(directory.glob("*.json")) - {first}
-        backup = load_recovery(second)
-        self.assertEqual(backup.freeze().blocks(), before)
+        self.assertFalse(list(directory.glob("*.json")))
 
         pad.history.clear()
-        with patch.object(Backup, "publish_recovery", side_effect=OSError("read-only storage")):
+        with patch.object(Backup, "publish_recovery", side_effect=OSError("read-only storage")) as publish:
             nav.proceed(review(False, True))
             until(lambda: not controller.writing)
-        self.assertFalse(changes())
-        self.assertIn("read-only storage", controller.message if vader else app.device.error)
+        publish.assert_not_called()
+        self.assertEqual(changes(), [0xa7])
+        self.assertFalse(controller.reloadRequired)
 
     def test_base(self):
         self.exercise(VARIANTS[0])

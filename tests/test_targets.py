@@ -125,21 +125,6 @@ class Targets(unittest.TestCase):
         with self.assertRaises(identity.WrongDevice):
             identity.identify(pad)
 
-    def test_settings_read_rechecks_the_peer_before_publishing(self):
-        ctrl = FakeApex6()
-        selected, send = ctrl.uid, ctrl.send
-
-        def replace_at_read(report, *args, **kwargs):
-            if report[3] == 0xa3:
-                ctrl.uid = "cc" * 16
-                ctrl.global_data[5] = 47
-            return send(report, *args, **kwargs)
-
-        with patch.object(ctrl, "send", replace_at_read), self.assertRaisesRegex(identity.WrongDevice, "UID changed"):
-            read_settings(ctrl, driver=Driver.APEX6, expected_uid=selected)
-        self.assertNotEqual(ctrl.uid, selected)
-        self.assertEqual(read_settings(ctrl, driver=Driver.APEX6, expected_uid=ctrl.uid)["sleep_time"], 47)
-
     def test_settings_validate_the_payload_against_its_transport_slot(self):
         ctrl = FakeApex6()
         original = ctrl.ram

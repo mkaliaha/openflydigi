@@ -100,7 +100,7 @@ def _staging(pair):
         p.configure_trigger(0, 1, feedback.scene_params("machine-gun"))
         outgoing = _read(p)
         assert all(outgoing[n] != original[n] for n in outgoing)
-        # Neither the A4 receipts nor running idle tasks flush the edits.
+        # A single idle pass leaves the delayed writes pending.
         assert pair.drain() == before
 
         def switch():

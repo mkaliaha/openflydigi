@@ -47,7 +47,7 @@ ColumnLayout {
         }
         FormCard.FormTextDelegate {
             text: root.editor.bindingState
-            description: "Changes stay in this editor until you Apply or Save profile."
+            description: "Choose Save profile to send your changes to the controller."
         }
     }
 

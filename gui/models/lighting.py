@@ -493,7 +493,7 @@ class LightingModel(LightingEditor):
         self.dirtyChanged.emit()
 
     def replaceProfile(self, blob):
-        self._info = ("Lighting belongs to this profile. Applied changes may persist without an explicit save."
+        self._info = ("Lighting belongs to this profile. Choose Save lighting to send your changes."
                       if blob is not None else "")
         super().replaceProfile(blob)
         self.infoChanged.emit()

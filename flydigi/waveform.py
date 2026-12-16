@@ -168,8 +168,7 @@ class GripSession:
             self.slot = self.protocol.slot()
             self._restore_grip_modes = self.info["haptic_grip"]
             self._prepare_output()
-            # Setup probes can outlast the receiver's current peer. Verify
-            # again before enabling motor output or taking cleanup ownership.
+            # Verify before enabling motor output or taking cleanup ownership.
             if self.protocol.uid() != self.uid:
                 raise identity.WrongDevice("selected Apex 6 UUID changed before starting motor output")
             # A partial setup can change the pad even if a later write fails.
@@ -311,8 +310,7 @@ class GripSession:
             return
         try:
             if self.dirty:
-                # A wireless receiver may outlive its peer. Never replay
-                # settings to a different controller during teardown.
+                # Check the session's original target before replaying motor settings.
                 self.ctrl.check_connected()
                 if self.protocol.uid() != self.uid:
                     raise identity.WrongDevice("selected Apex 6 UUID changed before cleanup")

@@ -103,8 +103,9 @@ prefix. This matched 165 recorded Pro snapshots and the Vader dispatcher.
 An inactive Vader slot reports zero both for a missing mapping record and
 for a stored mapping with CRC16 zero. The [slot replay](../research/vader5.md#guarded-configuration)
 verifies both cases by switching back and comparing the original bytes.
-Lighting and motor edits can leave A1 unchanged. Verify each RAM block
-with A3's length, CRC32 and full read-back.
+Lighting and motor edits can leave A1 unchanged. [Desktop saves](../development/gpa6-session.md)
+use A3 to check the slot, length and CRC32 against the reviewed bytes
+and verify each changed block. Rollback requires full byte comparisons.
 
 **Slot numbering.** The wire uses 0–3. Both CLIs use 1–4 for `slot NUMBER`.
 The optional Apex 6 `restore --slot` and `library restore --slot` guards
@@ -142,8 +143,12 @@ lighting. Portable profiles contain only RAM 4, 5 and 6.
 On the tested Pro, unsaved edits survived both
 reselecting the same slot and switching away and back. A7 requests a save
 of the whole active profile. A4 and A7 cannot write an Apex 5 profile blob.
-**A4 edits can already persist without A7.** Switching slots or restarting
-is not a rollback mechanism. The exact flash timing is unknown.
+**A4 edits can already persist without A7.** Both the
+[Apex 6 Pro](../research/apex6.md#profile-and-motor-state-in-pro-9086-replay)
+and [Vader 5 Pro](../research/vader5.md#configuration-and-persistence)
+firmware images scheduled delayed writes in emulation.
+A7 asks it to flush pending changes on the next task pass. Switching slots
+or restarting is not a rollback mechanism. The exact flash timing is unknown.
 [Persistence test](../research/apex6.md#apex-6-pro-hardware-findings-2026-11-07)
 
 ### XMUL/LGHT outer envelope
@@ -182,9 +187,10 @@ those offsets. Values/ranges listed are what the current editor accepts.
 | 52 | 1 | XInput Home | 38 | Boolean, write 0/1 |
 
 The pinned decoder treats boolean value 1 as true. Other bytes remain opaque.
-A0 applies a field directly; it does not take an XMUL blob or require the
-profile editor's A4/A7 sequence. Read back the whole global block and compare
-all bytes, not just the requested setting.
+A0 applies a field directly without an XMUL blob or the profile editor's
+A4/A7 sequence. Its acknowledgement identifies the field but omits the
+value. The desktop checks the A3 length and CRC32 against the entire
+expected RAM 1 block. An unexpected checksum requires a full settings read.
 
 ### Mapping profiles: RAM 5, XMUL versions
 

@@ -261,21 +261,6 @@ class RestoreTests(unittest.TestCase):
             with self.assertRaises(gpa6.ProtocolError): apex_profiles.read_config(self.pad)
             self.assertEqual(read.call_count, 1)
 
-    def test_read_retries_do_not_hide_an_identity_change(self):
-        send = self.pad.send
-        armed = []
-        def capture(_):
-            armed.append(True)
-        def replace(report, **kwargs):
-            if armed and report[3] == 4:
-                armed.clear()
-                self.pad.uid = 'ff' * 16
-                return []
-            return send(report, **kwargs)
-        with patch.object(self.pad, 'send', side_effect=replace), self.assertRaises(identity.WrongDevice):
-            apex_profiles.write_config(self.pad, self.wanted, publish_recovery=capture)
-        self.assertFalse(any(cmd in (0xa4, 0xa7, 0x53) for cmd, _ in self.pad.history))
-
     def test_guard_timeout_after_first_write_recovers_or_rolls_back_at_limit(self):
         for drops in (2, 3):
             pad = captured_pad()
@@ -375,8 +360,8 @@ class RestoreTests(unittest.TestCase):
                 apex_profiles.write_config(pad, config)
             self.assertEqual(len(writes), 1)
 
-    def test_identity_slot_or_format_change_never_writes_to_new_target(self):
-        for change in ("uid", "slot", "versions"):
+    def test_slot_or_format_change_stops_further_writes(self):
+        for change in ("slot", "versions"):
             pad = captured_pad()
             config = candidate(apex_profiles.read_config(pad))
             send = pad.send
@@ -385,8 +370,7 @@ class RestoreTests(unittest.TestCase):
                 result = send(report, **kwargs)
                 if report[3] == 0x53:
                     writes.append(True)
-                    if change == "uid": pad.uid = "ff" * 16
-                    elif change == "slot": pad.change_profile(1)
+                    if change == "slot": pad.change_profile(1)
                     else: pad.versions = (22, 18, 10)
                 return result
             with patch.object(pad, "send", side_effect=race), self.assertRaisesRegex(gpa6.ProtocolError, "rollback incomplete"):

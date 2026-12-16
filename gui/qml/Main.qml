@@ -443,6 +443,12 @@ Kirigami.ApplicationWindow {
     // Progress messages are transient by nature, so they pass through rather
     // than occupying a permanent strip of the window.
     Connections {
+        target: App.navigation.currentGpa6
+        function onWriteSucceeded(message: string) {
+            root.showPassiveNotification(message, "short")
+        }
+    }
+    Connections {
         target: App.device
         function onStatusChanged() {
             if (App.device.status !== "")

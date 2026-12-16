@@ -501,7 +501,7 @@ For mouse drift, open **Sticks → Stick to mouse**. In the response curve’s
 `tools/flydigi-apex6 --device uid:YOUR_UUID --experimental stick-mouse --curve-start 2 0`.
 This sets the deadzone to about 0.8% of stick travel. On the tested Pro,
 that was enough to stop idle mouse movement during a six-second capture. The CLI applies the edit
-to the active slot. The desktop stages it until Apply or Save.
+to the active slot. The desktop stages it until you choose **Save profile**.
 
 Receiver tests on a Pro running 9.0.8.6 verified LB-activated tilt to the left
 stick, right-stick mouse movement and an LT zone mapped to B. The mouse and
@@ -634,8 +634,8 @@ the session checks the open hidraw descriptor for disconnects and handles
 failed writes. It verifies the UUID on open, reconnect and before cleanup.
 Cleanup reads the current profile's motor map. Switching profiles on the pad
 can interrupt feedback without disconnecting USB. Restart playback after a
-manual switch. A peer change that leaves the receiver handle live cannot be
-detected by descriptor checks alone. Do not infer physical motor behavior or USB/receiver timing from the emulator.
+manual switch. The [receiver pairs one-to-one](../development/controller-families.md#receiver-pairing-and-connection-lifetime).
+Do not infer physical motor behavior or USB/receiver timing from the emulator.
 
 On the tested Pro firmware, left-only, right-only and stereo waveforms were felt
 and neutral/disable stopped them. Restoring mode 1 still returned firmware error

@@ -44,10 +44,10 @@ code. Keep Qt and command parsing out of the shared backend.
 
 The CLI and desktop submit [settings](../../flydigi/application/settings.py)
 in protocol units. The [driver](../../flydigi/drivers/settings.py) reads
-back individual settings on legacy controllers. GPA6 editors verify the full
-active profile, including global RAM. Both GPA6 families publish a
-[full recovery backup](../../flydigi/storage/gpa6_packages.py) before changing
-a setting and verify the resulting bytes on the same controller.
+back individual settings on legacy controllers. The [GPA6 desktop](gpa6-session.md)
+checks global settings separately from the active profile. It verifies
+routine edits with controller checksums and creates a recovery file before
+a profile switch, restore or factory reset.
 
 ## Command adapters and legacy profiles
 

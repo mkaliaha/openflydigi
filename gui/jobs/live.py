@@ -36,7 +36,7 @@ class Gpa6Effect(Task):
             return self.reject(io.publish)
         op = self.request.operation
         try:
-            result = run_effect(self.request, cached=io.editor_handle, check_cancelled=io.check_cancelled,
+            result = run_effect(self.request, cached=io.editor_binding, check_cancelled=io.check_cancelled,
                                 stop=self.stop, ready=lambda: io.publish(reports.MacroRecordingReady(self.stop)))
             io.publish(reports.Gpa6EffectFinished(self.stop, result.steps, "", False))
         except Exception as exc:

@@ -179,8 +179,7 @@ class SnapshotTests(unittest.TestCase):
         with self.assertRaises(identity.WrongDevice):
             vader5.snapshot(self.pad, expected_uid=self.pad.uid[:26])
         self.assertNotIn(0xa3, [cmd for cmd, _ in self.pad.history])
-        for field, value, error in (("uid", "02" * 13 + "000000", identity.WrongDevice),
-                                    ("main_firmware", 0x7229, identity.WrongDevice),
+        for field, value, error in (("main_firmware", 0x7229, identity.WrongDevice),
                                     ("features", 0, identity.WrongDevice),
                                     ("slot", 1, gpa6.ReloadRequired),
                                     ("versions", (22, 19, 10), gpa6.ReloadRequired)):

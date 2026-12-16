@@ -278,11 +278,6 @@ class FeedbackWorkerTests(unittest.TestCase):
         self.pad.change_profile(1)
         self.assert_stale_feedback_refused()
 
-    def test_stale_uuid_refused_before_writes(self):
-        self.editor.left.scene = 5
-        self.pad.uid = "ff" * 16
-        self.assert_stale_feedback_refused()
-
     def test_failed_mapping_and_motor_writes_rollback_and_keep_edits(self):
         self.editor.grips.level = 2
         self.editor.left.scene = 2

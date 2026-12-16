@@ -17,9 +17,8 @@ Kirigami.PromptDialog {
     readonly property bool gpa6Switch: nextSlot >= 0 && sourceSlot > 0
     title: nextSlot < 0 ? "Discard edits and reload?" : gpa6Switch
            ? "Switch to profile " + (nextSlot + 1) + "?" : "Switch profiles with unsaved changes?"
-    subtitle: gpa6Switch ? "Switching can save pending changes on the controller to profile "
-              + sourceSlot + " even without Save. A recovery backup will be created before switching."
-              + (App.navigation.warning ? "\n" + App.navigation.warning : "") : App.navigation.warning
+    subtitle: gpa6Switch ? "Unapplied edits to profile " + sourceSlot + " will be discarded."
+                         : App.navigation.warning
     standardButtons: Kirigami.Dialog.Cancel
     function request(slot: int) {
         // A departing page can still receive a click during the stack animation.
@@ -35,8 +34,7 @@ Kirigami.PromptDialog {
     onClosed: App.navigation.cancel(review)
     customFooterActions: Kirigami.Action {
         objectName: "confirmProfileDiscard"
-        text: prompt.nextSlot < 0 ? "Discard and reload"
-            : App.navigation.requiresConfirmation ? "Discard and switch" : "Switch profile"
+        text: prompt.nextSlot < 0 ? "Discard and reload" : "Discard and switch"
         enabled: prompt.review > 0 && App.navigation.validReview === prompt.review
         onTriggered: { App.navigation.proceed(prompt.review); prompt.close() }
     }

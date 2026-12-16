@@ -30,6 +30,7 @@ class Gpa6Controller(QObject):
     """
 
     changed = Signal()
+    forceWriteChanged = Signal()
     profileReplacing = Signal()
     errorsChanged = Signal()
     requested = Signal(object)
@@ -37,6 +38,7 @@ class Gpa6Controller(QObject):
     stateChanged = Signal()
     snapshotChanged = Signal(object, object)
     notice = Signal(str)
+    writeSucceeded = Signal(str)
     resetFinished = Signal()
 
     def __init__(self, profile, *, path=lambda: ""):
@@ -45,6 +47,7 @@ class Gpa6Controller(QObject):
         self.session = profile.session
         self._path = path
         self._writing = None
+        self._force_write = False
         self._publishing = False
         self._restore = None
         self._reset_result = ("", "")
@@ -216,6 +219,10 @@ class Gpa6Controller(QObject):
         return self.session.recovery in (Recovery.AWAY, Recovery.VERIFY, Recovery.CONFLICT)
 
     @Property(bool, notify=changed)
+    def profileAway(self):
+        return self.session.recovery == Recovery.AWAY
+
+    @Property(bool, notify=changed)
     def dirty(self):
         return self.profileDirty or self.lightingDirty
 
@@ -274,19 +281,28 @@ class Gpa6Controller(QObject):
 
     @Property(str, notify=changed)
     def hint(self):
+        return self._editor_hint(lighting=False)
+
+    @Property(str, notify=changed)
+    def lightingHint(self):
+        return self._editor_hint(lighting=True)
+
+    def _editor_hint(self, *, lighting):
         if self.verifyRequired:
             return "Check controller"
         if self.reloadRequired:
             return "Reload required"
-        if self.repairing:
+        if not lighting and self.repairing:
             return "Finish repairing the profile"
-        if self.macroDraft:
+        if not lighting and self.macroDraft:
             return "Update or discard the macro draft"
         if self.busy:
             return "Working…"
         if not self.loaded:
             return "Reading the active profile…"
-        return "Profile " + str(self.slot) + (" · Unapplied changes" if self.profileDirty else "")
+        dirty = self.lightingDirty if lighting else self.profileDirty
+        suffix = " · Unapplied changes" if dirty else ""
+        return f"Profile {self.slot}{suffix}"
 
     @Slot(str, result=str)
     def editError(self, key):
@@ -353,6 +369,21 @@ class Gpa6Controller(QObject):
     def profileDirty(self):
         return self.profile.profile_dirty
 
+    @Property(bool, notify=changed)
+    def saveNeeded(self):
+        """A forced write can still flush earlier edits on the active slot."""
+        return self.loaded and not self.session.saved
+
+    @Property(bool, notify=forceWriteChanged)
+    def forceWrite(self):
+        return self._force_write
+
+    @forceWrite.setter
+    def forceWrite(self, value):
+        if self._force_write != value:
+            self._force_write = value
+            self.forceWriteChanged.emit()
+
     def can_write(self, *, lighting, save):
         if not self.ready:
             return False
@@ -365,26 +396,31 @@ class Gpa6Controller(QObject):
         if review is None:
             # Standalone controls may precede the initial profile read.
             return not self.loaded and not self.reloadRequired and not self.profile_busy
-        if not self.connected or self.reloadRequired:
+        if not self.connected or self.session.recovery not in (Recovery.NORMAL, Recovery.AWAY):
             return False
-        # Coalescing remains local through publication. A transient disable
-        # between installing the snapshot and notifying its controls would
-        # cancel an unrelated number input awaiting its debounce timer.
+        # A transient disable during publication would cancel an unrelated
+        # sleep time still being edited.
         job = self._writing
         if job and isinstance(job.operation, Setting) and not job.cancelled.is_set():
             if self._publishing:
                 return review is job.baseline or review is self.session.baseline
             return job is self.session.request and review is self.session.baseline
-        return self.ready and review is self.session.baseline
+        # A physical shortcut can leave a draft on an inactive profile.
+        # The Device fields are still shared across all profiles.
+        return (self._available() and not self.restoring and not self.occupied
+                and review is self.session.baseline)
 
     def submit_setting(self, request):
-        if not self.ready:
+        if self.occupied or not self.can_edit_settings(request.baseline):
             return False
         edit = request.editor_edit(self.driver, self.session.uid, self.session.baseline)
         if edit is None:
             return False
-        self._submit(edit, settings_request=request)
-        return True
+        return self._submit(edit, settings_request=request) is not None
+
+    @Property(bool, notify=changed)
+    def writingSetting(self):
+        return self.writing and isinstance(self._writing.operation, Setting)
 
     def finish_setting(self, reply, *, reviewed):
         job = self._writing
@@ -448,6 +484,7 @@ class Gpa6Controller(QObject):
 
     def retire(self, *, drained=False):
         """Revoke this generation. A detached write still owes us settlement."""
+        self.forceWrite = False
         self._restore = None
         self._message = ""
         self._live.retire()
@@ -541,7 +578,7 @@ class Gpa6Controller(QObject):
             self._verify()
 
     def _away(self):
-        self.notice.emit("The active profile changed. Return to the edited profile to recheck your draft.")
+        self.notice.emit(f"The active profile changed. Your edits are still on profile {self.slot}.")
         self.stateChanged.emit()
 
     def _conflict(self, context=""):
@@ -617,7 +654,8 @@ class Gpa6Controller(QObject):
                 self.session.failed()
                 accepted = False
             elif isinstance(op, Restore):
-                accepted = self.read(result, revision=submitted.revision, destination=op.baseline.slot)
+                accepted = self.read(result, revision=submitted.revision, destination=op.baseline.slot,
+                                     applied=bool(op.review.plan.steps))
             elif isinstance(op, Setting):
                 accepted = self.written(result, submitted=submitted.candidate, written=SETTINGS_BLOCKS)
             elif isinstance(op, EditorWrite):
@@ -639,13 +677,16 @@ class Gpa6Controller(QObject):
             return False
         if isinstance(op, FactoryReset):
             self._reset_result = (job.uid, message or "Factory Reset cancelled.")
+        elif isinstance(op, EditorWrite) and accepted:
+            if not self.reloadRequired:
+                self.writeSucceeded.emit(message)
         elif message and (accepted or result is None):
             self.notice.emit(message)
         self.stateChanged.emit()
         return accepted
 
     def read(self, observed, *, preserve=False, verification=False,
-             revision=None, destination=None, context=""):
+             revision=None, destination=None, context="", applied=False):
         """Install a full read, or compare it against the retained draft.
 
         Only the exact switch destination or the still-current read can
@@ -680,8 +721,12 @@ class Gpa6Controller(QObject):
                     return False
             else:
                 changed_slot = self.session.slot != observed.slot
+                # Reloading the same applied bytes does not save them. Never
+                # carry a pending Save through an uncertain write or slot change.
+                keep_applied = (self.saveNeeded and not self.reloadRequired
+                                and observed.same_baseline(self.session.baseline))
                 self.session.active = observed.slot
-                self.profile.replace(observed, reset=changed_slot)
+                self.profile.replace(observed, reset=changed_slot, applied=applied or keep_applied)
         return self._publish_snapshot(generation, observed, decision)
 
     def written(self, observed, *, submitted, written, saved=None, before=None):

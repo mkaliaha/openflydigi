@@ -10,6 +10,11 @@ on each command. Legacy writes and reads that activate a profile require a
 verified controller ID. If identification fails, check `flydigi-settings show`
 or `flydigi-screen status` before trying again.
 
+**Receiver pairing is one-to-one.** A Flydigi receiver cannot switch to
+another controller on the fly. When the paired pad disconnects, its
+controller interface disappears. Using a different pad requires re-pairing.
+You can still switch profiles on the connected controller with its shortcuts.
+
 | Controller | Back up before editing | What to watch for |
 |---|---|---|
 | [Apex 5](#back-up-and-edit-an-apex-5-profile) | `tools/flydigi-mapping --device uid:YOUR_UID backup 0 profile0.bin` | Reading slot 0 activates it. Save pending changes first. |
@@ -22,19 +27,33 @@ or `flydigi-screen status` before trying again.
 These controls apply to **Apex 6**, **Apex 6 Pro** and **Vader 5 Pro
 7.2.2.8 (DeviceType 130)**. Choose the pad in **Devices**, then open
 **Controller** to see which of its four profiles is active.
-**Switching profiles can make applied changes permanent, even without Save.**
 
-### Apply, save and switch profiles
+### Save and switch profiles
 
-- **Device** changes settings immediately across all four profiles.
-- **Apply** writes the current editor’s changes. Mappings and vibration go
-  together. **Lighting** has its own Apply button.
-- **Save profile** and the save actions in **Lighting** also queue a save
-  of the whole running profile, including earlier applied changes. This
-  can persist controller settings. Unapplied changes in the other editor
-  stay in the app. Check the controller and slot before confirming.
-- **Switching in the app** verifies a backup of the outgoing profile first.
-  **Switching on the pad** skips that backup. The Controller page checks
+Check the controller and profile number before saving. Profile and lighting
+saves skip automatic backups, even with **Force write**. To keep the current
+profile, use **Back up from pad** before editing.
+
+- **Save profile** sends mappings and vibration settings together.
+  **Save lighting** sends only lighting. Edits in the other editor stay
+  in the app. Changes take effect immediately. The controller handles
+  storage automatically, so you may lose changes if you turn it off too soon.
+- Check **Force write** before saving to ask the controller to store the
+  active profile immediately. This can include earlier changes on the pad
+  and controller-wide settings. You can also check it after a normal save
+  and click Save again without editing anything. The checkbox is off by
+  default. Both editors share the same choice for the selected controller.
+- **Save accepted** means the controller acknowledged a forced write
+  and its active settings matched. To check persistence, reconnect after
+  a restart and read the profile again.
+- **Device** settings apply across all four profiles. Switches and menus
+  take effect immediately. For **Sleep after**, type or step to a number,
+  then click **Apply** beside it or press **Enter**. Clicking away leaves
+  the controller unchanged. These controls don't create recovery files.
+- **Switching in the app** asks only if the switch would discard edits.
+  The app verifies a backup of the outgoing profile first.
+  **Switching on the pad** skips that backup. Either way, switching can
+  save pending changes on the pad. The Controller page checks
   the active slot every two seconds while visible. With no pending edits,
   the editor follows the new profile and its lighting. Changes within the
   same slot may require **Reload from pad**.
@@ -85,8 +104,8 @@ Hold either trigger past 20% for rumble. Release both to stop the motors
 before changing profiles. The app checks the controller UUID and active
 slot before each hold. During a hold it checks the open device for
 disconnects without sending [status queries that can disturb rumble](../research/apex6.md#native-engine-restoration-investigation).
-A slot change or wireless pad swap on the same receiver can go undetected
-until the next press. See the [Apex hardware results](../../PROGRESS.md#apex-6-validation)
+A slot change can go undetected until the next press.
+See the [Apex hardware results](../../PROGRESS.md#apex-6-validation)
 and [Vader firmware replay](../research/vader5.md#guarded-configuration).
 Vader recording and vibration tests used simulated Linux input and output.
 
@@ -121,15 +140,18 @@ leave a button held. Remove the extra Toggle before changing the target.
 
 ### GPA6 recovery files
 
-The app verifies a recovery copy before writing. If verification fails,
+The app verifies a recovery copy before a profile switch, a restore or
+a factory reset. If verification fails,
 it stops before sending changes. Keep these files private because they
 contain the controller ID. Paths below are relative to
 `$XDG_DATA_HOME/openflydigi`, normally `~/.local/share/openflydigi`.
 
-| Controller | Profile, lighting or device setting edits | Switch or restore |
+| Controller | Factory reset | Switch or restore |
 |---|---|---|
 | Apex 6 or Pro | `apex6/recovery/` | `apex6/profiles/` (**Before switch** or **Before restore**) |
 | GPA6 Vader | `vader5/recovery/` | `vader5/recovery/` |
+
+Existing copies from earlier profile and lighting edits remain usable.
 
 - **Profile only.** Import the JSON in **Profile library** or select the
   existing recovery entry. Restore to the intended slot.
@@ -195,11 +217,11 @@ active slot.
 1. Choose **Controller → Back up from pad…** and a new filename. This
    captures the active profile, macros, lighting, motors and controller-wide
    settings, including changes already on the pad. Keep the file private.
-2. Select a profile and confirm the switch. Avoid remapping buttons on the
+2. Select a profile. Avoid remapping buttons on the
    pad during the switch. It can save a remap made after the backup.
    If a change is reported, choose **Reload from pad** and check the slot.
 3. C, Z and M1–M6 can trigger actions but cannot be gamepad outputs.
-   Use [Apply or Save profile](#apply-save-and-switch-profiles). Check actual
+   Use [Save profile](#save-and-switch-profiles). Check actual
    playback, reconnect and reload. A matching read alone cannot establish
    that the firmware activated a mapping.
 4. To keep global settings, [copy just the profile](#copy-a-profile).
@@ -219,7 +241,7 @@ To migrate a profile that combines custom trigger curves and action zones,
 clear the affected zones in **Triggers** or reset the corresponding response
 curves. Clear zones with equal start and end values or Shift targets. The
 app keeps partial repairs in the draft and identifies the remaining side
-and layer. Apply and Save become available once the profile can migrate.
+and layer. Save profile becomes available once the profile can migrate.
 
 ### Legacy 7.1.x.x
 
@@ -425,6 +447,10 @@ preserved. A single-slot Apex 5 reset also preserves the separate RGB settings.
 resets all four XInput profiles and removes their names.
 
 ## Apex 5 device settings
+
+On **Device**, switches and menus take effect immediately. To change
+**Sleep after**, enter the number of minutes and click **Apply** beside
+the field or press **Enter**. Moving focus away leaves the timer unchanged.
 
 Enable **Device → Switch profile from the pad** to select a profile with
 **FN + A, B, X or Y**. Save changes before switching. Switching can discard

@@ -96,7 +96,6 @@ files = [
     "gui/qml/components/LedWedge.qml",
     "gui/qml/components/MacroStepRow.qml",
     "gui/qml/components/ModelSwitch.qml",
-    "gui/qml/components/Gpa6WriteDialog.qml",
     "gui/qml/components/ProfileFooter.qml",
     "gui/qml/components/ProfileLibraryCard.qml",
     "gui/qml/components/ProfileLibraryDialog.qml",

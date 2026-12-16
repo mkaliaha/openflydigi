@@ -11,7 +11,7 @@ from typing import Any, Callable, Union
 from flydigi import identity
 from flydigi.application.gpa6_profiles import EditorWrite, FactoryReset
 from flydigi.application.restore import Preview
-from flydigi.application.settings import SettingChange, SettingsPort, set_setting
+from flydigi.application.settings import SettingChange, rebase_setting, set_setting
 from flydigi.codecs.gpa6.wire import CommandRejected
 from flydigi.domain.devices import Driver, OperationCancelled, SettingsRoute, valid_uid
 from flydigi.domain.gpa6_profile import Snapshot
@@ -19,7 +19,7 @@ from flydigi.drivers import feedback, gpa6_live
 from flydigi.drivers.apex_profiles import Apex6
 from flydigi.drivers.gpa6_pad import Gpa6Pad, switch_rejected
 from flydigi.drivers.journal import RolledBack
-from flydigi.drivers.settings import ProfileSettings
+from flydigi.drivers.settings import GlobalSettings
 from flydigi.drivers.vader5 import Gpa6Vader5
 from flydigi.storage.catalog import Catalog, reviewed_loader
 from .gpa6_reset import ResetResult, reset_and_read
@@ -29,7 +29,7 @@ PAD_TYPES: dict[Driver, type[Gpa6Pad[Any]]] = {Driver.APEX6: Apex6, Driver.VADER
 
 @dataclass(frozen=True)
 class Poll:
-    """A1 and identity only. Never fetch the current profile on a timer."""
+    """Read the active slot and checksums without fetching the current profile."""
 
 
 @dataclass(frozen=True)
@@ -64,7 +64,7 @@ class Setting:
 
 @dataclass(frozen=True)
 class CurrentSetting(Setting):
-    """The settings page has no profile review. Capture one under the claim."""
+    """Read the shared settings block when the page has no prior review."""
 
 
 @dataclass(frozen=True)
@@ -180,10 +180,6 @@ class Session:
         elif self.check_cancelled is None:
             raise ValueError("Expected the selected handle's lifetime check")
 
-    def settings(self, op: Setting, publish: Publish) -> SettingsPort[Any]:
-        return ProfileSettings(self.pad, baseline=op.baseline, cancelled=self.cancelled,
-                               dispatched=self.dispatched, publish_recovery=publish, save=op.save)
-
 
 def _effect(op: Record | Vibration, session: Session) -> Effect:
     stop = session.stop
@@ -242,11 +238,24 @@ def dispatch(request: Gpa6Request, session: Session) -> Result:
         raise identity.WrongDevice("The reviewed profile belongs to another controller.")
     if isinstance(op, Setting) and op.change.uid != uid:
         raise identity.WrongDevice("The settings edit belongs to another controller.")
+    session.require_lifetime(op)
+    if isinstance(op, Setting):
+        assert session.dispatched is not None
+        result = set_setting(op.change, GlobalSettings(pad, baseline=before, cancelled=session.cancelled,
+                                                       dispatched=session.dispatched))
+        observed = result.global_data
+        assert observed is not None
+        # A Device edit only advances RAM 1 in an existing profile review.
+        # An independent settings request never manufactures a profile.
+        snapshot = rebase_setting(before, op.change, observed) if before is not None else None
+        return Observation(result.fields, result.confirmed, snapshot, observed)
+    if isinstance(op, EditorWrite):
+        verified = pad.write_editor(op, check_cancelled=session.check_cancelled,
+                                    cancelled=session.cancelled, dispatched=session.dispatched)
+        return Profile(verified.freeze())
     publish = session.publish_recovery
     if not callable(publish):
         raise ValueError("A recovery backup is required before writing")
-    session.require_lifetime(op)
-
     if isinstance(op, FactoryReset):
         assert session.dispatched is not None
         return reset_and_read(pad, op, publish_recovery=publish, check_cancelled=session.check,
@@ -254,18 +263,10 @@ def dispatch(request: Gpa6Request, session: Session) -> Result:
     if isinstance(op, Switch):
         verified = pad.switch(op.destination, expected_config=op.baseline, publish_recovery=publish,
                               check_cancelled=session.check, dispatched=session.dispatched)
-    elif isinstance(op, EditorWrite):
-        verified = pad.write_editor(op, publish_recovery=publish, check_cancelled=session.check_cancelled,
-                                    cancelled=session.cancelled, dispatched=session.dispatched)
-    elif isinstance(op, Restore):
-        if op.entry is not None:
-            Catalog(driver).require_entry(op.entry, op.review.package)
-        if op.review.plan.save:
-            raise ValueError("A desktop restore cannot request Save")
-        return Profile(pad.restore(op.review, load=reviewed_loader(op.review.package), publish_recovery=publish,
-                                   check_cancelled=session.check, dispatched=session.dispatched))
-    else:
-        result = set_setting(op.change, session.settings(op, publish))
-        return Observation(result.fields, result.confirmed,
-                           result.profile.freeze() if result.profile is not None else None, result.global_data)
-    return Profile(verified.freeze())
+        return Profile(verified.freeze())
+    if op.entry is not None:
+        Catalog(driver).require_entry(op.entry, op.review.package)
+    if op.review.plan.save:
+        raise ValueError("A desktop restore cannot request Save")
+    return Profile(pad.restore(op.review, load=reviewed_loader(op.review.package), publish_recovery=publish,
+                               check_cancelled=session.check, dispatched=session.dispatched))
