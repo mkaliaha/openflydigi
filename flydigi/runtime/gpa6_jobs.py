@@ -72,6 +72,7 @@ class Backup:
     slot: int | None
     name: str = ""
     filename: str = ""
+    baseline: Snapshot | None = None
 
 
 @dataclass(frozen=True)
@@ -209,20 +210,21 @@ def dispatch(request: Gpa6Request, session: Session) -> Result:
     session.check()
     if isinstance(op, Poll):
         return Status(pad.status())
-    if isinstance(op, (Read, Backup)):
-        observed = pad.read(verify_global=session.verify_global or (isinstance(op, Read) and op.verify_global)).freeze()
-        if isinstance(op, Backup):
-            session.check()
-            catalog = Catalog(driver)
-            try:
-                if op.filename:
-                    catalog.export(op.filename, observed, full=True, expected_slot=op.slot)
-                else:
-                    catalog.add(observed, expected_slot=op.slot, name=op.name or None)
-            except (OSError, ValueError) as exc:
-                # The read can still reveal a slot change even when no file was saved.
-                error = "That file already exists. Choose a new name." if isinstance(exc, FileExistsError) else str(exc)
-                return Profile(observed, error)
+    if isinstance(op, Read):
+        return Profile(pad.read(verify_global=session.verify_global or op.verify_global).freeze())
+    if isinstance(op, Backup):
+        observed = pad.read_backup(op.baseline, verify_global=session.verify_global).freeze()
+        session.check()
+        catalog = Catalog(driver)
+        try:
+            if op.filename:
+                catalog.export(op.filename, observed, full=True, expected_slot=op.slot)
+            else:
+                catalog.add(observed, expected_slot=op.slot, name=op.name or None)
+        except (OSError, ValueError) as exc:
+            # The read can still reveal a slot change even when no file was saved.
+            error = "That file already exists. Choose a new name." if isinstance(exc, FileExistsError) else str(exc)
+            return Profile(observed, error)
         return Profile(observed)
     if isinstance(op, (Record, Vibration)):
         return _effect(op, session)

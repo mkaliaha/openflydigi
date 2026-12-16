@@ -30,7 +30,6 @@ except ImportError:
     sys.exit(0)
 
 from flydigi import gpa6, identity
-from flydigi.drivers import gpa6_capture
 from flydigi.storage import vader5 as vader_packages
 from flydigi.domain.vader5 import MappingRefused
 from flydigi.storage import apex6 as apex_library
@@ -1545,14 +1544,15 @@ class VaderGpa6Tests(MockBusTests):
         until(lambda: not editor.busy)
         self.assertTrue(self.owner.restoreInfo)
         self.vader.history = deque()
-        snapshot = gpa6_capture.read
+        ram_info = gpa6.Protocol.ram_info
 
-        def lose_final_read(ctrl, **kwargs):
-            if any(cmd == 0xa0 for cmd, _ in self.vader.history):
+        def lose_final_read(protocol, ram_id):
+            # Lose a remaining block after A0 and its RAM 1 verification.
+            if ram_id == 4 and any(cmd == 0xa0 for cmd, _ in self.vader.history):
                 raise gpa6.ReplyTimeout("lost read")
-            return snapshot(ctrl, **kwargs)
+            return ram_info(protocol, ram_id)
 
-        with patch.object(gpa6_capture, "read", lose_final_read):
+        with patch.object(gpa6.Protocol, "ram_info", lose_final_read):
             self.owner.restore(self.owner.revision)
             until(lambda: not editor.busy)
         self.assertIn("lost read", self.owner.message)

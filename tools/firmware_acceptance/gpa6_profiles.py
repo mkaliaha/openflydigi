@@ -6,6 +6,7 @@
 import binascii
 from collections import Counter
 from contextlib import nullcontext
+from itertools import product
 import json
 from pathlib import Path
 import struct
@@ -185,9 +186,12 @@ class _Storage(dict):
 
 def _restore_scopes(chip):
     """Drive the same file, recovery and readback path through both firmwares."""
-    for full in (False, True):
+    pad_type = Apex6 if isinstance(chip, ApexProfiles) else Gpa6Vader5
+    for full, desktop in product((False, True), repeat=2):
         p = chip.boot()
-        pad = (Apex6 if isinstance(chip, ApexProfiles) else Gpa6Vader5)(chip, p.uid())
+        uid = p.uid()
+        connection = Connection(chip, pad_type.driver, uid) if desktop else None
+        pad = pad_type(chip, uid, connection=connection)
         original = pad.read().freeze()
         with TemporaryDirectory() as folder:
             root = Path(folder)
@@ -198,7 +202,7 @@ def _restore_scopes(chip):
             lighting = blocks.encode_lighting({"base": {"mode": 5, "config": {"brightness": 30, "speed": 42}}})
             _stage_and_verify(p, 4, lighting)
             p.set_global(32, bytes([21]))
-            outgoing = pad.read().freeze()
+            outgoing = pad.read_backup(original).freeze() if desktop else pad.read().freeze()
             assert outgoing.lighting != original.lighting and outgoing.global_data != original.global_data
             review = preview(package, outgoing)
             assert review.plan.touched == ((1, 4) if full else (4,))

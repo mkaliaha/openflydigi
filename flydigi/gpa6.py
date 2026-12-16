@@ -414,7 +414,7 @@ class Protocol:
                 raise ReloadRequired("active profile changed before commit")
             check_mapping_crc(state, previous_mapping, "before commit")
 
-    def check_trigger(self):
+    def check_direct_write(self):
         self.check_destination()
 
     def verify_written(self, ram_id, data, expected):
@@ -424,7 +424,7 @@ class Protocol:
     def set_global(self, field, data):
         if not 0 <= field <= 255 or not 1 <= len(data) <= 26:
             raise ValueError("invalid global field or data length")
-        self.check_destination()
+        self.check_direct_write()
         self.check_dispatch()
         ack = self.ask(0xa0, 2, bytes([field]) + bytes(data))
         if ack != bytes([0, field]):
@@ -576,7 +576,7 @@ class Protocol:
                 or type(mode) is not int or mode not in (0, 1, 2)
                 or len(params) != (0, 10, 3)[mode]):
             raise ValueError("invalid persistent trigger configuration")
-        self.check_trigger()
+        self.check_direct_write()
         self.check_dispatch()
         status = self.ask(0x53, 1, bytes((0, target, mode)) + bytes(params))[0]
         if status:

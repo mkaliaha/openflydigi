@@ -8,7 +8,7 @@ from dataclasses import replace
 from functools import partial
 import hashlib
 from io import StringIO
-from itertools import permutations
+from itertools import permutations, product
 import json
 import os
 from pathlib import Path
@@ -27,7 +27,7 @@ from flydigi.cli.common import Context
 from flydigi.codecs.gpa6 import blocks, inspection, rules, wire
 from flydigi.domain.devices import Driver
 from flydigi.domain.gpa6_profile import RestoreScope
-from flydigi.drivers import apex_profiles, bus, vader5
+from flydigi.drivers import apex_profiles, bus, gpa6_capture, vader5
 from flydigi.mock.apex6 import FakeApex6, FakeVader5, build_pad
 from flydigi.storage import apex6, gpa6_packages, packages, vader5 as recovery, vader5_library
 from flydigi.storage.catalog import Catalog, reviewed_loader
@@ -433,7 +433,7 @@ class RestoreTests(unittest.TestCase):
         self.root = Path(folder.name)
         self.path = self.root / "backup.json"
 
-    def prepare(self, scope, *, save=False):
+    def prepare(self, scope, *, save=False, desktop=False):
         apex = scope in (RestoreScope.APEX_PROFILE, RestoreScope.APEX_FULL)
         self.pad = FakeApex6() if apex else FakeVader5()
         driver = apex_profiles if apex else vader5
@@ -447,13 +447,15 @@ class RestoreTests(unittest.TestCase):
             wanted.observed_global = bytes(data)
             apex6.export_backup(self.path, wanted)
             self.load = apex6.load_recovery if scope.full else partial(apex6.load_package, allow_backup=True)
-            self.selected = apex_profiles.Apex6(self.pad, self.pad.uid)
+            pad_type = apex_profiles.Apex6
         else:
             wanted.global_data[5] = 23
             recovery.export_config(self.path, wanted)
             self.load = (recovery.load_package if scope is RestoreScope.VADER_FULL
                          else partial(vader5_library.load_package, allow_backup=True))
-            self.selected = vader5.Gpa6Vader5(self.pad, self.pad.uid)
+            pad_type = vader5.Gpa6Vader5
+        connection = gpa6_capture.Connection(self.pad, scope.driver, self.pad.uid) if desktop else None
+        self.selected = pad_type(self.pad, self.pad.uid, connection=connection)
         self.pad.history = deque()
         self.review = preview(self.load(self.path), self.original.freeze(), save=save)
         self.assertEqual(self.review.package.scope, scope)
@@ -582,6 +584,45 @@ class RestoreTests(unittest.TestCase):
                 self.assertFalse(any(c == 0xa7 for c, _ in self.pad.history))
                 self.path.unlink()
 
+    def test_desktop_noop_verifies_the_live_destination_without_another_copy(self):
+        for scope in RestoreScope:
+            with self.subTest(scope=scope):
+                self.prepare(scope, desktop=True)
+                restored = self.execute()
+                self.assertTrue(self.copies[0].freeze().same_baseline(self.original.freeze()))
+                self.review = preview(self.load(self.path), restored)
+                self.pad.history.clear()
+                self.assertTrue(self.execute().same_baseline(restored))
+                self.assertEqual(len(self.copies), 1)
+                self.assertCountEqual([cmd for cmd, _ in self.pad.history], [1, 7] + [0xa3] * 4)
+                self.path.unlink()
+
+    def test_desktop_shortcut_during_recovery_stops_the_first_write(self):
+        for scope in RestoreScope:
+            with self.subTest(scope=scope):
+                self.prepare(scope, desktop=True)
+                with self.assertRaisesRegex(wire.ReloadRequired, "slot changed"):
+                    self.execute(publish=lambda _: self.pad.change_profile(1))
+                self.assert_no_changes()
+                self.path.unlink()
+
+    def test_desktop_requires_a_global_change_to_land_before_uploading_lighting(self):
+        for scope in (RestoreScope.APEX_FULL, RestoreScope.VADER_FULL):
+            with self.subTest(scope=scope):
+                self.prepare(scope, desktop=True)
+                send = self.pad.send
+
+                def acknowledge_without_applying(report, **kwargs):
+                    reply = send(report, **kwargs)
+                    if report[3] == 0xa0:
+                        self.pad.global_data[5] = self.original.freeze().block(1)[5]
+                    return reply
+
+                with patch.object(self.pad, "send", acknowledge_without_applying), self.assertRaises(wire.ReloadRequired):
+                    self.execute()
+                self.assertEqual([cmd for cmd, _ in self.pad.history if cmd in (0xa0, 0xa4)], [0xa0])
+                self.path.unlink()
+
     def test_honest_checksum_cannot_authorize_incompatible_full_recovery(self):
         for scope in (RestoreScope.APEX_FULL, RestoreScope.VADER_FULL):
             self.prepare(scope)
@@ -626,9 +667,9 @@ class RestoreTests(unittest.TestCase):
                 self.path.unlink()
 
     def test_later_lighting_failure_reverts_the_prior_global_step(self):
-        for scope in (RestoreScope.APEX_FULL, RestoreScope.VADER_FULL):
-            with self.subTest(scope=scope):
-                self.prepare(scope, save=True)
+        for scope, desktop in product((RestoreScope.APEX_FULL, RestoreScope.VADER_FULL), (False, True)):
+            with self.subTest(scope=scope, desktop=desktop):
+                self.prepare(scope, save=not desktop, desktop=desktop)
                 self.pad.faults[0xa4] = deque(["write_error"])
                 with self.assertRaisesRegex((OSError, ValueError), "write failure"):
                     self.execute()

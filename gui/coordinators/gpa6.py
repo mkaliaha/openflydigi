@@ -177,7 +177,8 @@ class Gpa6Controller(QObject):
             self.notice.emit("Choose a local JSON file.")
             self.stateChanged.emit()
         elif not restore:
-            self.backup(Backup(self.session.slot if self.loaded else None, filename=path))
+            baseline = self.session.baseline if self.loaded else None
+            self.backup(Backup(baseline.slot if baseline else None, filename=path, baseline=baseline))
         elif self.ready and not self.dirty:
             self.cancel_probe()
             self.session.invalidate()
