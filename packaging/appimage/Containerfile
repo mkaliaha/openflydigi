@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
 # SPDX-License-Identifier: MIT
-FROM docker.io/library/debian:trixie
+FROM public.ecr.aws/docker/library/debian:trixie
 RUN sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/debian.sources \
     && apt-get update && apt-get install -y --no-install-recommends \
     autoconf automake gettext libtool meson ninja-build patch pkg-config dpkg-dev python3-debian zlib1g-dev libzstd-dev \
