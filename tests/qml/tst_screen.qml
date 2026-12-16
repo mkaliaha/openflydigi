@@ -103,6 +103,27 @@ TestCase {
                "a still picture has no frame rate to set");
     }
 
+    function test_apex5_stock_timing_is_separate_from_preview() {
+        verify(findChild(page, "screenStockButton").visible);
+        const download = findChild(page, "screenDownloadStock");
+        verify(download.visible && download.enabled);
+        verify(download.description.includes("Apex 5"));
+        verify(App.screen.openStock(Fixture.stockImage()));
+        tryCompare(App.screen, "frameCount", 2);
+        verify(findChild(page, "screenStockTiming").visible);
+        verify(!findChild(page, "screenInterval").visible);
+        verify(!findChild(page, "screenCropRow").visible);
+        compare(findChild(page, "screenCropImage").source.toString(), "");
+        compare(findChild(page, "screenPreviewTimer").interval, 100);
+        compare(findChild(page, "screenUploadButton").text, "Restore stock image");
+        verify(App.screen.canUpload);
+        verify(App.screen.open(Fixture.testImage(4)));
+        tryCompare(App.screen, "frameCount", 4);
+        verify(!findChild(page, "screenStockTiming").visible);
+        verify(findChild(page, "screenInterval").visible);
+        compare(uploadSpy.count, 0);
+    }
+
     function test_changing_the_fit_re_encodes_rather_than_reloading() {
         verify(App.screen.open(Fixture.testImage(4)));
         tryCompare(App.screen, "frameCount", 4);

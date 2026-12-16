@@ -58,8 +58,13 @@ checked again on the open descriptor. Recovery requires an explicit FFAA:5555
 `--port` instead of a UUID; bootloader mode has no readable controller UUID.
 No arbitrary tty or different-controller fallback is used. Inputs are checked
 before upgrade entry: 1–150 exact frames and 1–2500 ms intervals. Interval
-rounding matches the web editor's hundredths-of-a-second encoding. The legacy
-serial route rejects more than 255 frames before entry.
+rounding matches the web editor's hundredths-of-a-second encoding.
+
+The Apex 6 web editor and the Apex 5 Windows editor both limit a selection
+to 150 frames. OpenFlydigi retains its existing Apex 5 limit of 255 frames,
+the largest value in the one-byte count field. These limits describe
+software behavior. The maximum number of frames the panels can store
+has yet to be measured.
 
 The [screen tests](../../tests/test_apex6_screen.py) run both drivers against
 four independently generated vendor sequences (1, 2, 5 and 150 frames,
@@ -142,9 +147,9 @@ The files contain only frames. On December 16, 2026 the web client supplied
 carries one `frameInterval` for the whole animation. The November 7 capture
 and the standard Pro hardware test above used 100 ms per frame.
 
-OpenFlydigi defaults to 100 ms for `.bin` files. The
-[restore instructions](../guides/apex6.md#apex-6-screen-uploads) show how to
-select 40 ms. The [Apex 5 restore path](../../PROTOCOL.md#apex-5-stock-animation-timing)
+The desktop [stock download](../guides/apex6.md#apex-6-screen-uploads)
+uses 40 ms for Apex 6 and Pro. Manually opened `.bin` files and the CLI
+default to 100 ms. The [Apex 5 restore path](../../PROTOCOL.md#apex-5-stock-animation-timing)
 passes a different value to the updater even though the standard models
 share the same file.
 

@@ -62,10 +62,19 @@ class ScreenDraft:
         self.preview_files = ()
         self.replace()
 
-    def replace(self, path="", images=(), *, stock=False):
-        self.stock = stock
+    @property
+    def stock(self):
+        return self.stock_device_type is not None
+
+    @property
+    def stock_interval(self):
+        return self.panel.fixed_stock_interval_ms if self.stock else None
+
+    def replace(self, path="", images=(), *, stock_device_type=None):
+        self.stock_device_type = stock_device_type
         self.source = path
-        self.source_url = QUrl.fromLocalFile(path).toString() if path else ""
+        # Only editable sources belong in the crop stage's AnimatedImage.
+        self.source_url = QUrl.fromLocalFile(path).toString() if images else ""
         self.source_name = os.path.basename(path)
         self.images = tuple(images)
         self.natural = (images[0].width(), images[0].height()) if images else (0, 0)

@@ -522,6 +522,16 @@ class Fixture(QObject):
         self._profile_folder = tempfile.TemporaryDirectory(prefix="apex5-profile-")
         return QUrl.fromLocalFile(os.path.join(self._profile_folder.name, "Profile #1.bin"))
 
+    @Slot(result=QUrl)
+    def stockImage(self):
+        from flydigi.codecs import panel
+        import tempfile
+        self._stock_folder = tempfile.TemporaryDirectory(prefix="screen-stock-")
+        path = os.path.join(self._stock_folder.name, "stock.bin")
+        with open(path, "wb") as stream:
+            stream.write((panel.frame_header() + bytes(panel.FRAME_LEN - 4)) * 2)
+        return QUrl.fromLocalFile(path)
+
     @Slot(int, result=str)
     def testImage(self, frames):
         """A file URL for a still picture, or for the committed animation.

@@ -579,21 +579,29 @@ The standard Apex 5 file (128) is byte-identical to the
 [standard Apex 6 file](docs/protocol/screen.md#stock-lcd-animations).
 Neither file specifies a playback interval.
 
+The [download code](flydigi/screen_stock.py) uses the identical web file for
+128. The five special editions come from a solid LZMA1 stream in the Windows
+4.2.3.1 installer. The first 28 MiB cover all six animations. The downloader
+checks the SHA-256 of this prefix before decoding and checks the selected
+file separately. The six files match Space Station 4.2.2.3 byte for byte.
+
 On a stock restore, Space Station [4.2.3.1 for Windows](https://tencent-android.cdn.flydigi.com/PC/SpaceStation4.0/Flydigi%20Space%20Station_setup_4.2.3.1.exe)
 sets `frameInterval` to 4 for Apex 5 EVA (129) and 1 for the other Apex 5
 editions. The serial upload path uses `Math.round(frameInterval / 10)`, so both
 cases pass `--frame_rate 0` to the updater with `--is_restore_default 1`.
 Versions 4.2.1.5 and 4.2.2.3 do the same.
 
-The [Apex 5 CLI](docs/guides/screen.md#restore-the-apex-5-stock-animation)
-accepts `send --restore-default --interval 0` over serial to reproduce that
-request. For the standard 137-frame file, `PicGetBaseAddr` is
+The [Apex 5 desktop restore](docs/guides/screen.md#restore-the-apex-5-stock-animation)
+sends that request automatically. The CLI reproduces it with
+`send --restore-default --interval 0`. For the standard 137-frame file,
+`PicGetBaseAddr` is
 `0b 04 00 01 89 00 01`. The last two bytes are the raw frame rate and the
 restore flag. Positive intervals still encode at least one tick. Omitting
 `--interval` still selects 100 ms (10 ticks).
 
-Simulated restores of all six stock files preserved the frame bytes and
-sent a zero rate with the restore flag set. The panel’s playback speed
+Passing all six Space Station 4.2.2.3 files through the desktop model and
+a simulated bootloader preserved all 550 frames byte for byte and sent a
+zero rate with the restore flag set. The panel’s playback speed
 with this value remains unverified.
 
 ### 8b. Picture upload — the SDK's HID path, which puts no picture on the panel

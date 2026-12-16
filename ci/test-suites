@@ -81,6 +81,7 @@ backend tests/test_relay_runtime.py
 backend tests/test_renderer.py
 backend tests/test_screen.py
 backend tests/test_screen_ota.py
+backend tests/test_screen_stock.py
 backend tests/test_settings.py
 backend tests/test_setup.py
 shell tests/test_gpa6_live_gui.py

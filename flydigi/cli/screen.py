@@ -4,6 +4,10 @@
 
 """Drive Apex 5 and experimental Apex 6 160x80 screens.
 
+Download the stock file by device type without opening a controller:
+
+    tools/flydigi-screen fetch-stock 128
+
 Offline, no pad needed (needs Pillow except for `check`):
 
     tools/flydigi-screen check default_screen_image_129.bin
@@ -52,7 +56,7 @@ import sys
 
 from .common import Effect, register, resolve, run
 from flydigi.codecs import panel
-from flydigi import device, gpa6, identity, registry, screen, settings
+from flydigi import device, gpa6, identity, registry, screen, screen_stock, settings
 from flydigi.application.screens import (APEX6_MAX_FRAMES, LEGACY_MAX_FRAMES,
                                          OtaError, Picture, ResetUncertain, frame_rate, upload_screen)
 from flydigi.domain.devices import Driver, RecoveryPort
@@ -361,6 +365,11 @@ def do_animate(args):
     return upload(args, frames, interval)
 
 
+def do_fetch_stock(args):
+    print(screen_stock.fetch(args.device_type))
+    return 0
+
+
 def do_send(args):
     """Upload a .bin as it stands -- Flydigi's own default images included."""
     with open(args.file, "rb") as stream:
@@ -402,6 +411,10 @@ def command(argv, context):
     sending.add_argument("--dialect", choices=sorted(screen.DIALECTS),
                          default=screen.DEFAULT_DIALECT,
                          help="--via hid only: packet envelope, as reported by `probe`")
+
+    p = sub.add_parser("fetch-stock", help="download and verify the edition’s stock animation from Flydigi")
+    p.add_argument("device_type", type=int, choices=sorted(screen_stock.IMAGES))
+    register(p, do_fetch_stock, Effect.FILE)
 
     p = sub.add_parser("check", help="verify a .bin round-trips through our codec")
     p.add_argument("file")

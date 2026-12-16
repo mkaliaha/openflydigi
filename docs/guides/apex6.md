@@ -198,8 +198,13 @@ Select a wired controller and open **Screen**. Choose a picture or animation,
 adjust its crop and timing, then choose **Send to the pad**.
 
 **An upload replaces the stored animation.** The controller cannot export it,
-and even a full backup excludes it. Keep your original file. For a stock
-restore, download the file for your edition from Flydigi.
+and even a full backup excludes it. Keep your original file.
+
+To restore the factory animation, choose **Download stock from Flydigi**.
+OpenFlydigi uses `curl` to fetch the selected edition, checks its SHA-256
+and opens a preview at **40 ms per frame**. Adjust the interval if needed.
+Only **Restore stock image** writes to the controller. You can also use
+**Choose stock file…** with an existing `.bin` or one of these downloads.
 
 | Controller | Stock LCD animation |
 |---|---|
@@ -207,12 +212,13 @@ restore, download the file for your edition from Flydigi.
 | Apex 6 Pro Phantom Blade Zero (152) | [PBZ animation, 11 frames](https://space_station.flydigi.com/assets/default_screen_image_152-DseUPZv5.bin) |
 | Apex 6 Pro Zenless Zone Zero (153) | [ZZZ animation, 109 frames](https://space_station.flydigi.com/assets/default_screen_image_153-jnkQHoFE.bin) |
 
-The `.bin` files contain frames only. OpenFlydigi starts at **100 ms per
-frame**. Flydigi’s web app used **40 ms per frame** for all three downloads
-on December 16, 2026. To match that speed, use **Choose stock file…**, set
-**Milliseconds per frame** to **40**, preview the animation, then choose
-**Restore stock image**.
+The `.bin` files contain frames only. Manually opened files start at
+**100 ms per frame**. Set **Milliseconds per frame** to **40** to match
+the web app’s December 16, 2026 timing.
 
+For a CLI download, run `tools/flydigi-screen fetch-stock 150`, replacing
+`150` with the type in the table. The GUI and CLI store the file in
+`$XDG_DATA_HOME/openflydigi/screen/` (usually `~/.local/share/openflydigi/screen/`).
 For a CLI restore, replace `STOCK_FILE.bin` with the downloaded filename.
 Check the frames offline and compare the file’s SHA-256 with the
 [recorded checksums](../protocol/screen.md#stock-lcd-animations).

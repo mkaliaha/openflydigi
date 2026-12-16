@@ -65,6 +65,7 @@ BuildRequires:  gcc
 BuildRequires:  python3
 BuildRequires:  desktop-file-utils
 BuildRequires:  systemd-rpm-macros
+Recommends:     /usr/bin/curl
 Requires:       python3-pyside6
 Requires:       kf6-qqc2-desktop-style
 Requires:       systemd

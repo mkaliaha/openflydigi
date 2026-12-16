@@ -31,9 +31,7 @@ Kirigami.ScrollablePage {
     Timer {
         objectName: "screenPreviewTimer"
         running: App.screen.animated && page.visible
-        // The pad's own frame interval, so the preview runs at the speed the
-        // picture will. Floored because a spin box can ask for faster than a
-        // QML timer will honour.
+        // Apex 5 stock timing is a device setting. Its preview uses a positive delay.
         interval: App.screen.previewInterval
         repeat: true
         onTriggered: page.previewFrame =
@@ -141,7 +139,7 @@ Kirigami.ScrollablePage {
                             objectName: "screenChooseButton"
                             text: "Choose picture…"
                             icon.name: "document-open"
-                            enabled: !App.screen.busy
+                            enabled: !App.screen.busy && !App.screen.downloading
                             onClicked: fileDialog.open()
                         }
 
@@ -149,7 +147,7 @@ Kirigami.ScrollablePage {
                             objectName: "screenStockButton"
                             text: "Choose stock file…"
                             visible: App.screen.acceptsStock
-                            enabled: !App.screen.busy
+                            enabled: !App.screen.busy && !App.screen.downloading
                             onClicked: stockDialog.open()
                         }
 
@@ -164,9 +162,20 @@ Kirigami.ScrollablePage {
                 }
             }
 
-            FormCard.FormDelegateSeparator {
-                visible: App.screen.frameCount > 0
+            FormCard.FormDelegateSeparator { visible: App.screen.stockDownloadHint !== "" }
+
+            FormCard.FormButtonDelegate {
+                objectName: "screenDownloadStock"
+                Layout.fillWidth: true
+                visible: App.screen.stockDownloadHint !== ""
+                icon.name: "download"
+                text: App.screen.downloading ? "Downloading stock image…" : "Download stock from Flydigi"
+                description: App.screen.stockDownloadHint
+                enabled: !App.screen.busy && !App.screen.downloading
+                onClicked: App.screen.downloadStock()
             }
+
+            FormCard.FormDelegateSeparator { visible: App.screen.frameCount > 0 && !App.screen.stock }
 
             // Where the picture sits under the panel. Above the fit picker
             // rather than below it because the fit is where a framing starts
@@ -205,16 +214,24 @@ Kirigami.ScrollablePage {
                 onCurrentIndexChanged: App.screen.fitMode = currentIndex
             }
 
-            FormCard.FormDelegateSeparator {}
+            FormCard.FormDelegateSeparator { visible: !App.screen.stock }
+
+            FormCard.FormTextDelegate {
+                objectName: "screenStockTiming"
+                visible: App.screen.fixedStockTiming
+                text: "Space Station stock timing"
+                description: "The preview uses 100 ms per frame. Playback speed on the controller may differ."
+            }
 
             FormSpinBox {
                 objectName: "screenInterval"
+                visible: !App.screen.fixedStockTiming
                 label: "Milliseconds per frame"
                 from: App.screen.intervalMin
                 to: App.screen.intervalMax
                 stepSize: App.screen.intervalStep
                 value: App.screen.interval
-                enabled: App.screen.animated && !App.screen.busy
+                enabled: App.screen.animated && !App.screen.fixedStockTiming && !App.screen.busy
                 onValueChanged: App.screen.interval = value
             }
 
@@ -223,6 +240,8 @@ Kirigami.ScrollablePage {
             FormCard.FormTextDelegate {
                 objectName: "screenSummary"
                 text: {
+                    if (App.screen.downloading)
+                        return "Downloading stock image…";
                     if (App.screen.frameCount === 0)
                         return "Nothing loaded";
                     if (App.screen.frameCount === 1)
@@ -230,6 +249,8 @@ Kirigami.ScrollablePage {
                     return App.screen.frameCount + " frames";
                 }
                 description: {
+                    if (App.screen.downloading)
+                        return "The animation will open in the preview when verification finishes.";
                     if (App.screen.message !== "")
                         return App.screen.message;
                     if (App.screen.frameCount === 0)
@@ -301,6 +322,8 @@ Kirigami.ScrollablePage {
                 text: {
                     if (App.screen.busy)
                         return App.screen.progressText;
+                    if (App.screen.downloading)
+                        return "Downloading and verifying the stock image…";
                     if (App.screen.frameCount === 0)
                         return "Choose a picture to send.";
                     // Before the generic line, because it is the one reason the
