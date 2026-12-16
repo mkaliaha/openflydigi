@@ -10,7 +10,7 @@ from PySide6.QtQml import QmlElement, QmlUncreatable
 from .gpa6_live import Gpa6Live
 from flydigi.runtime.gpa6_jobs import Gpa6Request, Poll, Read, Setting, Switch
 from ..jobs.requests import Gpa6Job
-from flydigi.application.gpa6_profiles import EditorWrite
+from flydigi.application.gpa6_profiles import EditorWrite, FactoryReset
 from flydigi.application.settings import SETTINGS_BLOCKS
 from flydigi.domain.gpa6_profile import Snapshot
 from flydigi.domain.sessions import Observation, Recovery, Review
@@ -36,6 +36,7 @@ class Gpa6Controller(QObject):
     stateChanged = Signal()
     snapshotChanged = Signal(object, object)
     notice = Signal(str)
+    resetFinished = Signal()
 
     def __init__(self, profile, *, path=lambda: ""):
         super().__init__(profile)
@@ -44,6 +45,7 @@ class Gpa6Controller(QObject):
         self._path = path
         self._writing = None
         self._publishing = False
+        self._reset_result = ("", "")
         self._selected = lambda: True
         self._live = Gpa6Live(self)
         self._live.changed.connect(self.changed)
@@ -105,7 +107,8 @@ class Gpa6Controller(QObject):
     def editable(self):
         # A confirmed request freezes submitted bytes, not the next edit.
         # A detached mutation, live effect or preview still owns its view.
-        return (self.active and self.loaded and self.session.recovery not in (Recovery.CONFLICT, Recovery.RELOAD)
+        return (self.active and self.loaded and not self.resetting
+                and self.session.recovery not in (Recovery.CONFLICT, Recovery.RELOAD)
                 and (not self.writing or self._writing is self.session.request)
                 and (self._view is None or self._view.editable()))
 
@@ -151,6 +154,33 @@ class Gpa6Controller(QObject):
     @Property(bool, notify=changed)
     def canSwitch(self):
         return self.ready
+
+    @Property(str, notify=changed)
+    def factoryResetWarning(self):
+        if not self.loaded:
+            return ""
+        try:
+            return FactoryReset.review(self.driver, self.session.baseline).warning
+        except ValueError:
+            return ""
+
+    @Property(bool, notify=changed)
+    def canFactoryReset(self):
+        return self.ready and not self.restoring and bool(self.factoryResetWarning)
+
+    @Property(bool, notify=changed)
+    def resetting(self):
+        return self.writing and isinstance(self._writing.operation, FactoryReset)
+
+    @Property(str, notify=changed)
+    def resetMessage(self):
+        uid, message = self._reset_result
+        return message if uid == self.session.uid else ""
+
+    def factory_reset(self, revision):
+        if self.revision == revision and self.canFactoryReset:
+            self._reset_result = ("", "")
+            self._submit(FactoryReset.review(self.driver, self.session.baseline))
 
     @Property(str, notify=changed)
     def mappingIssue(self):
@@ -432,6 +462,26 @@ class Gpa6Controller(QObject):
         self.notice.emit((context + " The controller settings or active profile changed. Your edits have been kept.").strip())
         self.stateChanged.emit()
 
+    def _after_reset(self, job, observed, generation):
+        # The old draft, macro editor, lighting picker and settings are no
+        # longer usable, even if the restart lost its reply.
+        self.profileReplacing.emit()
+        if generation != self.session.generation:
+            return False
+        self.settings.setRecoveryRequired(True)
+        if generation != self.session.generation:
+            return False
+        valid = isinstance(observed, Snapshot) and observed.uid == job.uid and observed.slot == 0
+        if not valid:
+            self.session.browse(-1)
+        self.session.active = observed.slot if valid else -1
+        self.profile.replace(observed if valid else None, reset=True)
+        if valid:
+            self._publish_snapshot(generation, observed, Review.REPLACE)
+        if generation == self.session.generation:
+            self.resetFinished.emit()
+        return valid
+
     @Slot(object, object, str, bool)
     def finished(self, job, result, message="", reload_required=False):
         """Only the exact submission may install data or revoke authority."""
@@ -440,7 +490,14 @@ class Gpa6Controller(QObject):
         if job is self._writing and job is not self.session.request:
             self._writing = None
             if self.loaded and self.session.uid == job.uid:
-                self.session.failed(dispatched=job.dispatched.is_set())
+                # Disconnect can retire the request while keeping its draft.
+                # Never install a late readback on a new connection.
+                if (isinstance(job.operation, FactoryReset) and job.dispatched.is_set()
+                        and job.baseline is self.session.baseline and (result or reload_required)):
+                    self._reset_result = (job.uid, message)
+                    self._after_reset(job, None, self.session.generation)
+                else:
+                    self.session.failed(dispatched=job.dispatched.is_set())
             self.stateChanged.emit()
             self.refresh()
             return False
@@ -457,7 +514,9 @@ class Gpa6Controller(QObject):
         newer = self.revision != submitted.revision
         self._publishing = True
         try:
-            if reload_required or not isinstance(result, Snapshot):
+            if isinstance(op, FactoryReset) and job.dispatched.is_set() and (result or reload_required):
+                accepted = self._after_reset(job, result, submitted.generation)
+            elif reload_required or not isinstance(result, Snapshot):
                 if self.loaded and (reload_required or isinstance(op, Read)):
                     self.session.failed(dispatched=job.dispatched.is_set(),
                                         conflict=job.mutates or (isinstance(op, Read) and not job.preserve_edits),
@@ -487,7 +546,9 @@ class Gpa6Controller(QObject):
         if submitted.generation != self.session.generation:
             self.stateChanged.emit()
             return False
-        if message and (accepted or result is None):
+        if isinstance(op, FactoryReset):
+            self._reset_result = (job.uid, message or "Factory Reset cancelled.")
+        elif message and (accepted or result is None):
             self.notice.emit(message)
         self.stateChanged.emit()
         return accepted

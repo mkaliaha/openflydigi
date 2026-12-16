@@ -11,7 +11,6 @@ from ..domain.devices import Driver, valid_uid
 from ..drivers.apex_profiles import Apex6
 from ..drivers.gpa6_capture import verified_uid
 from . import gpa6_jobs as jobs
-from .gpa6_sessions import ApexSession
 
 
 class ApexTelemetry:
@@ -27,7 +26,7 @@ class ApexTelemetry:
 
     def status(self) -> tuple[int, ...]:
         request = jobs.Gpa6Request(self.pad.driver, self.pad.uid, jobs.Poll())
-        result = jobs.dispatch(request, ApexSession(self.pad))
+        result = jobs.dispatch(request, jobs.Session(self.pad))
         if not isinstance(result, jobs.Status):
             raise gpa6.ProtocolError("Expected controller status")
         return result.state

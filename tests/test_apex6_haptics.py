@@ -21,6 +21,7 @@ sys.path.insert(0, str(ROOT))
 from flydigi import evdev, evdev_rumble, gpa6, identity
 from flydigi.codecs.gpa6 import blocks, feedback, layout, profile
 from flydigi.drivers import feedback as haptics
+from flydigi.drivers.apex_profiles import Apex6
 from test_apex6_editing import captured_pad
 from test_apex6_response import extensions, bare
 
@@ -369,7 +370,7 @@ class HapticTests(unittest.TestCase):
                                     ("uid", "02" * 16, identity.WrongDevice)):
             pad = captured_pad()
             with self.subTest(field=field), vibration_handles() as (reader, output):
-                with haptics.ProfileVibrationTest(pad, expected_uid=pad.uid, expected_slot=pad.slot,
+                with haptics.ProfileVibrationTest(Apex6(pad, pad.uid), expected_slot=pad.slot,
                                                  stop=threading.Event()) as test:
                     self.assertTrue(test.tick())
                     pad.history.clear()
@@ -378,7 +379,7 @@ class HapticTests(unittest.TestCase):
                     reader.axis = lambda code: 0
                     self.assertFalse(test.tick())
                     output.stop.assert_called_once()
-                    self.assertEqual([cmd for cmd, _ in pad.history], [0xa1, 4])
+                    self.assertFalse(pad.history)
                     setattr(pad, field, value)
                     reader.axis = lambda code: .3
                     with self.assertRaises(error):
@@ -389,7 +390,7 @@ class HapticTests(unittest.TestCase):
     def test_desktop_vibration_rejects_stale_request_before_opening_gamepad(self):
         pad = captured_pad()
         with patch.object(evdev, "usb_device_of_hidraw") as usb, self.assertRaises(gpa6.ReloadRequired):
-            with haptics.ProfileVibrationTest(pad, expected_uid=pad.uid, expected_slot=(pad.slot + 1) % 4,
+            with haptics.ProfileVibrationTest(Apex6(pad, pad.uid), expected_slot=(pad.slot + 1) % 4,
                                              stop=threading.Event()):
                 self.fail("opened a different running profile")
         usb.assert_not_called()
@@ -398,7 +399,7 @@ class HapticTests(unittest.TestCase):
         for change in ("stop", "slot", "release"):
             pad, stop = captured_pad(), threading.Event()
             with self.subTest(change=change), vibration_handles() as (reader, output):
-                with haptics.ProfileVibrationTest(pad, expected_uid=pad.uid, expected_slot=pad.slot,
+                with haptics.ProfileVibrationTest(Apex6(pad, pad.uid), expected_slot=pad.slot,
                                                  stop=stop) as test:
                     uid = test._protocol.uid
 

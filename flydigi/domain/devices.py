@@ -13,6 +13,7 @@ from .selectors import is_hex
 
 
 class Connection(Enum):
+    """Who retires queued work. Both GPA6 editors reuse the selected handle."""
     SELECTION = "selection"
     REQUEST = "request"
 
@@ -45,7 +46,7 @@ class Driver(Enum):
 
 
 def selected_driver(code: str) -> Driver:
-    """Resolve a verified persistent connection. Request-scoped readers never enter here."""
+    """Resolve the main editor's verified code. GPA6 Vader has its own editor."""
     if code == "k6":
         return Driver.APEX6
     if code in models.SUPPORTED:
@@ -105,6 +106,7 @@ class Operation(Enum):
     EDIT = "edit"
     SAVE = "save"
     SWITCH = "switch"
+    FACTORY_RESET = "factory-reset"
     RESTORE = "restore"
     RELAY = "relay"
     LIVE = "live"
@@ -114,7 +116,7 @@ class Operation(Enum):
 
 # Selecting a slot can flush the outgoing profile, including global settings.
 APEX_FORMAT_OPERATIONS = frozenset({
-    Operation.SETTING, Operation.EDIT, Operation.SAVE, Operation.SWITCH, Operation.RESTORE,
+    Operation.SETTING, Operation.EDIT, Operation.SAVE, Operation.SWITCH, Operation.RESTORE, Operation.FACTORY_RESET,
 })
 
 
@@ -236,6 +238,8 @@ def support(obs: Observation, operation: Operation) -> Support:
     driver = driver_for(obs)
     if driver is None:
         return Support(no, obs.error or "Unqualified model, firmware or protocol")
+    if operation is Operation.FACTORY_RESET and obs.dialect != "gpa6":
+        return Support(no, "Controller-wide Factory Reset requires GPA6")
     if operation in (Operation.LIVE, Operation.RELAY):
         if feedback_driver(obs.code) is not driver:
             model = models.PRODUCT_NAMES.get(obs.code or "", "this device")

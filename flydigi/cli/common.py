@@ -22,6 +22,7 @@ class Effect(Enum):
     SELECT = "profile selection"
     WRITE = "device change"
     SAVE = "request persistence"
+    FACTORY_RESET = "controller-wide factory reset"
     LIVE = "live output"
     HOST = "host integration"
 

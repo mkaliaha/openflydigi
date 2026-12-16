@@ -7,56 +7,19 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 from threading import Event
-from typing import Callable
+from typing import Any, Callable
 
-from flydigi import device, gpa6, identity, registry, vader5_live
+from flydigi import device, gpa6, identity
 from flydigi.application.settings import SettingChange
 from flydigi.codecs.gpa6.profiles import Gpa6Config
 from flydigi.domain.devices import Connection, Driver, OperationCancelled, valid_uid
 from flydigi.domain.gpa6_profile import Snapshot
-from flydigi.drivers import apex_profiles, feedback, gpa6_live, vader5
 from flydigi.storage.catalog import Catalog
 
 from . import gpa6_jobs as jobs
-from .gpa6_jobs import (EditorWrite, Effect, Gpa6Request, Poll, Publish, Read, Record, Restore, Result,
-                        Session, Setting, Switch, Vibration)
+from .gpa6_jobs import (EditorWrite, FactoryReset, Gpa6Request, Poll, Publish, Read, Restore, Result,
+                        Session, Setting, Switch)
 from .settings import SettingsRequest, settings_failure
-
-
-@dataclass(frozen=True)
-class ApexSession(Session):
-    """A cached handle uses the queue's selection check, except for A0."""
-    driver = Driver.APEX6
-    pad_type = apex_profiles.Apex6
-    pad: apex_profiles.Apex6
-
-    def record(self, op: Record, stop: Event, ready: Callable[[], None]) -> Effect:
-        if op.seconds is None:
-            raise ValueError("Missing Apex recording duration")
-        target = gpa6_live.Target(self.pad.uid, op.slot)
-        return Effect(gpa6_live.record_apex(self.pad.ctrl, target, stop=stop, seconds=op.seconds, ready=ready))
-
-    def vibrate(self, op: Vibration, stop: Event) -> None:
-        with feedback.ProfileVibrationTest(self.pad.ctrl, expected_uid=self.pad.uid,
-                                           expected_slot=op.slot, stop=stop) as test:
-            gpa6_live.refresh_rumble(test.tick, stop, 10)
-
-
-@dataclass(frozen=True)
-class VaderSession(Session):
-    """Each request signals its first dispatch so its owner can wait for settlement."""
-    driver = Driver.VADER5
-    pad_type = vader5.Gpa6Vader5
-    pad: vader5.Gpa6Vader5
-
-    def record(self, op: Record, stop: Event, ready: Callable[[], None]) -> Effect:
-        # Keep the restricted reader and its default capture duration.
-        duration = {} if op.seconds is None else {"seconds": op.seconds}
-        return Effect(vader5_live.record(self.pad.ctrl, expected_uid=self.pad.uid, expected_slot=op.slot,
-                                         stop=stop, ready=ready, **duration))
-
-    def vibrate(self, op: Vibration, stop: Event) -> None:
-        vader5_live.test_vibration(self.pad.ctrl, expected_uid=self.pad.uid, expected_slot=op.slot, stop=stop)
 
 
 @dataclass
@@ -79,38 +42,30 @@ class Recovery:
         return save
 
 
+EditorHandle = Callable[[Driver, str, str], Any]
+
+
 def run_request(request: Gpa6Request, *, path: str, cancelled: Event, dispatched: Event,
                 recovery: Recovery, verify_global: bool = False,
-                cached: Callable[[str], apex_profiles.Apex6] | None = None,
-                check_cancelled: Callable[[], None] | None = None,
+                cached: EditorHandle,
+                check_cancelled: Callable[[], None],
                 stop: Event | None = None, ready: Callable[[], None] | None = None) -> Result:
     """Resolve the session on the worker. Never fall back to another controller."""
     driver, uid, op = request.driver, request.uid, request.operation
-    if not valid_uid(uid, driver):
+    pad_type = jobs.PAD_TYPES.get(driver)
+    if pad_type is None or not valid_uid(uid, driver):
         raise identity.WrongDevice("Expected the selected controller's complete UUID.")
     publish: Publish | None = None
-    if isinstance(op, (EditorWrite, Setting, Switch, Restore)):
+    if isinstance(op, (EditorWrite, Setting, Switch, Restore, FactoryReset)):
         action = "switch" if isinstance(op, Switch) else "restore" if isinstance(op, Restore) else "edit"
         publish = recovery.publisher(driver, action)
-    if check_cancelled is not None:
-        check_cancelled()
-    if driver is Driver.APEX6 and cached is not None:
-        # A settings request carries its own retirement event through A0.
-        # Other cached operations keep checking the queue selection.
-        setting = isinstance(op, Setting)
-        return jobs.dispatch(request, ApexSession(
-            cached(uid), check_cancelled=None if setting else check_cancelled,
-            cancelled=cancelled if setting else None, dispatched=dispatched, publish_recovery=publish,
-            verify_global=verify_global, stop=stop, ready=ready))
-    if driver is not Driver.VADER5 or not path:
-        raise ValueError("Missing selected controller connection.")
-    with registry.open_pad(path) as ctrl:
-        if check_cancelled is not None:
-            check_cancelled()
-        session = VaderSession(vader5.Gpa6Vader5(ctrl, uid), cancelled=cancelled,
-                               dispatched=dispatched, publish_recovery=publish, stop=stop,
-                               ready=ready, verify_global=verify_global)
-        return jobs.dispatch(request, session)
+    check_cancelled()
+    ctrl = cached(driver, uid, path)
+    check_cancelled()
+    session = Session(pad_type(ctrl, uid), check_cancelled=None if isinstance(op, Setting) else check_cancelled,
+                      cancelled=cancelled, dispatched=dispatched, publish_recovery=publish,
+                      stop=stop, ready=ready, verify_global=verify_global)
+    return jobs.dispatch(request, session)
 
 
 @dataclass(frozen=True, eq=False)
@@ -128,7 +83,7 @@ class Gpa6Job:
     def __post_init__(self) -> None:
         request, settings_request = self.request, self.settings_request
         op = request.operation
-        if not isinstance(op, (Poll, Read, EditorWrite, Switch, Setting)):
+        if not isinstance(op, (Poll, Read, EditorWrite, Switch, Setting, FactoryReset)):
             raise ValueError("Expected a GPA6 profile operation")
         if self.background and not isinstance(op, (Poll, Read)):
             raise ValueError("A write cannot run as a background check")
@@ -150,9 +105,9 @@ class Gpa6Job:
         return self.request.connection is Connection.SELECTION
 
     @property
-    def operation(self) -> Poll | Read | EditorWrite | Switch | Setting:
+    def operation(self) -> Poll | Read | EditorWrite | Switch | Setting | FactoryReset:
         op = self.request.operation
-        assert isinstance(op, (Poll, Read, EditorWrite, Switch, Setting))
+        assert isinstance(op, (Poll, Read, EditorWrite, Switch, Setting, FactoryReset))
         return op
 
     @property
@@ -165,7 +120,7 @@ class Gpa6Job:
 
     @property
     def mutates(self) -> bool:
-        return isinstance(self.operation, (EditorWrite, Switch, Setting))
+        return isinstance(self.operation, (EditorWrite, Switch, Setting, FactoryReset))
 
     @property
     def action(self) -> str:
@@ -176,6 +131,8 @@ class Gpa6Job:
             return "verify" if self.background else "read"
         if isinstance(op, Switch):
             return "switch"
+        if isinstance(op, FactoryReset):
+            return "factory reset"
         if isinstance(op, Setting):
             return "setting"
         return "lighting" if op.lighting else "profile"
@@ -183,7 +140,7 @@ class Gpa6Job:
     @property
     def baseline(self) -> Snapshot | None:
         op = self.operation
-        return op.baseline if isinstance(op, (Switch, EditorWrite, Setting)) else None
+        return op.baseline if isinstance(op, (Switch, EditorWrite, Setting, FactoryReset)) else None
 
     @property
     def candidate(self) -> Snapshot | None:
@@ -201,8 +158,8 @@ class Gpa6Job:
         return op.change if isinstance(op, Setting) else None
 
     def execute(self, *, selector: str, unverified: set[str], recovery: Recovery,
-                profile_matches: Callable[[str], bool], cached: Callable[[str], apex_profiles.Apex6],
-                check_cancelled: Callable[[], None]) -> jobs.Status | jobs.Profile | jobs.Observation | EditorFailure:
+                profile_matches: Callable[[str], bool], cached: EditorHandle,
+                check_cancelled: Callable[[], None]) -> jobs.Status | jobs.Profile | jobs.Observation | jobs.ResetResult | EditorFailure:
         """Run once and settle the worker's write guard before the next queued request."""
         def check() -> None:
             check_cancelled()
@@ -236,16 +193,13 @@ class Gpa6Job:
             reload_required = (uncertain or self.background or isinstance(self.operation, Poll)
                                or isinstance(exc, (gpa6.ReloadRequired, identity.WrongDevice,
                                                    device.DeviceNotFound, OSError)))
-            disconnected = False
-            if self.uses_selection:
-                if self.settings_request is None:
-                    disconnected = lost_connection(exc)
-                else:
-                    _, disconnected = settings_failure(exc)
+            disconnected = lost_connection(exc)
+            if self.uses_selection and self.settings_request is not None:
+                _, disconnected = settings_failure(exc)
             return EditorFailure(exc, reload_required, uncertain, disconnected,
                                  notify_global=uncertain and isinstance(self.operation, jobs.CurrentSetting))
 
-    def _verify(self, reply: Result) -> jobs.Status | jobs.Profile | jobs.Observation:
+    def _verify(self, reply: Result) -> jobs.Status | jobs.Profile | jobs.Observation | jobs.ResetResult:
         """A missing or mismatched readback must never release the write guard."""
         if isinstance(self.operation, Poll):
             if not isinstance(reply, jobs.Status):
@@ -258,6 +212,10 @@ class Gpa6Job:
                 raise gpa6.ReloadRequired("Controller setting read-back differed.")
             if reply.snapshot is None or reply.snapshot.uid != self.uid:
                 raise identity.WrongDevice("Controller changed during settings read-back.")
+            return reply
+        if isinstance(self.operation, FactoryReset):
+            if not isinstance(reply, jobs.ResetResult) or reply.snapshot.uid != self.uid or reply.snapshot.slot != 0:
+                raise gpa6.ReloadRequired("Factory Reset unverified. Missing profile 1 on the original controller.")
             return reply
         if not isinstance(reply, jobs.Profile):
             raise ValueError("Missing controller profile read-back.")

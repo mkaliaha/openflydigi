@@ -145,6 +145,8 @@ class Navigation(QObject):
         if app.editing.exclusive and (intent == Intent.PAD or self.needsDiscard):
             return "Wait for the current controller operation to finish."
         controller = self.currentGpa6
+        if intent == Intent.FACTORY_RESET and (not controller or not controller.canFactoryReset or app.screen.busy):
+            return "Wait for the selected controller before Factory Reset."
         if controller is not None and intent in (Intent.SLOT, Intent.RELOAD):
             if not controller.canReload or (intent == Intent.SLOT and not controller.ready):
                 return "Wait for the selected controller."
@@ -228,6 +230,12 @@ class Navigation(QObject):
             return 0
         return self.requestProfile(slot)
 
+    @Slot(Gpa6Controller, result=int)
+    def requestFactoryReset(self, controller):
+        if controller is None or controller is not self.currentGpa6:
+            return 0
+        return self._prepare(Intent.FACTORY_RESET)
+
     @Slot(int, result=int)
     def requestProfile(self, slot):
         """One zero-based picker contract. Reload uses -1."""
@@ -264,7 +272,8 @@ class Navigation(QObject):
 
     @Property(bool, notify=reviewChanged)
     def requiresConfirmation(self):
-        return self._review is not None and self._review.draft.losses(self._review.intent).needs_confirmation
+        return self._review is not None and (self._review.intent == Intent.FACTORY_RESET
+                                             or self._review.draft.losses(self._review.intent).needs_confirmation)
 
     @Property(str, notify=reviewChanged)
     def warning(self):
@@ -322,6 +331,8 @@ class Navigation(QObject):
             self.app.profile.restore(target)
         elif intent == Intent.GPA6_RESTORE:
             controller.restore(review.draft.gpa6_revision)
+        elif intent == Intent.FACTORY_RESET:
+            controller.factory_reset(review.draft.gpa6_revision)
 
     @Slot(int, QUrl, result=int)
     def requestImport(self, number, url):

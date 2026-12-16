@@ -8,6 +8,7 @@ from functools import partial
 from PySide6.QtCore import QObject, QTimer, Signal, Slot
 
 from flydigi.application.screens import AfterUpload, panel_for
+from flydigi.domain.devices import Connection
 
 INFO_INTERVAL_MS = 30_000
 SEARCH_INTERVAL_MS = 2_000
@@ -85,7 +86,7 @@ class Selection(QObject):
         self._devices.snapshotRequested.connect(worker.export_vader_snapshot)
         worker.vader_snapshot_finished.connect(self._devices.snapshotFinished)
         self._devices.padSelected.connect(self.pad_requested)
-        self._devices.padSelected.connect(worker.select_pad)
+        self._devices.padSelected.connect(lambda selector: worker.select_pad(selector, self._devices.selected_target()))
         worker.pad_selected.connect(self.pad_selected)
         worker.backend_changed.connect(self.backend_changed)
         worker.pad_unavailable.connect(self.pad_unavailable)
@@ -299,7 +300,10 @@ class Selection(QObject):
     @Slot(str)
     def pad_requested(self, selector):
         self.generation += 1
-        self.requested_pad = selector
+        # Both GPA6 editors own a selected handle. Only the main device
+        # model requests separate telemetry and publishes legacy readiness.
+        target = self._devices.selected_target()
+        self.requested_pad = selector if target and target.driver.connection is Connection.SELECTION else ""
         self.pending_selections += 1
         self.set_ready(False)
         self.selectionChanged.emit()
@@ -319,7 +323,7 @@ class Selection(QObject):
             self.backend_key = None
             self.resetEditors.emit(self._devices.currentCode, "")
         self.selectionChanged.emit()
-        if selector and self._active:
+        if self.requested_pad and self._active:
             self.requestInfo.emit()
         elif self._vader5.available:
             # The worker may have reported an old handle's failure while

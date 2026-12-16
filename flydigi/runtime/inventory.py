@@ -63,7 +63,7 @@ class DeviceFacts:
 def project(entry: dict) -> DeviceFacts:
     """Describe the model even when a missing identity prevents driving it.
 
-    A restricted receiver offers its separate editor and diagnostics only
+    GPA6 Vader offers its editor and diagnostics only
     after a complete deep probe. A relay owner may still need a Stop action
     while its hardware is unavailable. Neither case grants a write target.
     """
@@ -74,7 +74,9 @@ def project(entry: dict) -> DeviceFacts:
     restricted = driver is Driver.VADER5
     dock_ready = driver is Driver.DOCK and support(seen, Operation.SETTING).available
     caps: dict[str, object] = {}
-    if seen.kind == registry.KIND_PAD and not entry.get("vader5_gpa6"):
+    # A partial or unsupported GPA6 probe must never inherit legacy f5
+    # capabilities just because it has the same product code.
+    if seen.kind == registry.KIND_PAD and (seen.dialect == "legacy" or seen.code == "k6" or seen.owns_session):
         caps.update(CAPABILITIES.get(seen.code or "", {}))
         target = ds5_session.relay_target(entry)
         caps.update(target.feedback_capabilities(entry))

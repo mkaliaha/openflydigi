@@ -27,6 +27,12 @@ Other models may appear in discovery. Standard configuration commands
 refuse unsupported controllers. See [setup and selection](docs/guides/setup.md)
 and the [command directory](docs/reference/commands.md).
 
+[GPA6 Factory Reset](docs/guides/controllers.md#gpa6-factory-reset) has
+offline coverage on Apex 6 and Pro 9.0.8.6 and Vader 5 Pro 7.2.2.8.
+Physical resets, pairing loss and reconnect timing remain untested on
+both firmware versions. Apex 6 Pro 9.0.6.8 has mock coverage only for this
+operation. See the [replay results](https://github.com/mkaliaha/openflydigi/issues/20).
+
 ### Quick profile switching
 
 **Back up before trying a change.** Save affects the running slot. The

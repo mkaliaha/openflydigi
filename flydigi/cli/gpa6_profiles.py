@@ -13,11 +13,12 @@ import json
 import os
 from pathlib import Path
 import sys
+from threading import Event
 from typing import Any, ClassVar, Generic
 
 from .. import device, identity
 from ..application.gpa6_edit import Draft as C, edited
-from ..application.gpa6_profiles import BatchWrite, plan_active
+from ..application.gpa6_profiles import BatchWrite, FactoryReset, plan_active
 from ..application.restore import preview
 from ..application.settings import SettingChange, set_settings
 from ..codecs.gpa6 import rules
@@ -26,6 +27,7 @@ from ..domain.devices import Driver
 from ..domain.gpa6_profile import Snapshot
 from ..drivers.gpa6_pad import Gpa6Pad
 from ..drivers.settings import ProfileSettings
+from ..runtime.gpa6_reset import reset_and_read
 from ..storage.catalog import Catalog, Publisher, reviewed_loader
 from .common import Command, Context, Effect, register, resolve, run
 from .gpa6_edits import read_edits, register_edits, show
@@ -139,7 +141,7 @@ class Invocation(ABC, Generic[C]):
                 parser.error("Configuration changes require --from-slot and --yes")
             if not consent:
                 parser.error("configuration writes and grip output require --experimental")
-        if cls.require_origin and effect not in (Effect.OFFLINE, Effect.FILE):
+        if effect is Effect.FACTORY_RESET or (cls.require_origin and effect not in (Effect.OFFLINE, Effect.FILE)):
             args.device = (args.device or "").strip()
             if not args.device:
                 parser.error("--device needs a selector")
@@ -149,7 +151,10 @@ class Invocation(ABC, Generic[C]):
         except KeyboardInterrupt:
             if effect is Effect.LIVE:
                 return 0
-            if effect in (Effect.WRITE, Effect.SAVE, Effect.SELECT):
+            if effect is Effect.FACTORY_RESET:
+                print("Interrupted. Factory Reset unverified. Reconnect and reload. Do not repeat the reset.",
+                      file=sys.stderr)
+            elif effect in (Effect.WRITE, Effect.SAVE, Effect.SELECT):
                 print("Interrupted. Controller changes are unconfirmed. Verify before retrying.", file=sys.stderr)
             return 130
 
@@ -196,6 +201,22 @@ def apply(job: Invocation[C]) -> int:
         job.write_config(request)
     report_verified(job.save)
     return 0
+
+
+def factory_reset(job: Invocation[C]) -> int:
+    review = FactoryReset.review(job.driver, job.active(verify_global=True).freeze())
+    print(review.warning, flush=True)
+    try:
+        answer = job.context.prompt("Type RESET to erase this controller, or press Enter to cancel: ")
+    except (EOFError, KeyboardInterrupt):
+        answer = ""
+    if answer != "RESET":
+        print("Factory Reset cancelled. No changes sent.", file=sys.stderr)
+        return 1
+    result = reset_and_read(job.pad, review, publish_recovery=job.publish_recovery,
+                            check_cancelled=lambda: None, dispatched=Event())
+    print(result.message, file=sys.stdout if result.acknowledged else sys.stderr)
+    return 0 if result.acknowledged else 1
 
 
 def save(job: Invocation[C]) -> int:
@@ -281,6 +302,12 @@ def register_profiles(commands: argparse._SubParsersAction, session: type[Invoca
             zero_based_guard(item)
 
     register_edits(commands, apply, slot_alias=required)
+    reset = commands.add_parser("factory-reset", allow_abbrev=False,
+                                help="reset the entire controller to factory defaults",
+                                description="Requires --device and typed confirmation. Erases all four profiles, "
+                                            "settings, unsaved edits, user calibration and pairing information.")
+    register(reset, factory_reset, Effect.FACTORY_RESET)
+    reset.set_defaults(recovery=None)
     slot = commands.add_parser("slot", allow_abbrev=False,
                                help="back up then switch profiles, which may persist pending edits")
     register(slot, switch, Effect.SELECT)

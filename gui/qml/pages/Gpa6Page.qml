@@ -7,6 +7,7 @@ import QtQuick
 import QtQuick.Controls as Controls
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
+import org.kde.kirigamiaddons.formcard as FormCard
 import OpenFlydigi
 import "../components"
 
@@ -50,6 +51,28 @@ Kirigami.ScrollablePage {
         id: reload
         objectName: "gpa6ReloadDialog"
         controller: root.controller
+    }
+
+    Kirigami.PromptDialog {
+        id: resetDialog
+        objectName: "factoryResetDialog"
+        property int review: 0
+        title: "Reset this controller to factory defaults?"
+        standardButtons: Kirigami.Dialog.Cancel
+        onClosed: {
+            App.navigation.cancel(review)
+            review = 0
+        }
+        customFooterActions: Kirigami.Action {
+            objectName: "confirmFactoryReset"
+            text: "Erase all profiles and reset"
+            icon.name: "edit-clear-all"
+            enabled: resetDialog.review > 0 && resetDialog.review === App.navigation.validReview
+            onTriggered: {
+                App.navigation.proceed(resetDialog.review)
+                resetDialog.close()
+            }
+        }
     }
 
     footer: Controls.ToolBar {
@@ -157,7 +180,8 @@ Kirigami.ScrollablePage {
             wrapMode: Text.Wrap
             textFormat: Text.PlainText
             visible: text !== ""
-            text: root.controller.busy ? "Working…" : root.controller.message
+            text: root.controller.resetting ? "Waiting for the controller to restart and checking profile 1…"
+                : root.controller.busy ? "Working…" : root.controller.message
         }
 
         // Live controls own Stop even while recording locks the editor.
@@ -197,6 +221,32 @@ Kirigami.ScrollablePage {
                 controller: root.controller
                 sectionId: "backups"
             }
+        }
+        FormCard.FormCard {
+            visible: root.settings && root.controller.factoryResetWarning !== ""
+            FormCard.FormButtonDelegate {
+                objectName: "factoryResetButton"
+                text: "Factory Reset…"
+                description: "Restore the controller’s built-in defaults for all four profiles and settings. This cannot be undone."
+                icon.name: "edit-clear-all"
+                enabled: root.controller.canFactoryReset && !App.screen.busy
+                onClicked: {
+                    resetDialog.review = App.navigation.requestFactoryReset(root.controller)
+                    if (resetDialog.review) {
+                        resetDialog.subtitle = root.controller.factoryResetWarning
+                        resetDialog.open()
+                    }
+                }
+            }
+        }
+        Controls.Label {
+            objectName: "factoryResetResult"
+            Layout.fillWidth: true
+            Layout.preferredWidth: 0
+            textFormat: Text.PlainText
+            wrapMode: Text.Wrap
+            visible: root.settings && text !== ""
+            text: root.controller.resetMessage
         }
         Loader {
             Layout.fillWidth: true

@@ -5,7 +5,6 @@
 """Apex GPA6 profile operations on one claimed controller."""
 from __future__ import annotations
 
-from functools import cached_property
 from typing import Callable
 
 from .. import gpa6, identity
@@ -23,21 +22,9 @@ from .gpa6_editor import ApexEditor
 from .gpa6_pad import Gpa6Pad
 
 
-def _qualify(ctrl, expected_uid):
-    found = identity.require(ctrl, "k6")
-    if found["dialect"] != "gpa6":
-        raise identity.WrongDevice("Apex 6 requires GPA6 framing")
-    protocol = gpa6.Protocol(ctrl)
-    uid = gpa6_capture.verified_uid(protocol, Driver.APEX6, expected_uid)
-    info = protocol.info()
-    if any(info[key] != found["info"][key] for key in ("device_type", "firmware", "features_raw")):
-        raise identity.WrongDevice("Controller or firmware changed before snapshot")
-    return gpa6_capture.Reader(protocol, uid, dict(found, info=info), protocol.versions())
-
-
 def snapshot(ctrl, *, expected_uid=None, recheck_info=False, operation=None):
     """Read the active RAM after identifying the selected Apex on this handle."""
-    return gpa6_capture.read(ctrl, _qualify, expected_uid=expected_uid, driver=Driver.APEX6, operation=operation,
+    return gpa6_capture.read(ctrl, expected_uid=expected_uid, driver=Driver.APEX6, operation=operation,
                              schema="openflydigi.apex6.snapshot.v1", recheck_info=recheck_info)
 
 
@@ -96,18 +83,8 @@ class Apex6(Gpa6Pad[ProfileConfig]):
     config_type = ProfileConfig
     recovery_required = False
 
-    @cached_property
-    def reader(self):
-        return gpa6.Protocol(self.ctrl)
-
-    def _status_reader(self):
-        return self.reader
-
     def _capture(self, operation):
         return snapshot(self.ctrl, expected_uid=self.uid, recheck_info=True, operation=operation)
-
-    def _selection_transport(self, destination):
-        return self.ctrl
 
     def _editor(self, *, check_cancelled, dispatched):
         return ApexEditor(self.ctrl, self.uid, check_cancelled=check_cancelled, dispatched=dispatched)

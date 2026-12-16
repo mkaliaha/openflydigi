@@ -148,7 +148,7 @@ UNGATED_BY_DESIGN = {
         "selection is not permission, by design",
 }
 
-OPENS_A_PAD = ("registry.open_pad(", "bus.open_pad(", "device.Controller(", " Controller()",
+OPENS_A_PAD = ("bus.open_gpa6_pad(", "registry.open_pad(", "bus.open_pad(", "device.Controller(", " Controller()",
                "Controller(self.path)", "registry.open_device(")
 
 
@@ -188,9 +188,9 @@ def test_everything_that_opens_a_pad_to_write_takes_the_guard():
                     continue
                 # Dedicated diagnostic reader never exposes its handle.
                 # A normal legacy identity request is invalid on this build.
-                if (rel == "flydigi/drivers/vader5.py" and body.count("bus.open_pad(") == 1
+                if (rel == "flydigi/drivers/vader5.py" and body.count("bus.open_gpa6_pad(") == 1
                         and "return snapshot(ctrl, expected_uid=expected_uid)" in body
-                        and "identity.identify(ReadOnly(ctrl))" in body):
+                        and "gpa6_capture.read(ctrl, expected_uid=expected_uid, driver=Driver.VADER5" in body):
                     continue
                 # The offline receiver adapter alone exercises the raw node
                 # against a synthetic bus and the same reviewed UUID.
@@ -198,7 +198,7 @@ def test_everything_that_opens_a_pad_to_write_takes_the_guard():
                         and sum(body.count(marker) for marker in OPENS_A_PAD) == 1
                         and "patch.multiple(bus, find_nodes=" in body
                         and "with receiver.attached()" in body
-                        and "bus.open_pad(target.observation.path)" in body
+                        and "bus.open_gpa6_pad(target.observation.path)" in body
                         and "vader5.read_config(ctrl, expected_uid=uid)" in body
                         and "vader5.write_config(" in body
                         and "expected_uid=uid, expected_slot=original.cfg_id, expected_config=original" in body):
@@ -212,32 +212,38 @@ def test_everything_that_opens_a_pad_to_write_takes_the_guard():
                         dispatch = source.read()
                     bound = ("driver = Driver.VADER5", "require_origin = True",
                              "target = registry.resolve_vader5(self.args.device)",
-                             "registry.open_pad(target.observation.path)",
+                             "bus.open_gpa6_pad(target.observation.path)",
                              "return vader5.Gpa6Vader5(ctrl, target.uid)")
                     checks = ("pad.driver is not self.driver", "current = self.pad.read(",
                               "BatchWrite(current.freeze(), wanted.freeze(), save=self.save",
                               "self.pad.write_editor(request, publish_recovery=self.publish_recovery)",
-                              "ProfileSettings(job.pad, baseline=before",
+                              "ProfileSettings(job.pad, baseline=before", "reset_and_read(",
                               "job.pad.switch(destination, expected_config=review",
                               "job.pad.restore(review, load=reviewed_loader(package)")
                     if all(marker in body for marker in bound) and all(marker in dispatch for marker in checks):
                         continue
-                # The desktop binds both the passive poll and the editor
-                # write to the original requested UUID through Gpa6Pad.
-                if (rel == "flydigi/runtime/gpa6_sessions.py" and body.count("registry.open_pad(") == 1
-                        and "registry.open_pad(path)" in body
-                        and "session = VaderSession(" in body
-                        and "vader5.Gpa6Vader5(ctrl, uid)" in body
-                        and "return jobs.dispatch(request, session)" in body):
+                # After AF the old node may be gone. A new handle is
+                # restricted to a same-UUID, firmware-qualified snapshot.
+                if (rel == "flydigi/runtime/gpa6_reset.py"
+                        and sum(body.count(marker) for marker in OPENS_A_PAD) == 1
+                        and 'registry.find("uid:" + before.uid, registry.KIND_PAD' in body
+                        and 'with bus.open_gpa6_pad(entry["path"]) as ctrl:' in body
+                        and "fresh = type(pad)(ctrl, before.uid)" in body
+                        and "fresh.snapshot(operation=Operation.FACTORY_RESET)" in body):
+                    continue
+                # Both desktop editors borrow a verified, selection-scoped handle.
+                if (rel == "flydigi/runtime/controller.py"
+                        and sum(body.count(marker) for marker in OPENS_A_PAD) == 1
+                        and "bus.open_gpa6_pad(selected.observation.path)" in body
+                        and "with ctrl.claim(" in body
+                        and "access.verify_handle(ctrl, expected_uid=uid, driver=selected.driver," in body
+                        and "operation=Operation.CONNECT" in body):
                     with open(os.path.join(root, "flydigi/runtime/gpa6_jobs.py")) as source:
                         dispatch = source.read()
-                    with open(os.path.join(root, "flydigi/runtime/gpa6_sessions.py")) as source:
-                        session = source.read().partition("class VaderSession(Session):")[2]
-                    bound = ("driver = Driver.VADER5", "pad_type = vader5.Gpa6Vader5")
-                    checks = ("driver is not session.driver", "not isinstance(pad, session.pad_type)",
+                    checks = ("type(pad) is not PAD_TYPES.get(driver)", "pad.driver is not driver",
                               "pad.uid != uid", "valid_uid(uid, driver)", "session.require_lifetime(op)",
-                              "pad.status()", "pad.read(", "pad.switch(", "pad.write_editor(")
-                    if all(marker in session for marker in bound) and all(marker in dispatch for marker in checks):
+                              "pad.status()", "pad.read(", "pad.switch(", "pad.write_editor(", "reset_and_read(")
+                    if all(marker in dispatch for marker in checks):
                         continue
                 offenders.append(rel)
     check("every file that opens a pad either gates it or says why not",

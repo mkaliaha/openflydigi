@@ -30,6 +30,8 @@ class Editing(QObject):
                             available=profile.gpa6Available, rescan=devices.refresh)
         profile.gpa6Controller.snapshotChanged.connect(self.gpa6_snapshot)
         profile.gpa6Controller.notice.connect(self.gpa6_notice)
+        for owner in (profile.gpa6Controller, vader5.gpa6Controller):
+            owner.resetFinished.connect(self.refresh_after_reset)
         self._vader5 = vader5
         self._settings = settings
         self._screen = screen
@@ -59,7 +61,7 @@ class Editing(QObject):
 
     @property
     def exclusive(self):
-        # The per-request handle must be released before retiring its draft.
+        # The Vader editor owns its pending requests until they settle.
         return self._vader5.busy
 
     @property
@@ -160,6 +162,12 @@ class Editing(QObject):
             self.refresh_device()
         # Emitting Qt signals can change the selection, authority or draft.
         owner.reload(revision)
+
+    def refresh_after_reset(self):
+        owner = self.sender()
+        self._devices.refresh()
+        if owner.connected and Feature.BACKGROUND_STATUS in controller_features(owner.driver, self._devices.capabilities):
+            self.refresh_device()
 
     def refresh_device(self):
         # A complete read already includes RAM 1. Only battery and

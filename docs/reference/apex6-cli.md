@@ -14,12 +14,15 @@ controller and receiver restart without `save`. For configuration writes or
 live motor output, put `--experimental` or `--yes` before the command.
 Configuration commands also accept either flag after the command name.
 Spell consent flags in full and specify each guard and recovery path only once.
+The controller-wide `factory-reset` requires `--device` and
+typed confirmation. Consent flags cannot bypass its warning.
 
 | Task | Commands |
 |---|---|
 | [Inspect a controller](#inspect-a-controller) | `show`, `info`, `settings`, `profile` |
 | [Change a global setting](#edit-the-active-profile) | `set-setting` |
 | [Back up and restore](#back-up-and-restore) | `backup`, `restore`, `library` |
+| [Erase all four profiles, settings, user calibration and pairing](../guides/controllers.md#gpa6-factory-reset) | `factory-reset` |
 | [Capture diagnostics](#capture-diagnostics) | `snapshot` |
 | [Preview and apply JSON edits](#preview-and-apply-json-edits) | `apply` |
 | [Edit the active profile](#edit-the-active-profile) | `slot`, `map`, `timing`, `light`, `save` |

@@ -10,7 +10,7 @@ never substitutes a different device when the selected one disappears.
 import os
 from typing import Iterator, Optional
 
-from .. import charger, device, mock
+from .. import charger, device, identity, mock
 
 
 def is_mock(path: str) -> bool:
@@ -67,6 +67,20 @@ def _open(path: str, family: int, real_handle):
 
 def open_pad(path: str):
     return _open(path, device.FAMILY_PAD, device.Controller)
+
+
+def open_gpa6_pad(path: str):
+    """Reopen a discovered path in GPA6 framing. The caller must requalify the peer."""
+    ctrl = open_pad(path)
+    try:
+        if getattr(ctrl, "unnumbered_legacy", False):
+            ctrl.select_gpa6()
+        if getattr(ctrl, "dialect", None) != "gpa6":
+            raise identity.WrongDevice("Selected interface does not support GPA6")
+        return ctrl
+    except BaseException:
+        ctrl.close()
+        raise
 
 
 def open_dock(path: str):

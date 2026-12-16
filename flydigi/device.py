@@ -208,10 +208,10 @@ class Controller:
         if ids and ids[0] == VID and ids[1] in gpa6.PRODUCT_IDS:
             with open(f"/sys/class/hidraw/{node}/device/report_descriptor", "rb") as fh:
                 descriptor = fh.read()
-            # 2401 is shared. Start a named Vader on the legacy path.
-            # Identification can also detect GPA6 on this receiver.
+            # A named 2401 can carry either protocol. Keep the actual HID
+            # layout so discovery or an explicit GPA6 open can bind it once.
             if ids[1] == 0x2401 and "vader" in hid_name(node).lower():
-                gpa6.report_layout(descriptor, unnumbered_size=PACKET_LEN)
+                self._receiver_layout = gpa6.report_layout(descriptor, unnumbered_size=PACKET_LEN)
                 self.unnumbered_legacy = True
             else:
                 self.report_layout = gpa6.report_layout(descriptor)
@@ -358,15 +358,13 @@ class Controller:
                     self._send_report(b"\0" + separator[1:], 0.25, bool)
         return []
 
-    def probe_gpa6_info(self, wait):
-        """Try only GPA6 command 1 on an unresponsive legacy Vader receiver."""
+    def select_gpa6(self):
+        """Bind an ambiguous receiver to native GPA6 framing for this open only."""
         if not self.unnumbered_legacy:
             raise ValueError("Expected an unnumbered Vader receiver")
-        replies = self._send_report(b"\0" + gpa6.frame(1), wait, bool)
-        if replies:
-            # _send_report adds the legacy report ID on this interface.
-            return gpa6.parse_info_reply(replies[0][1:])
-        return None
+        self.report_layout = self._receiver_layout
+        self.unnumbered_legacy = False
+        self.dialect = "gpa6"
 
     def _send_report(self, buf, wait, until):
         if self.dialect == "gpa6":

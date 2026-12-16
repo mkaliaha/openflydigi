@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
 # SPDX-License-Identifier: MIT
 
-"""Apex 6 GPA6 profile feedback, matching web Space Station's controls.
+"""GPA6 profile feedback, matching web Space Station's controls.
 
 Mapping TLVs hold strengths; area-0 motor commands hold trigger modes. The
 editor coordinates them under one claim with fresh state, read-back and guarded
@@ -18,6 +18,7 @@ from ..codecs.gpa6.blocks import mapping_header
 from ..codecs.gpa6.feedback import HapticConfig
 from ..codecs.gpa6.motors import SIDES
 from . import apex_profiles, gpa6_live
+from .gpa6_capture import ReadOnly
 from .gpa6_editor import ApexEditor
 from .journal import write_profile_steps
 
@@ -198,36 +199,43 @@ class VibrationTest:
 
 
 class ProfileVibrationTest(VibrationTest):
-    """Apex desktop test bound to the reviewed profile on the device worker.
+    """Desktop test bound to the reviewed GPA6 profile on the device worker.
 
     HID status queries were measured to rearm held rumble on Apex 6 Pro.
-    Verify before each hold and after release. Never block release on HID.
+    Verify before each hold. Never block release on HID.
     """
 
-    def __init__(self, ctrl, *, expected_uid, expected_slot, stop):
-        super().__init__(ctrl, expected_uid=expected_uid, stop=stop)
-        self._target = gpa6_live.Target(expected_uid, expected_slot)
+    def __init__(self, pad, *, expected_slot, stop):
+        super().__init__(pad.ctrl, expected_uid=pad.uid, stop=stop)
+        self._pad = pad
+        self._target = gpa6_live.Target(pad.uid, expected_slot)
 
     def _read_config(self):
-        config = super()._read_config()
+        config = self._pad.read()
         self._target.check_slot(config.cfg_id)
         return config
 
     def _start_output(self, stack):
-        self._protocol = gpa6.Protocol(self.ctrl)
-        self._target.verify(self._protocol)
+        self._protocol = gpa6.Protocol(ReadOnly(self.ctrl))
         stack.callback(self.output.stop)
 
     def tick(self):
+        # The original fd detects disconnects even if the path is reused.
+        # During a hold, do not send status requests to the controller.
         self.ctrl.check_connected()
-        was_active = self._active
-        if not was_active:
-            if not self._pressed():
+        if not self._active:
+            if not self._enabled or not self._pressed():
                 return False
             self._target.verify(self._protocol)
         if not self._requested_stop.is_set():
             # Sample again in case the trigger was released during verification.
             self._tick_output()
-        if was_active and not self._active:
-            self._target.verify(self._protocol)
         return self._active
+
+
+def test_vibration(pad, *, expected_slot, stop, seconds=10):
+    """Refresh ordinary evdev rumble on the pad bound to this desktop request."""
+    if stop.is_set():
+        return
+    with ProfileVibrationTest(pad, expected_slot=expected_slot, stop=stop) as test:
+        gpa6_live.refresh_rumble(test.tick, stop, seconds)

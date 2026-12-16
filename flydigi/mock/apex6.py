@@ -27,7 +27,7 @@ from ..gpa6 import ReportLayout
 
 
 class FakeApex6:
-    """Set auto_advance=False on Pro 9.0.8.6 to inspect A2/A7 before run_tasks()."""
+    """Set auto_advance=False to inspect deferred actions before run_tasks()."""
 
     dialect = "gpa6"
     fd = None
@@ -79,6 +79,7 @@ class FakeApex6:
         self.auto_advance = auto_advance
         self._pending_slots = deque()
         self._pending_save = False
+        self._pending_reset = False
         self._stored_slot = self.slot
         self._overrides = {}
         self._init_profile_state()
@@ -141,6 +142,9 @@ class FakeApex6:
         return self._pro9086
 
     def _init_profile_state(self):
+        self._factory_globals = bytes(self.global_data)
+        self._factory_maps = [bytes(motors) for motors in self.maps]
+        self._factory_configs = [dict(config) for config in self.stored_configs]
         self._stored_globals = bytes(self.global_data[2:])
         self._stored_maps = [bytes(motors[:32]) for motors in self.maps]
         self._load_slot(self.slot)
@@ -164,9 +168,20 @@ class FakeApex6:
         self._stored_maps[slot] = bytes(self.maps[slot][:32])
         self._stored_slot = slot
 
+    def _factory_reset(self):
+        self.global_data = bytearray(self._factory_globals)
+        self.maps = [bytearray(motors) for motors in self._factory_maps]
+        self.stored_configs = [dict(config) for config in self._factory_configs]
+        self.slot = self._stored_slot = 0
+        self._init_profile_state()
+        self.power_cycle()
+
     def run_tasks(self):
-        """Process acknowledged switches, then save whichever slot is active."""
+        """Process an acknowledged reset, or any queued switches and Save."""
         with self.claim():
+            if self._pending_reset:
+                self._factory_reset()
+                return
             while self._pending_slots:
                 # Selection was checked against the active slot at dispatch.
                 self._flush()
@@ -179,6 +194,7 @@ class FakeApex6:
         """Restart from saved blocks, dropping queued work and volatile overrides."""
         self._pending_slots.clear()
         self._pending_save = False
+        self._pending_reset = False
         self._overrides.clear()
         if self._queued_profiles:
             self.slot = self._stored_slot
@@ -485,6 +501,11 @@ class FakeApex6:
                     raise ValueError("invalid profile save")
                 self._save_slot(payload[1])
                 reply = self._reply(command, b"\0")
+            elif command == 0xaf:
+                if payload != b"\xff":
+                    return [self._packet_error(command)]
+                self._pending_reset = True
+                reply = self._reply(command, b"\0")
             elif command == 0xa4:
                 reply = self._reply(command, self._transfer_reply(payload), v21=True)
             elif command == 0xa3:
@@ -548,7 +569,7 @@ class FakeApex6:
                 return replies
             finally:
                 # A dropped or malformed reply cannot undo a queued command.
-                if self.auto_advance and (self._pending_slots or self._pending_save):
+                if self.auto_advance and (self._pending_slots or self._pending_save or self._pending_reset):
                     self.run_tasks()
 
 
@@ -653,6 +674,10 @@ class FakeVader5(FakeApex6):
         self._mapping_dirty = False
         super().power_cycle()
 
+    def _factory_reset(self):
+        self._stored_mappings.clear()
+        super()._factory_reset()
+
     def _slot_mapping(self, slot):
         if slot == self.slot:
             return self.configs[slot][5]
@@ -660,7 +685,7 @@ class FakeVader5(FakeApex6):
         return self.stored_configs[slot][5] if slot in self._stored_mappings else b""
 
     def send(self, report, wait=0.3, until=None):
-        if report[3] not in (1, 4, 7, 0xa0, 0xa1, 0xa2, 0xa3, 0xa4, 0xa7, 0x53):
+        if report[3] not in (1, 4, 7, 0xa0, 0xa1, 0xa2, 0xa3, 0xa4, 0xa7, 0xaf, 0x53):
             raise AssertionError("unexpected configuration command on Vader")
         if (not self._vader7228 and report[3] == 0x53 and
                 (report[5] != 0 or report[6] > 1 or report[7] not in (0, 2))):

@@ -349,6 +349,47 @@ def test_legacy_profile_actions_follow_the_file_and_reload_state(qt_app):
             app.shutdown()
 
 
+def test_gpa6_factory_reset(qt_app):
+    for spec in (dict(code="k6", device_type=150, firmware="9.0.8.6"), dict(code="f5", dialect="gpa6")):
+        with isolated_pad_bus(spec):
+            pad = mock.instance("mock:pad0")
+            pad.change_profile(1)
+            app, engine, window = load_shell(qt_app)
+            try:
+                window.show()
+                window.openSection(ALL_SECTIONS.index("Device"))
+                pump(qt_app, 12)
+                page = window.property("openPage")
+                button = page.findChild(QObject, "factoryResetButton")
+                dialog = page.findChild(QObject, "factoryResetDialog")
+                confirm = dialog.findChild(QObject, "confirmFactoryReset")
+                check("Factory Reset is available on Device", button.isVisible() and button.isEnabled())
+                pad.history = deque()
+                QMetaObject.invokeMethod(button, "click")
+                pump(qt_app, 4)
+                text = dialog.property("subtitle")
+                check("Factory Reset identifies the pad and explains the losses before dispatch",
+                      dialog.property("visible") and confirm.property("enabled") and
+                      all(word in text for word in (pad.uid, "only profile 2", "calibration", "pairing", "unsaved")))
+                QMetaObject.invokeMethod(dialog, "close")
+                pump(qt_app, 12)
+                check("Closing the reset dialog retires its confirmation",
+                      not app.navigation.validReview and not any(cmd == 0xaf for cmd, _ in pad.history))
+                QMetaObject.invokeMethod(button, "click")
+                pump(qt_app, 4)
+                QMetaObject.invokeMethod(confirm, "trigger")
+                pump(qt_app, 4)
+                deadline = time.monotonic() + 5
+                while app.navigation.currentGpa6.writing and time.monotonic() < deadline:
+                    pump(qt_app, 2)
+                result = page.findChild(QObject, "factoryResetResult")
+                check("The Device page reports the readback from one reset",
+                      result.isVisible() and "Read back profile 1" in result.property("text")
+                      and [data for cmd, data in pad.history if cmd == 0xaf] == [b"\xff"])
+            finally:
+                app.shutdown()
+
+
 def test_gpa6_controller_page_follows_a_shortcut_without_reload(qt_app):
     for spec in (dict(code="k6", device_type=152, firmware="9.0.4.1"),
                  dict(code="k6", device_type=150, firmware="9.0.8.6"),
@@ -1992,7 +2033,7 @@ def test_vader5_numeric_actions(qt_app):
         click(create)
         check("invalid macro ID cannot create a macro at the previous ID", not vader.macros.macroNames)
         type_number(window, field, 999)
-        with patch("flydigi.vader5_live.record", return_value=[]) as record:
+        with patch("flydigi.drivers.gpa6_live.record", return_value=[]) as record:
             page = window.property("openPage")
             click(page.findChild(QObject, "gpa6RecordMacro"))
             check("invalid macro ID cannot start recording", not record.called and not vader.busy)
@@ -2129,6 +2170,8 @@ def test_gpa6_profile_number_submission(qt_app):
 
 
 def test_apex6_apply_keeps_the_next_typed_value(qt_app):
+    from flydigi.drivers.apex_profiles import Apex6
+
     with isolated_pad_bus(dict(code="k6", device_type=150, firmware="9.0.8.6")):
         app, engine, window = load_shell(qt_app)
         window.show()
@@ -2140,15 +2183,14 @@ def test_apex6_apply_keeps_the_next_typed_value(qt_app):
         buttons.activator = buttons.activatorNames.index("Double press")
         page = window.property("openPage")
         field = page.findChild(QObject, "gpa6DoublePress")
-        backend = app.thread.worker.executor._apex6_backend
-        write = backend.pad.write_editor
+        write = Apex6.write_editor
         resume = Event()
 
         def delayed(*args, **kwargs):
             resume.wait(5)
             return write(*args, **kwargs)
 
-        with patch.object(backend.pad, "write_editor", delayed):
+        with patch.object(Apex6, "write_editor", delayed):
             try:
                 app.profile.write(False)
                 type_number(window, field, 37)
@@ -3007,8 +3049,8 @@ def test_vader5_same_receiver_refresh(qt_app):
         app.selection.poll_pad()
         check("background slot checks leave the editor available", editor.editable)
         finish()
-        check("the connected poll qualifies the reader and confirms the UUID after status without reading RAM",
-              [cmd for cmd, _ in pad.history] == [1, 4, 7, 0xa1, 4] and not other.history
+        check("the connected poll confirms the UUID after status on the selected handle without reading RAM",
+              [cmd for cmd, _ in pad.history] == [0xa1, 4] and not other.history
               and editor.revision == revision)
         pad.change_profile(0)
         app.selection.poll_pad()
@@ -3138,7 +3180,7 @@ def test_vader5_gpa6_pages(qt_app):
             if name == "Vibration":
                 # Keep the test running until the UI stops it. No actual
                 # evdev lookup or vibration output on the test machine.
-                with patch("flydigi.vader5_live.test_vibration",
+                with patch("flydigi.drivers.feedback.test_vibration",
                            side_effect=lambda *_, stop, **kw: stop.wait(3)):
                     test = page.findChild(QObject, "gpa6VibrationTest")
                     QMetaObject.invokeMethod(test, "click")
@@ -3305,7 +3347,7 @@ def test_vader5_retry_and_dock_visit(qt_app):
         editor.setLight("mode", 1)
         draft = editor.gpa6Config.blocks()
         pad.history.clear()
-        pad.faults[1] = deque(["drop"])
+        pad.faults[0xa1] = deque(["drop"])
         app.selection.poll_pad()
         deadline = time.monotonic() + 5
         while editor._checking and time.monotonic() < deadline:
@@ -3594,6 +3636,7 @@ def main():
                      test_apex5_reload_follows_the_profile_chosen_on_the_pad,
                      test_legacy_profile_actions_follow_the_file_and_reload_state,
                      test_gpa6_controller_page_follows_a_shortcut_without_reload,
+                     test_gpa6_factory_reset,
                      test_gpa6_apex_recheck_retains_drafts,
                      test_apex_switch_cancels_gestures_started_during_backup,
                      test_the_models_reflect_what_the_pad_reported,

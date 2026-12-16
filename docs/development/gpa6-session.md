@@ -24,6 +24,7 @@ review because Save and slot selection can persist them.
 | Save from either editor | Submit only that editor's changes, then request A7 on the whole active slot. This can persist previously applied changes from other editors. |
 | Select another slot | Verify a backup of the outgoing state, recheck all four blocks, send A2 once and verify the destination and global settings. |
 | Restore a package | Reopen the reviewed file under the claim and recompute the plan, including conversions and warnings. Recheck the file after writing the recovery copy. |
+| Factory Reset | Confirm loss of all profiles, edits, calibration and pairing. Back up the active profile and globals, recheck the review and send AF FF once. |
 
 [EditorWrite](../../flydigi/application/gpa6_profiles.py) enforces the
 submission scope. A Save can require conversion of an unchanged XMUL 1.9
@@ -42,8 +43,8 @@ to decide which layout to send.
    request supersedes a background probe. The [queue task](../../gui/jobs/gpa6_profile.py)
    returns the original job on success or failure.
 3. The [dispatcher](../../flydigi/runtime/gpa6_jobs.py) checks driver,
-   handle, UUID and operation. Apex uses the selected handle. Vader opens
-   and qualifies its restricted receiver for each job.
+   handle, UUID and operation. Apex and Vader use the same selected-handle
+   path. Both recheck the live controller under the claim before a write.
 4. [Gpa6Pad](../../flydigi/drivers/gpa6_pad.py) compares live data with the
    review under the claim. Publish and verify the required
    [recovery copy](../guides/controllers.md#gpa6-recovery-files) before
@@ -53,7 +54,12 @@ to decide which layout to send.
    changes. A failed operation can reverse journaled steps only while the
    observed state matches the expected bytes. An uncertain Save leaves
    verified RAM intact.
-6. Only a matching reply can advance the baseline. Merge the readback
+6. [Factory Reset](../../flydigi/runtime/gpa6_reset.py) can acknowledge
+   before the controller changes storage. Retire the handle and find the
+   same UUID again. Only reads may repeat. Report what changed after two
+   consistent reads of profile 1 and globals. A disconnect, unchanged data
+   or a missing acknowledgement can leave the outcome unverified.
+7. Only a matching reply can advance the baseline. Merge the readback
    against the submitted draft and preserve later edits, including edits
    in another domain. A conflicting change requires a fresh review.
 

@@ -17,11 +17,11 @@ from threading import Event
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from flydigi import device, evdev, registry, vader5_live
+from flydigi import device, evdev, registry
 from flydigi.application import vader5_edit
 from flydigi.application.restore import preview
 from flydigi.domain.devices import Driver
-from flydigi.drivers import bus, restore, vader5
+from flydigi.drivers import bus, gpa6_live, restore, vader5
 from flydigi.storage import vader5 as packages
 
 
@@ -92,7 +92,8 @@ def check_recording(ctrl, uid, slot):
         with patch.object(evdev, "usb_device_of_hidraw", return_value="/usb/receiver"), \
                 patch.object(evdev, "find_device", return_value=(f"/proc/self/fd/{read_fd}", "gamepad")), \
                 patch.object(evdev, "input_belongs_to", return_value=True):
-            steps = vader5_live.record(ctrl, expected_uid=uid, expected_slot=slot, stop=Event(), seconds=.5)
+            steps = gpa6_live.record(ctrl, driver=Driver.VADER5, expected_uid=uid, expected_slot=slot,
+                                     stop=Event(), seconds=.5)
         assert [(s["key"], s["event"]) for s in steps] == [("x", 1), ("x", 0)] * 16
     finally:
         os.close(read_fd)
@@ -109,10 +110,10 @@ def run(firmware) -> None:
     with receiver.attached(), TemporaryDirectory() as directory:
         target = registry.resolve_vader5("uid:" + uid)
         assert target.driver is Driver.VADER5 and target.uid == uid
-        assert target.observation.report_layout == (0, 32, (4,))
+        assert target.observation.report_layout == (0, 32, (0,))
         assert receiver.commands[32, 1] and receiver.commands[33, 1]
-        with bus.open_pad(target.observation.path) as ctrl:
-            assert ctrl.unnumbered_legacy and ctrl.dialect == "legacy"
+        with bus.open_gpa6_pad(target.observation.path) as ctrl:
+            assert not ctrl.unnumbered_legacy and ctrl.dialect == "gpa6"
             assert vader5.snapshot(ctrl, expected_uid=uid)["blocks"] == direct["blocks"]
             original = vader5.read_config(ctrl, expected_uid=uid)
             check_recording(ctrl, uid, original.cfg_id)

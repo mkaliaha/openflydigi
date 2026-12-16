@@ -88,9 +88,9 @@ class DeviceWorker(QObject):
             self.refresh_status()
 
     @Slot(str)
-    def select_pad(self, selector):
+    def select_pad(self, selector, target=None):
         self._replace_pad(selector)
-        self._submit(controller.SelectPad(selector), None)
+        self._submit(controller.SelectPad(selector, target), None)
 
     @Slot(bool)
     def set_third_party(self, enabled):

@@ -117,6 +117,7 @@ class ProfileModel(QObject):
         self._gpa6_controller.bind(lambda: self.activeController is not None, self.dirtyChanged, self.cfgIdChanged, self.writingChanged,
                           available=self.gpa6Available)
         self._gpa6_controller.profileReplacing.connect(self.profileReplacing)
+        self._gpa6_controller.resetFinished.connect(self.loadedChanged)
         self._gpa6_controller.snapshotChanged.connect(self._gpa6_read)
         self._gpa6_controller.stateChanged.connect(self._gpa6_state)
 

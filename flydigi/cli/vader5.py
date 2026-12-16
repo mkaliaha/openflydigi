@@ -10,7 +10,7 @@ from .. import registry
 from ..domain.devices import Driver
 from ..domain.gpa6_profile import Snapshot
 from ..domain.vader5 import Config
-from ..drivers import vader5
+from ..drivers import bus, vader5
 from .common import Context
 from .gpa6_options import device_selector
 from .gpa6_profiles import Invocation, register_profiles, report_verified, run_profiles
@@ -24,7 +24,7 @@ class VaderCommands(Invocation[Config]):
 
     def open_pad(self) -> vader5.Gpa6Vader5:
         target = registry.resolve_vader5(self.args.device)
-        ctrl = self.cleanup.enter_context(registry.open_pad(target.observation.path))
+        ctrl = self.cleanup.enter_context(bus.open_gpa6_pad(target.observation.path))
         return vader5.Gpa6Vader5(ctrl, target.uid)
 
     def exported(self, snapshot: Snapshot, *, full: bool) -> None:

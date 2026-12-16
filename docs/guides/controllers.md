@@ -82,10 +82,11 @@ capture. Review the draft, choose **Update macro** and assign it to a button.
 
 **Vibration → Test vibration for 10 seconds** uses the settings on the pad.
 Hold either trigger past 20% for rumble. Release both to stop the motors
-before changing profiles. Vader checks the slot throughout the hold. On
-Apex 6, [status reads interrupt rumble](../research/apex6.md#native-engine-restoration-investigation),
-so the app checks before each hold and after release. A detected controller
-or slot change stops the test. See the [Apex hardware results](../../PROGRESS.md#apex-6-validation)
+before changing profiles. The app checks the controller UUID and active
+slot before each hold. During a hold it checks the open device for
+disconnects without sending [status queries that can disturb rumble](../research/apex6.md#native-engine-restoration-investigation).
+A slot change or wireless pad swap on the same receiver can go undetected
+until the next press. See the [Apex hardware results](../../PROGRESS.md#apex-6-validation)
 and [Vader firmware replay](../research/vader5.md#guarded-configuration).
 Vader recording and vibration tests used simulated Linux input and output.
 
@@ -140,6 +141,38 @@ contain the controller ID. Paths below are relative to
   under `setting` and re-enter its old value from `settings` on **Device**.
   If the app cannot verify a settings rollback, reload the controller before
   editing any slot.
+
+### GPA6 factory reset
+
+On supported **Apex 6**, **Apex 6 Pro** and **GPA6 Vader 5 Pro** controllers,
+select the controller and open **Device → Factory Reset…**. Check the model, firmware
+and full UUID before choosing **Erase all profiles and reset**.
+
+**This cannot be undone.** The controller restores its built-in defaults
+for all four profiles and global settings. Unsaved edits, user calibration
+and pairing information can be lost. You may need to reconnect, pair and
+calibrate the controller again.
+
+OpenFlydigi creates a [recovery copy](#gpa6-recovery-files) of the active
+profile on the controller and global settings. It keeps existing local
+profiles and backups. Back up any other profiles you want to keep first.
+The copy excludes unapplied desktop edits, calibration and pairing.
+
+For the command line, choose the command for your controller. Replace
+`YOUR_UUID` with the full value from `tools/flydigi-devices list`.
+Type `RESET` only after checking the warning. Press Enter to cancel.
+
+~~~sh
+tools/flydigi-apex6 --device uid:YOUR_UUID factory-reset
+tools/flydigi-vader5 --device uid:YOUR_UUID factory-reset
+~~~
+
+The controller can acknowledge the request before it restarts. OpenFlydigi
+sends it once, then looks for the same UUID and reads back profile 1 and
+global settings. It cannot verify the other slots, calibration or pairing.
+An **unverified** result can mean the reset already happened, including
+when the active profile was already at its defaults. Reconnect or pair the
+same controller and reload it. **Do not repeat the reset to check.**
 
 ## Vader 5 Pro
 
@@ -370,8 +403,8 @@ your draft.
 ## Factory reset
 
 These reset commands apply to Apex 5 and legacy Vader 5 Pro 7.1.x.x.
-On GPA6 controllers use a [profile backup](#apex-6-and-vader-5-pro-in-the-desktop-app)
-for recovery.
+For Apex 6, Apex 6 Pro and Vader 5 Pro 7.2.2.8, see
+[GPA6 factory reset](#gpa6-factory-reset).
 
 Both reset commands replace your edits with defaults and ask for confirmation
 unless explicitly bypassed.

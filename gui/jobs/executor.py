@@ -35,6 +35,7 @@ class DeviceExecutor:
         self._uid = None
         # Discovery supplies a full UID. An empty picker cannot open a pad.
         self._selector = ""
+        self._selected_target = None
         # Legacy 166 and GPA6 A7 may commit more than one editor's
         # changes. Retain uncertainty across reconnects and reject queued
         # mutations until this controller's complete active state is read.
@@ -51,7 +52,7 @@ class DeviceExecutor:
         """
         if self._ctrl is None:
             binding = controller.open_selected(
-                self._selector, skip_busy=bool(self._sessions or self._session_error))
+                self._selector, skip_busy=bool(self._sessions or self._session_error), selected=self._selected_target)
             self._binding = binding
             self._code, self._uid, self._ctrl = binding.code, binding.uid, binding.ctrl
             if binding.driver is Driver.LEGACY:
@@ -151,13 +152,14 @@ class DeviceExecutor:
             binding.check_peer(self._apex6_backend.pad, uid)
         return self._apex6_backend
 
-    def editor_backend(self, uid):
-        """Only lend the selected handle."""
+    def editor_handle(self, driver, uid, path):
+        """Lend the original handle only to the editor that selected it."""
         if not controller.matches_uid(self._selector, uid):
-            raise ValueError("Controller changed. Reload before applying the profile.")
+            raise identity.WrongDevice("Controller changed. Reload before applying the profile.")
         binding = self.connection()
-        binding.require_editor(uid)
-        return self._cached_backend(binding, uid)
+        if binding.driver is not driver or binding.uid != uid or (path and path != binding.ctrl.path):
+            raise identity.WrongDevice("Controller or interface changed. Reload before editing.")
+        return binding.ctrl
 
     def gpa6_failure(self, exc, *, probe=False):
         if lost_connection(exc):
@@ -179,6 +181,7 @@ class DeviceExecutor:
             binding = self.connection()
             if binding.driver is Driver.LEGACY:
                 return False
+            binding.require_editor(binding.uid)
             backend = self._cached_backend(binding)
             self.check_cancelled()
             run(backend)

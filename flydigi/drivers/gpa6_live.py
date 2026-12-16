@@ -11,7 +11,8 @@ from typing import Any, Callable
 
 from .. import gpa6, identity, macros
 from ..codecs.gpa6 import macros as gpa6_macros
-from .gpa6_editor import ApexEditor
+from ..domain.devices import Driver
+from .gpa6_capture import qualify
 
 
 @dataclass(frozen=True)
@@ -29,20 +30,16 @@ class Target:
             raise identity.WrongDevice("Selected controller UUID changed. Reload before continuing.")
 
 
-def capture(ctrl: Any, protocol: gpa6.Protocol, target: Target, *, stop: Event,
-            seconds: float, ready: Callable[[], None] | None = None) -> list[dict[str, Any]] | None:
-    """Record under the caller's claim. Reject stale input even on manual Stop."""
-    return macros.record_checked(ctrl, seconds, verify=lambda: target.verify(protocol),
-                                 stopped=stop.is_set, ready=ready, step_limit=gpa6_macros.LIMITS.steps)
-
-
-def record_apex(ctrl: Any, target: Target, *, stop: Event, seconds: float,
-                ready: Callable[[], None]) -> list[dict[str, Any]] | None:
+def record(ctrl: Any, *, driver: Driver, expected_uid: str, expected_slot: int, stop: Event,
+           seconds: float = 30, ready: Callable[[], None] | None = None) -> list[dict[str, Any]] | None:
+    """Hold the selected GPA6 claim and reject stale input even on manual Stop."""
     if stop.is_set():
         return None
+    target = Target(expected_uid, expected_slot)
     with ctrl.claim(timeout=0):
-        protocol = ApexEditor(ctrl, target.uid)
-        return capture(ctrl, protocol, target, stop=stop, seconds=seconds, ready=ready)
+        reader = qualify(ctrl, driver, expected_uid=expected_uid)
+        return macros.record_checked(ctrl, seconds, verify=lambda: target.verify(reader.protocol),
+                                     stopped=stop.is_set, ready=ready, step_limit=gpa6_macros.LIMITS.steps)
 
 
 def refresh_rumble(tick: Callable[[], bool], stop: Event, seconds: float) -> None:
