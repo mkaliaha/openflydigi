@@ -1,6 +1,6 @@
 # Apex 6 evidence and hardware tests
 
-[Configuration packets](../protocol/gpa6.md) · [Screen and motor packets](../protocol/waveforms.md) · [Linux implementation](../development/apex6.md) · [Current validation](../../PROGRESS.md#apex-6-validation)
+[Configuration packets](../protocol/gpa6.md) · [Screen uploads](../protocol/screen.md) · [Motor waveforms](../protocol/waveforms.md) · [Linux implementation](../development/apex6.md) · [Current validation](../../PROGRESS.md#apex-6-validation)
 
 ## Physical checks on Apex 6 Pro
 
@@ -68,7 +68,7 @@ Pro board flags for all three. A [wired PBZ on 9.0.4.1](https://github.com/mkali
 reported feature byte `0x9f` and format versions `22/19/10`. The equivalent
 [ZZZ hardware readings](https://github.com/mkaliaha/openflydigi/issues/21)
 are pending. PBZ and ZZZ each have a distinct
-[stock LCD animation](../protocol/waveforms.md#stock-lcd-animations).
+[stock LCD animation](../protocol/screen.md#stock-lcd-animations).
 
 The `k6` profile calls both trigger actuators `vcm`. Grips default to `rotor`,
 then change to `vcm` when the device reports `hapticGrip`. Diagnostics call that

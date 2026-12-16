@@ -211,7 +211,7 @@ on December 16, 2026. To match that speed, use **Choose stock file…**, set
 
 For a CLI restore, replace `STOCK_FILE.bin` with the downloaded filename.
 Check the frames offline and compare the file’s SHA-256 with the
-[recorded checksums](../protocol/waveforms.md#stock-lcd-animations).
+[recorded checksums](../protocol/screen.md#stock-lcd-animations).
 
 ~~~bash
 tools/flydigi-screen check STOCK_FILE.bin

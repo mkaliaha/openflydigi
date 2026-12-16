@@ -8,7 +8,7 @@ NewXInput. Retail Apex 6 controllers and Vader 5 Pro 7.2.2.8 use GPA6.
 | Apex 5 | [NewXInput framing](#2-packet-framing) and [measured replies](#7-apex-5-behaviour-on-the-wire) | [Triggers](#3-command-families), [screen](#8-the-screen), [profiles](docs/protocol/profiles.md), [settings](docs/protocol/settings.md) |
 | Vader 5 Pro 7.1.x.x | [Receiver framing](#2-packet-framing) and [legacy transfers](#9-stored-configs--packetised-blob-transfers) | [v3.2 macro store](docs/protocol/profiles.md#protocol-version-differences) and [verification gaps](PROGRESS.md#vader-5-boundaries) |
 | Vader 5 Pro 7.2.2.8 | [GPA6 identification and firmware boundary](docs/protocol/profiles.md#vader-5-pro-firmware-boundary) | [Guarded configuration](docs/research/vader5.md#guarded-configuration) and [mapping loader limits](docs/research/vader5.md#onboard-inputs-and-outputs) |
-| Apex 6 and Apex 6 Pro | [GPA6 transport and commands](docs/protocol/gpa6.md#transport-and-configuration-commands) | [XMUL and LGHT](docs/protocol/gpa6.md), [motor streaming](docs/protocol/waveforms.md#recovered-real-time-packet), [screen](docs/protocol/waveforms.md#screen-upload-compatibility-with-apex-5) |
+| Apex 6 and Apex 6 Pro | [GPA6 transport and commands](docs/protocol/gpa6.md#transport-and-configuration-commands) | [XMUL and LGHT](docs/protocol/gpa6.md), [motor streaming](docs/protocol/waveforms.md#recovered-real-time-packet), [screen](docs/protocol/screen.md#screen-upload-compatibility-with-apex-5) |
 | CD2 dock | [Dock framing and commands](#10-the-cd2-charging-dock) | [LED frames and measurements](docs/research/devices.md#led-frame-protocol) |
 
 Section 3b records the older Space Station 4.2.0.9 K6 commands. They are
@@ -576,7 +576,7 @@ picker carries `ICF_TRUE_COLOR_ARGB8332 / 8565 / 8565_RBSWAP / 8888` and `CF_RAW
 #### Apex 5 stock animation timing
 
 The standard Apex 5 file (128) is byte-identical to the
-[standard Apex 6 file](docs/protocol/waveforms.md#stock-lcd-animations).
+[standard Apex 6 file](docs/protocol/screen.md#stock-lcd-animations).
 Neither file specifies a playback interval.
 
 On a stock restore, Space Station [4.2.3.1 for Windows](https://tencent-android.cdn.flydigi.com/PC/SpaceStation4.0/Flydigi%20Space%20Station_setup_4.2.3.1.exe)
@@ -597,7 +597,7 @@ flag enabled; command `19` sub `8` restores it (§8c).
 Why the older desktop release split its screen models — k5 on serial, other supported screen pads on HID — is
 unexplained: the k2 has the *same* separate `ChipScreen`/`ChipType.Freq`, so "separate screen chip"
 is not the discriminator. The newer Apex 6 engine uses serial too; see the
-[GPA6 screen findings](docs/protocol/waveforms.md#screen-upload-compatibility-with-apex-5).
+[GPA6 screen findings](docs/protocol/screen.md#screen-upload-compatibility-with-apex-5).
 
 **211 is a commit, not punctuation.** 208 followed by 211 commits picture metadata for a frame that
 was never sent; on a wired Apex 5 that destroys a stored custom image and the screen falls back to
