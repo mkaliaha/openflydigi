@@ -3349,14 +3349,16 @@ def test_gpa6_screen_limits_and_stock_resource():
     check("stock restore needs a known controller edition", not model.acceptsStock)
     model.infoReceived({"device_type": 128, "connect_type": "wired"})
     check("legacy panel uses 10 ms increments and idle controls",
-          (model.intervalMin, model.intervalMax, model.intervalStep) == (10, 2550, 10)
+          (model.intervalMin, model.intervalMax, model.intervalStep) == (10, 2500, 10)
           and model.idleSettings and model.acceptsStock)
+    model.interval = 1
+    check("the editor accepts only whole positive ticks", model.interval == 10)
     model.interval = 25
-    check("Apex 5 preview rounds half up like the upload", model.previewInterval == 30)
+    check("Apex 5 preview rounds half up like the upload", model.interval == 30)
     check("Apex 5 estimate includes handover and the faster serial writes", model.estimate == "about 9 seconds")
     model.infoReceived(gpa6_pad)
-    check("a changed panel updates the existing animation's limits and estimate",
-          (model.intervalMin, model.intervalMax, model.intervalStep) == (1, 2500, 1)
+    check("a changed panel preserves timing and updates the estimate",
+          (model.intervalMin, model.intervalMax, model.intervalStep) == (10, 2500, 10)
           and not model.idleSettings and model.acceptsStock and model.estimate == "about 12 seconds")
     check("receiver cannot start a GPA6 upload", not model.canUpload and "cable" in model.uploadBlocked)
     model.infoReceived(dict(gpa6_pad, connect_type="wired"))
@@ -3368,7 +3370,7 @@ def test_gpa6_screen_limits_and_stock_resource():
     model.interval = 2550
     check("GPA6 interval caps at 2500 ms", model.interval == 2500)
     model.interval = 15
-    check("GPA6 preview matches half-up rounding on the wire", model.previewInterval == 20)
+    check("GPA6 preview matches half-up rounding on the wire", model.interval == 20)
     model.infoReceived(dict(gpa6_pad, connect_type="wired", screen=False))
     check("screen capability is required", not model.canUpload)
     model.infoReceived(dict(gpa6_pad, connect_type="wired"))
@@ -3379,22 +3381,20 @@ def test_gpa6_screen_limits_and_stock_resource():
         raw = panel.frame_header() + bytes(panel.FRAME_LEN - 4)
         file = Path(folder) / "stock.bin"
         file.write_bytes(raw * 2)
-        check("stock resource opens", model.openStock(QUrl.fromLocalFile(str(file))))
+        check("stock resource opens", model.open(QUrl.fromLocalFile(str(file))))
         screen_settled(model)
         sent = []
         model.uploadRequested.connect(lambda *args: sent.append(args))
         model.upload()
-        check("stock uploads preserve original bytes and set the stock flag",
-              sent == [([raw, raw], 100, True)])
+        check("an unknown binary is a normal custom upload", sent == [([raw, raw], 100, False)])
         model.uploadFinished(True)
-        model.interval = 40
+        model.interval = 35
         model.upload()
-        check("Apex 6 stock timing remains editable", sent[-1] == ([raw, raw], 40, True))
+        check("a custom binary uses the exact rounded preview interval",
+              model.interval == 40 and sent[-1] == ([raw, raw], 40, False))
         model.uploadFinished(True)
         model.infoReceived({"device_type": 128, "connect_type": "wired"})
-        model.upload()
-        check("switching models prevents replay of a stock file from another controller",
-              not model.canUpload and "stock file" in model.uploadBlocked and len(sent) == 2)
+        check("a custom image stays editable on both models", model.canUpload and not model.stock)
         model.clear()
 
 
@@ -3427,7 +3427,7 @@ def test_stock_download_needs_separate_restore():
         tool = Path(root) / "tools/flydigi-screen"
         tool.parent.mkdir()
         tool.write_text("import sys\nassert sys.argv[1] == 'fetch-stock'\n"
-                        "assert sys.argv[2] in ('128', '150')\n")
+                        "assert sys.argv[2] in ('128', '129', '150')\n")
         screen_stock.path_for(128).parent.mkdir()
         for sku, rate in ((128, 0), (150, 40)):
             screen_stock.path_for(sku).write_bytes(data)
@@ -3436,13 +3436,31 @@ def test_stock_download_needs_separate_restore():
             model.upload()
             check("downloading cannot start an upload", model.downloading and not model.canUpload and not sent)
             settle()
-            check("verified download only previews", model.stock and len(model.previewFrames) == 2
+            model.interval = 70
+            check("verified download only previews", model.stock and model.interval == 40 and len(model.previewFrames) == 2
                   and model.canUpload and not sent, model.message)
             model.upload()
             check("explicit restore uses the vendor interval", sent == [([frame, frame], rate, True)])
             sent.clear()
             model.uploadFinished(True)
 
+        # Select a different edition while retaining the same target controller.
+        other = frame + frame[:-1] + b"!"
+        screen_stock.path_for(129).write_bytes(other)
+        foreign = screen_stock.StockImage(2, hashlib.sha256(other).hexdigest(), "foreign.bin")
+        with patch.dict(screen_stock.IMAGES, {129: foreign}):
+            model.stockIndex = screen.STOCK_TYPES.index(129)
+            model.downloadStock()
+            model.stockIndex = 0
+            settle()
+            check("a different edition opens as a custom animation", not model.stock and model.interval == 40
+                  and model.canUpload and model.source == str(screen_stock.path_for(129)), model.message)
+            model.interval = 65
+            model.upload()
+            check("foreign files never set the restore flag", sent == [([frame, other[len(frame):]], 70, False)])
+            model.uploadFinished(True)
+            sent.clear()
+        model.stockIndex = screen.STOCK_TYPES.index(150)
         screen_stock.path_for(150).write_bytes(frame + frame[:-1] + b"!")
         model.downloadStock()
         settle()
@@ -3461,7 +3479,10 @@ def test_stock_download_needs_separate_restore():
 
 
 def test_apex5_stock_restore_timing():
+    import hashlib
     from pathlib import Path
+    from unittest.mock import patch
+    from flydigi import screen_stock
     from PySide6.QtCore import QUrl
     from flydigi.codecs import panel
     from flydigi.domain.models import APEX5_SKUS
@@ -3477,14 +3498,15 @@ def test_apex5_stock_restore_timing():
         url = QUrl.fromLocalFile(str(path))
         for sku in APEX5_SKUS:
             model.infoReceived({"device_type": sku, "connect_type": "wired"})
-            check("each edition needs its own stock selection", not model.stock or not model.canUpload)
             check("stock download identifies the selected edition",
                   APEX5_SKUS[sku] in model.stockDownloadHint)
-            check(f"stock file opens on Apex 5 edition {sku}", model.openStock(url))
+            image = screen_stock.StockImage(2, hashlib.sha256(path.read_bytes()).hexdigest(), "test.bin")
+            with patch.dict(screen_stock.IMAGES, {sku: image}):
+                check(f"stock file opens on Apex 5 edition {sku}", model.open(url))
             screen_settled(model)
-            model.interval = 40
+            model.interval = 230
             check("stock preview stays timed independently from the controller",
-                  model.fixedStockTiming and model.previewInterval == 100)
+                  model.stock and model.interval == 40)
             model.upload()
             check("stock request preserves the exact frames, zero rate and restore flag",
                   sent == [(frames, 0, True)], sent and sent[-1][1:])
@@ -3497,8 +3519,68 @@ def test_apex5_stock_restore_timing():
         model.uploadFinished(True)
         path.write_bytes(frames[0] * 256)
         check("a stock restore never truncates the file",
-              not model.openStock(url) and "255" in model.message and not model.canUpload)
+              not model.open(url) and "255" in model.message and not model.canUpload)
         model.clear()
+
+
+def test_editing_a_binary_animation():
+    import hashlib
+    from pathlib import Path
+    from unittest.mock import patch
+    from flydigi import screen_stock
+    from flydigi.codecs import panel
+
+    model, _ = screen_model_with()
+    sent = []
+    model.uploadRequested.connect(lambda *args: sent.append(args))
+    frames = [panel.frame_header() + bytes(range(256)) * 100, panel.frame_header() + bytes(25600)]
+    data = b"".join(frames)
+    image = screen_stock.StockImage(2, hashlib.sha256(data).hexdigest(), "stock.bin")
+    with tempfile.TemporaryDirectory() as folder, patch.dict(screen_stock.IMAGES, {128: image, 150: image}):
+        path = Path(folder) / "renamed.BIN"
+        path.write_bytes(data)
+        model.infoReceived({"device_type": 150, "screen": True, "connect_type": "wired"})
+        check("manual file recognized by bytes", model.open(str(path)))
+        screen_settled(model)
+        original_files = set(model.draft.source_files)
+        check("the crop editor holds the original sources", len(original_files) == 2
+              and model.sourceWidth == 160 and model.sourceHeight == 80)
+        model.interval = 150
+        model.upload()
+        check("manually opened Apex 6 stock has factory timing", sent.pop() == (frames, 40, True))
+        model.uploadFinished(True)
+        model.infoReceived({"device_type": 128, "connect_type": "wired"})
+        model.upload()
+        check("identical stock uses the new controller's rate", sent.pop() == (frames, 0, True))
+        model.uploadFinished(True)
+        model.zoom = 6
+        model.framingSettled()
+        screen_settled(model)
+        check("editing keeps a stable source independent of the new preview",
+              not model.stock and all(Path(name).exists() for name in original_files)
+              and model.sourceFrames != model.previewFrames)
+        model.interval = 60
+        model.upload()
+        changed, rate, restore = sent.pop()
+        check("zooming produces custom frames", changed != frames and rate == 60 and not restore)
+        model.uploadFinished(True)
+        model.zoom = 1
+        model.framingSettled()
+        screen_settled(model)
+        model.upload()
+        check("resetting the framing restores the original bytes", sent.pop() == (frames, 0, True))
+        model.uploadFinished(True)
+        model.infoReceived({"device_type": 129, "connect_type": "wired"})
+        check("changing to a different edition uses the custom delay", model.interval == 60 and not model.stock)
+        model.clear()
+        check("clear retires the binary crop sources", all(not Path(name).exists() for name in original_files))
+        from PySide6.QtGui import QImage
+        with patch.object(QImage, "save", side_effect=[True, False]):
+            model.open(str(path))
+            screen_settled(model)
+        check("failed binary previews cannot leave a partial edit source",
+              not model.draft.images and not model.frameCount and not model.canUpload
+              and "cache directory" in model.message, model.message)
 
 
 def test_the_frames_handed_over_are_ones_the_pad_would_accept():
@@ -5476,6 +5558,7 @@ def main():
                  test_a_picture_is_encoded_as_it_is_loaded,
                  test_gpa6_screen_limits_and_stock_resource,
                  test_apex5_stock_restore_timing,
+                 test_editing_a_binary_animation,
                  test_stock_download_needs_separate_restore,
                  test_the_frames_handed_over_are_ones_the_pad_would_accept,
                  test_an_upload_in_flight_locks_everything_that_would_disturb_it,

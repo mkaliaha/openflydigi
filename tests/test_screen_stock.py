@@ -37,6 +37,14 @@ class StockTests(unittest.TestCase):
         self.assertEqual(stock.IMAGES[128], stock.IMAGES[150])
         self.assertEqual(len(set(stock.IMAGES.values())), 8)
 
+    def test_matching_editions_ignore_filenames_and_check_the_download_target(self):
+        image = stock.StockImage(1, self.digest, "shared.bin")
+        with patch.dict(stock.IMAGES, {128: image, 149: image, 150: image}):
+            self.assertEqual(stock.matching_editions(self.data), (128, 149, 150))
+            self.assertEqual(stock.matching_editions(self.data[:-1] + b"!"), ())
+            with self.assertRaisesRegex(ValueError, "SHA-256"):
+                stock.matching_editions(self.data, downloaded_for=129)
+
     def test_cli_download_verifies_before_replacing(self):
         image = stock.StockImage(1, self.digest, "test.bin")
         log = Context(stdout=io.StringIO(), stderr=io.StringIO())

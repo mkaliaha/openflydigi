@@ -23,6 +23,7 @@ class Encoded:
     frames: tuple[bytes, ...] = ()
     previews: tuple[str, ...] = ()
     error: str = ""
+    sources: tuple[QImage, ...] = ()
 
 
 def unlink_all(paths):
@@ -46,6 +47,7 @@ class EncodeWorker(QThread):
         self._folder = folder
         self._cancelled = Event()
         self._frames = list(encoded)
+        self._sources = []
         self._written = []
         # Distinct URLs across simultaneous windows and preview cache entries.
         self._prefix = "screen-preview-" + uuid4().hex
@@ -73,7 +75,8 @@ class EncodeWorker(QThread):
         if self._cancelled.is_set():
             unlink_all(self._written)
             return
-        self.done.emit(Encoded(self._serial, tuple(self._frames), tuple(self._written)))
+        self.done.emit(Encoded(self._serial, tuple(self._frames), tuple(self._written),
+                               sources=tuple(self._sources)))
 
     def _work(self):
         for image in self._images:
@@ -82,6 +85,9 @@ class EncodeWorker(QThread):
             self._frames.append(
                 panel.encode_frame(rgb_bytes(self._frame.render(image))))
         self._previews()
+        if not self._images and len(self._written) != len(self._frames):
+            # For a binary animation these files are also the editable source.
+            raise OSError("Could not save all screen frames. Check the cache directory.")
 
     def _previews(self):
         """Round-trip the actual RGB565 output for the on-screen preview."""
@@ -95,6 +101,10 @@ class EncodeWorker(QThread):
                 return
             width, height, rgb = panel.decode_frame(frame)
             image = QImage(rgb, width, height, width * 3, QImage.Format_RGB888).copy()
+            # A .bin has no Qt-readable source. Keep its original decoded
+            # frames for subsequent crops, independently of later previews.
+            if not self._images:
+                self._sources.append(image)
             path = os.path.join(
                 self._folder, f"{self._prefix}-{index}.png")
             if not image.save(path, "PNG"):

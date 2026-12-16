@@ -14,9 +14,12 @@ from flydigi import screen_stock
 from flydigi.codecs import panel
 from flydigi.domain.models import SKU_NAMES
 from flydigi.host.environment import ROOT
-from flydigi.application.screens import LEGACY_MAX_FRAMES as MAX_FRAMES, OtaError, Picture, panel_status
+from flydigi.application.screens import (APEX6_STOCK_MS as FACTORY_PREVIEW_MS,
+                                         LEGACY_MAX_FRAMES as MAX_FRAMES,
+                                         MAX_INTERVAL_MS, TICK_MS, OtaError, Picture,
+                                         editor_interval, panel_status)
 
-from .imaging import ZOOM_MAX, ZOOM_MIN, decode_image
+from .imaging import FIT_FILL, ZOOM_MAX, ZOOM_MIN, decode_image
 from .screen_encoding import Encoded, ScreenEncoder
 from .screen_draft import DEFAULT_INTERVAL_MS, STAGE_HEIGHT, STAGE_WIDTH, ScreenDraft
 
@@ -26,6 +29,7 @@ QML_IMPORT_MAJOR_VERSION = 1
 
 # In `imaging`'s order: fill, fit inside, stretch.
 FIT_MODES = ["Fill the screen", "Fit inside", "Stretch"]
+STOCK_TYPES = tuple(screen_stock.IMAGES)
 
 
 @QmlElement
@@ -39,7 +43,7 @@ class ScreenModel(QObject):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._has_panel = False
-        self._device_type = None
+        self._device_type = self._download_type = None
         self._download = None
         self.draft = ScreenDraft()
         self.destroyed.connect(self.draft.close)
@@ -96,11 +100,13 @@ class ScreenModel(QObject):
         thread, so `frameCount`, `estimate` and `previewSource` follow a moment
         later on `changed` rather than being true when this returns.
         """
-        if self.downloading:
+        if self._busy or self.downloading:
             return False
         path = url.toLocalFile() if isinstance(url, QUrl) else str(url)
         if not path:
             return False
+        if path.lower().endswith(".bin"):
+            return self._open_binary(path)
         spec = self.draft.panel
         try:
             image = decode_image(path, self.draft.frame, spec.max_frames, overflow=spec.overflow_error)
@@ -110,7 +116,7 @@ class ScreenModel(QObject):
         # A GIF states its own delay; a still image has none, and 100 ms is what
         # Space Station assumes too.
         moving = [d for d in image.delays if d]
-        self.draft.interval = self.draft.panel.bound_interval(max(moving) if moving else DEFAULT_INTERVAL_MS)
+        self.draft.interval = editor_interval(max(moving, default=DEFAULT_INTERVAL_MS))
         self._message = (
             f"Only the first {spec.max_frames} frames were taken — the frame count is "
             "one byte on the wire" if image.total > spec.max_frames else "")
@@ -127,18 +133,33 @@ class ScreenModel(QObject):
     def downloading(self):
         return self._download is not None
 
+    @Property(list, constant=True)
+    def stockEditions(self):
+        return [SKU_NAMES[sku] for sku in STOCK_TYPES]
+
+    @Property(int, notify=changed)
+    def stockIndex(self):
+        return STOCK_TYPES.index(self._download_type) if self._download_type in STOCK_TYPES else -1
+
+    @stockIndex.setter
+    def stockIndex(self, index):
+        if self.acceptsStock and not self._busy and not self.downloading and 0 <= index < len(STOCK_TYPES):
+            self._download_type = STOCK_TYPES[index]
+            self._notify()
+
     @Property(str, notify=changed)
     def stockDownloadHint(self):
-        image = screen_stock.IMAGES.get(self._device_type)
+        image = screen_stock.IMAGES.get(self._download_type)
         if image is None:
             return ""
         size = image.download_size / (1 << 20)
-        return f"{SKU_NAMES[self._device_type]} · {size:.1f} MiB. Check the preview before restoring."
+        kind = "Factory" if image == screen_stock.IMAGES.get(self._device_type) else "Custom"
+        return f"{SKU_NAMES[self._download_type]} · {size:.1f} MiB · {kind} animation"
 
     @Slot()
     def downloadStock(self):
         """Fetch using the CLI in a separate process. Only upload() can write to a pad."""
-        if self._device_type not in screen_stock.IMAGES or self._busy or self.downloading:
+        if self._download_type not in screen_stock.IMAGES or self._busy or self.downloading:
             return
         self.clear()
         process = QProcess(self)
@@ -146,7 +167,7 @@ class ScreenModel(QObject):
         process.finished.connect(self._download_finished)
         process.errorOccurred.connect(self._download_error)
         process.start(sys.executable, [os.path.join(ROOT, "tools", "flydigi-screen"),
-                                       "fetch-stock", str(self._device_type)])
+                                       "fetch-stock", str(self._download_type)])
         self._notify()
 
     def _download_error(self, error):
@@ -163,7 +184,7 @@ class ScreenModel(QObject):
             error = bytes(process.readAllStandardError()).decode(errors="replace").strip()
             self._file_error("Stock download failed. " + (error.splitlines()[-1] if error else process.errorString()))
             return
-        self._open_stock(str(screen_stock.path_for(self._device_type)), downloaded=True)
+        self._open_binary(str(screen_stock.path_for(self._download_type)), downloaded_for=self._download_type)
 
     def _cancel_download(self, *, wait=False):
         process, self._download = self._download, None
@@ -172,30 +193,20 @@ class ScreenModel(QObject):
             if wait:
                 process.waitForFinished(1000)
 
-    @Slot(QUrl, result=bool)
-    def openStock(self, url):
-        if not self.acceptsStock or self._busy or self.downloading:
-            return False
-        return self._open_stock(url.toLocalFile())
-
-    def _open_stock(self, path, *, downloaded=False):
+    def _open_binary(self, path, *, downloaded_for=None):
         spec = self.draft.panel
         try:
             with open(path, "rb") as stream:
                 data = stream.read(spec.max_frames * panel.FRAME_LEN + 1)
             if len(data) > spec.max_frames * panel.FRAME_LEN:
-                raise ValueError(f"Stock images can contain at most {spec.max_frames} frames.")
-            if downloaded:
-                # Check the bytes we actually preview, even if the cached file changed.
-                screen_stock.IMAGES[self._device_type].verify(data)
+                raise ValueError(f"Screen images can contain at most {spec.max_frames} frames.")
+            editions = screen_stock.matching_editions(data, downloaded_for=downloaded_for)
             frames = Picture(spec.driver, panel.split_frames(data)).frames
         except (OSError, ValueError, panel.ScreenError, OtaError) as exc:
             return self._file_error(str(exc))
-        self.draft.replace(path, stock_device_type=self._device_type)
+        self.draft.replace(path, stock_editions=editions)
         self._message = ""
-        # A stock rate of zero is a request to the controller, never a timer interval.
-        self.draft.interval = (screen_stock.WEB_INTERVAL_MS if downloaded and not self.fixedStockTiming
-                               else DEFAULT_INTERVAL_MS)
+        self.draft.interval = FACTORY_PREVIEW_MS if editions else DEFAULT_INTERVAL_MS
         self._reencode(encoded=frames)
         return True
 
@@ -205,7 +216,7 @@ class ScreenModel(QObject):
 
     @Slot(object)
     def _encoded(self, result: Encoded):
-        self.draft.publish(result.frames, result.previews)
+        self.draft.publish(result.frames, result.previews, result.sources)
         if result.error:
             self._message = f"Could not prepare screen image. {result.error}"
         self._notify()
@@ -268,9 +279,12 @@ class ScreenModel(QObject):
         """The file itself, for the stage to draw."""
         return self.draft.source_url
 
-    # The size the page must ask Qt to decode the same file at. **Not
-    # cosmetic**: the stage loads the picture a second time through QML, and
-    # `decode_limit` bounds only this model's copy.
+    @Property(list, notify=changed)
+    def sourceFrames(self):
+        """Uncropped PNGs for panel files that Qt cannot open directly."""
+        return self.draft.source_urls
+
+    # Limit the crop stage's second decode of ordinary images to the same size.
 
     @Property(int, notify=changed)
     def sourceWidth(self):
@@ -382,44 +396,37 @@ class ScreenModel(QObject):
 
     @Property(int, notify=changed)
     def interval(self):
-        return self.draft.interval
+        return FACTORY_PREVIEW_MS if self.stock else self.draft.interval
 
     @interval.setter
     def interval(self, value):
-        value = self.draft.panel.bound_interval(value)
-        if not self.fixedStockTiming and value != self.draft.interval:
-            self.draft.interval = value
+        if self.stock or self._busy:
+            return
+        rounded = editor_interval(value)
+        if rounded != self.draft.interval or rounded != value:
+            self.draft.interval = rounded
             self._notify()
 
-    @Property(int, notify=changed)
+    @Property(int, constant=True)
     def intervalMin(self):
-        return self.draft.panel.minimum_ms
+        return TICK_MS
 
-    @Property(int, notify=changed)
+    @Property(int, constant=True)
     def intervalMax(self):
-        return self.draft.panel.maximum_ms
+        return MAX_INTERVAL_MS
 
-    @Property(int, notify=changed)
+    @Property(int, constant=True)
     def intervalStep(self):
-        return self.draft.panel.step_ms
-
-    @Property(int, notify=changed)
-    def previewInterval(self):
-        if self.fixedStockTiming:
-            return DEFAULT_INTERVAL_MS
-        return self.draft.panel.preview_ms(self.draft.interval)
+        return TICK_MS
 
     @Property(bool, notify=changed)
     def stock(self):
-        return self.draft.stock
+        return (self._device_type in self.draft.stock_editions
+                and self.draft.frame.zoom == ZOOM_MIN and self.draft.frame.fit == FIT_FILL)
 
     @Property(bool, notify=changed)
     def acceptsStock(self):
         return self._device_type is not None
-
-    @Property(bool, notify=changed)
-    def fixedStockTiming(self):
-        return self.draft.stock_interval is not None
 
     @Property(bool, notify=changed)
     def idleSettings(self):
@@ -441,7 +448,7 @@ class ScreenModel(QObject):
     def fitMode(self, index):
         # Re-encoded straight away rather than on a settle: picking from a combo
         # box is one discrete act, so there is no gesture to wait for the end of.
-        if not self.draft.stock and self.draft.frame.set_fit(index):
+        if self.draft.images and self.draft.frame.set_fit(index):
             self._reencode()
 
     @Property(list, constant=True)
@@ -481,10 +488,8 @@ class ScreenModel(QObject):
         spec = self.draft.panel
         if spec.requires_report and not self._has_panel:
             return "This controller does not report a screen."
-        if self.draft.stock and self.draft.frames and not self.draft.preview_urls:
-            return "Could not preview the stock image. Check the cache directory and try again."
-        if self.draft.stock and self.draft.stock_device_type != self._device_type:
-            return "Choose the stock file for the selected controller edition."
+        if not self.draft.source_url and self.draft.frames and not self.draft.preview_urls:
+            return "Could not preview the screen image. Check the cache directory and try again."
         if len(self.draft.frames) > spec.max_frames:
             return spec.overflow_error
         if self.draft.frames and not self._busy and not self.wired:
@@ -549,9 +554,8 @@ class ScreenModel(QObject):
         self._busy = True
         self._done = self._total = 0
         self._notify()
-        fixed = self.draft.stock_interval
-        interval = self.draft.interval if fixed is None else fixed
-        self.uploadRequested.emit(list(self.draft.frames), interval, self.draft.stock)
+        interval = self.draft.panel.stock_interval_ms if self.stock else self.draft.interval
+        self.uploadRequested.emit(list(self.draft.frames), interval, self.stock)
 
     @Slot(bool)
     def setAlwaysOn(self, value):
@@ -567,7 +571,7 @@ class ScreenModel(QObject):
         """Discard the previous pad's read-back, retaining the prepared image."""
         self._cancel_download()
         self._connection = ""
-        self._device_type = None
+        self._device_type = self._download_type = None
         self._has_panel = False
         self._always_on = self._status_bar = self._supported = self._loaded = False
         self._notify()
@@ -584,6 +588,7 @@ class ScreenModel(QObject):
                 self._connection, self.draft.panel, self._has_panel, self._device_type):
             if self._device_type != device_type:
                 self._cancel_download()
+                self._download_type = device_type
             self._device_type = device_type
             self._has_panel = reported
             self.draft.select_panel(spec)

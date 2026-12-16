@@ -13,7 +13,6 @@ import subprocess
 from . import games
 from .codecs.panel import FRAME_LEN
 
-WEB_INTERVAL_MS = 40  # Apex 6 web editor stock restores, December 2026
 WEB = "https://space_station.flydigi.com/assets/"
 INSTALLER = ("https://tencent-android.cdn.flydigi.com/PC/SpaceStation4.0/"
              "Flydigi%20Space%20Station_setup_4.2.3.1.exe")
@@ -39,10 +38,6 @@ class StockImage:
     def download_size(self) -> int:
         return self.size if isinstance(self.source, str) else PREFIX_SIZE
 
-    def verify(self, data: bytes) -> None:
-        if len(data) != self.size or hashlib.sha256(data).hexdigest() != self.sha256:
-            raise ValueError("Flydigi stock image failed size or SHA-256 verification.")
-
 
 # The standard Apex 5 Windows resource matches the standard Apex 6 web asset.
 _STANDARD = StockImage(137, "f755eb27942f028ac1d4b52d300005282f253768278718cc1be3e563d7178b3e",
@@ -61,6 +56,16 @@ IMAGES = {
     153: StockImage(109, "ef514d3cea9a220e9baae5a1eb3296870964aa057172d87890102baecdb59034",
                     "default_screen_image_153-jnkQHoFE.bin"),
 }
+
+
+def matching_editions(data: bytes, *, downloaded_for: int | None = None) -> tuple[int, ...]:
+    """A .bin has no edition metadata. Several editions share the same bytes."""
+    digest = hashlib.sha256(data).hexdigest()
+    matches = tuple(sku for sku, image in IMAGES.items()
+                    if image.size == len(data) and image.sha256 == digest)
+    if downloaded_for is not None and downloaded_for not in matches:
+        raise ValueError("Flydigi stock image failed size or SHA-256 verification.")
+    return matches
 
 
 def path_for(device_type: int) -> Path:
@@ -105,7 +110,7 @@ def fetch(device_type: int) -> Path:
         data = _download(WEB + image.source, image.size)
     else:
         data = _from_installer(image.source, image.size)
-    image.verify(data)
+    matching_editions(data, downloaded_for=device_type)
     path = path_for(device_type)
     games.write_download(path, data)
     return path

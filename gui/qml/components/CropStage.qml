@@ -38,6 +38,8 @@ ColumnLayout {
     // current frame means different things on the two pages — the dock's is an
     // offset into a trimmed range and the screen's is not.
     property int currentFrame: 0
+    // A pre-encoded LCD animation supplies individual decoded source frames.
+    property string frameSource: ""
     // How wide the stage is allowed to get in real pixels. Defaults to one
     // stage unit per pixel, which is what the dock wants; a smaller window in
     // model coordinates passes something larger and gets a sharper scale-up,
@@ -68,7 +70,7 @@ ColumnLayout {
         // zoom while the export honours both, which is worth not reproducing.
         AnimatedImage {
             objectName: root.prefix + "CropImage"
-            source: root.frame.imageSource
+            source: root.frameSource || root.frame.imageSource
             // The same bound the model decodes at, and no frame cache. This
             // item loads the file a second time, through QMovie, and a preview
             // timer walks the whole animation — so by default it quietly builds
@@ -106,7 +108,7 @@ ColumnLayout {
             sourceSize: Qt.size(root.frame.sourceWidth, root.frame.sourceHeight)
             cache: false
             paused: true
-            currentFrame: root.currentFrame
+            currentFrame: root.frameSource ? 0 : root.currentFrame
             // Paired with `QImageReader.setAutoTransform` in the model. Without
             // both, a photo carrying an EXIF rotation is framed one way up and
             // sampled the other.

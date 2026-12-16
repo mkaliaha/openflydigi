@@ -119,12 +119,12 @@ it. OpenFlydigi ships no Flydigi artwork. Downloading and previewing an
 animation leave the controller untouched.
 
 1. Select the wired controller and open **Screen**.
-2. Choose **Download stock from Flydigi**. The app selects the edition,
-   checks the download’s SHA-256 and opens the preview. If you already
-   have the matching `.bin`, use **Choose stock file…** instead.
+2. **Animation to download** defaults to your edition. Choose **Download
+   stock from Flydigi** to verify and open it in the editor. If you already
+   have the matching `.bin`, open it with **Choose picture…**.
 3. Check the preview and choose **Restore stock image**. The app sends the
    original frames with [Space Station’s restore flag and raw rate of zero](../../PROTOCOL.md#apex-5-stock-animation-timing).
-   The preview uses 100 ms per frame. Actual playback speed with the stock
+   The preview uses 40 ms per frame. Actual playback speed with the stock
    rate has yet to be measured.
 
 Downloads use `curl` and save only the verified `.bin` in
@@ -146,8 +146,22 @@ For the five special editions, OpenFlydigi requests the first 28 MiB of
 and extracts the selected animation in memory on Linux. It never runs the
 installer. If you have Space Station on Windows, you can also copy
 `Configs/Controller/k5/default/default_screen_image_<deviceType>.bin`
-from its installation directory. The local picker checks frame format.
-Choose the right edition yourself because the file contains no edition ID.
+from its installation directory.
+
+### Use another edition’s animation
+
+Select any Apex 5 or Apex 6 edition under **Animation to download**, or
+open a local `.bin` with **Choose picture…**. Both routes use the same
+editor. A `.bin` contains only frames. OpenFlydigi compares its size and
+SHA-256 with known factory images for the connected controller. Renaming a
+file has no effect. The standard Apex 5, Apex 6 and Apex 6 Pro share one
+factory image.
+
+A matching image at the original framing shows **Factory timing**.
+Another edition’s artwork, an unknown valid file or a changed crop is a
+custom animation. Set the interval and click **Send to the pad**. Returning
+to **Fill the screen** at minimum zoom restores factory timing for a
+matching file.
 
 ### Restore from the CLI
 
@@ -182,15 +196,20 @@ For [recovery](#safety-requirements), retain both flags and replace
 Preview shows the encoded frames. Wait for the crop and preview to finish
 before sending. **Uploads cannot be cancelled once started.**
 
-| Screen | Estimated upload time before final synchronization | Custom image interval |
-|---|---|---|
-| Apex 5 | 5.5 seconds plus 0.8 seconds per frame | 10–2550 ms |
-| Apex 6 and Pro | 5.5 seconds plus 1.75 seconds per frame, based on the Pro | 1–2500 ms |
+For custom animations, both models use **10–2500 ms per frame** in
+10 ms steps. The editor shows the equivalent FPS. Preview and upload
+use the same rounded interval. Halfway values round up, so 25 ms becomes
+30 ms. The longest GIF frame delay sets the initial interval. Known
+Flydigi animations start at 40 ms and files without timing information
+otherwise start at 100 ms.
 
-The estimates assume a normal USB handover. Preview and serial upload
-round positive intervals to the nearest 10 ms, with a minimum of 10 ms.
-Halfway values round up, so 25 ms becomes 30 ms. The Apex 5 CLI clamps
-positive values to its range. Apex 6 rejects values outside its range.
+| Screen | Estimated upload time before final synchronization |
+|---|---|
+| Apex 5 | 5.5 seconds plus 0.8 seconds per frame |
+| Apex 6 and Pro | 5.5 seconds plus 1.75 seconds per frame, based on the Pro |
+
+The estimates assume a normal USB handover. Playback speed does not
+change upload time.
 
 ## HID picture family
 
