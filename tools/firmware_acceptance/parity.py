@@ -64,8 +64,8 @@ class _Pair:
         return storage
 
     def drain(self):
-        self.chip.call(0x1c7c8 if self.pro else 0x22108)
-        self.chip.call(0x1d600 if self.pro else 0x22e34)
+        self.chip.call(self.chip.switch_task)
+        self.chip.call(self.chip.save_task)
         self.pad.run_tasks()
         return self.store
 

@@ -77,7 +77,9 @@ check covers the other three blocks. A failed final check requires a
 reload and never repeats the restore. In the [desktop tests](../../tests/test_gpa6_desktop_gui.py),
 restoring a 46-byte mapping takes 20 requests on Apex 6 and Pro.
 The 182-byte Vader mapping takes 29. Restoring just the sleep timer
-from a full backup takes 15 on all three.
+from a full backup takes 15 on all three. The [firmware acceptance run](testing.md#desktop-jobs-on-firmware)
+also covers a base board advertising XMUL 1.10. Its 50-byte conversion
+requires one additional upload chunk, for 21 requests.
 
 ## Device settings
 

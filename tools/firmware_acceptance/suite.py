@@ -49,7 +49,7 @@ def run(directory):
     except ImportError as exc:
         raise SystemExit("Install Unicorn in the local test environment. See docs/development/testing.md") from exc
     sys.addaudithook(offline)
-    from firmware_acceptance import apex, apex5, apex5_effects, legacy, gpa6_profiles, parity, receiver
+    from firmware_acceptance import apex, apex5, apex5_effects, desktop, gpa6_profiles, legacy, parity, receiver
     from firmware_acceptance.vader import Firmware
 
     print(f"Verified all {len(images)} main images. Unicorn {unicorn.__version__}")
@@ -65,13 +65,15 @@ def run(directory):
     passed.append(contract.APEX_CASE)
     gpa6_profiles.run(directory / APEX.name, directory / VADER.name)
     passed.append(contract.PROFILE_CASE)
+    counts = desktop.run(directory / APEX.name, directory / VADER.name)
+    passed.append(contract.DESKTOP_CASE)
     replay = runpy.run_path(str(ROOT / "tools/replay-vader5"))
     replay["run_checks"](Firmware(directory / VADER.name), directory / APEX.name)
     passed.append(contract.NATIVE_CASE)
     parity.run(directory / APEX.name, directory / VADER.name)
     passed.append(contract.PARITY_CASE)
     return {"schema": 1, "python": sys.version.split()[0], "unicorn": unicorn.__version__,
-            "images": images, "passed": passed, "physical_hardware": False}
+            "images": images, "passed": passed, "physical_hardware": False, "desktop_requests": counts}
 
 
 if __name__ == "__main__":
