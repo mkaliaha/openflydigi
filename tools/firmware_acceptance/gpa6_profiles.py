@@ -18,7 +18,7 @@ from unicorn import UC_HOOK_CODE
 from unicorn import arm_const as arm
 
 from flydigi import gpa6
-from flydigi.application.gpa6_profiles import EditorWrite
+from flydigi.application.gpa6_profiles import EditorWrite, FactoryReset
 from flydigi.application.restore import preview
 from flydigi.application.settings import SettingChange, set_setting
 from flydigi.codecs.gpa6 import blocks, feedback, profile
@@ -42,7 +42,7 @@ class ApexProfiles(ApexLoader):
     path = "mock:apex-pro-9086"
     dialect = "gpa6"
     handlers = {0xa0: 0x1990c, 0xa1: 0x184b8, 0xa2: 0x184c4, 0xa3: 0x18ab0,
-                0xa4: 0x18584, 0xa7: 0x182f0, 0x53: 0x18fb8}
+                0xa4: 0x18584, 0xa7: 0x182f0, 0xaf: 0x18290, 0x53: 0x18fb8}
 
     def __init__(self, path):
         super().__init__(path)
@@ -520,6 +520,24 @@ def _motor_records(chip, *, linear):
         assert linear and p.read_ram(6) == before[:55] + bytes.fromhex("02400240") + before[59:]
 
 
+def _factory_reset_ack(chip):
+    """Run the actual AF handler. Stop before advancing the queued reset."""
+    protocol = chip.boot()
+    pad = (Apex6 if isinstance(chip, ApexProfiles) else Gpa6Vader5)(chip, protocol.uid())
+    protocol.set_global(32, bytes([31]))
+    before = pad.read(verify_global=True).freeze()
+    review = FactoryReset.review(pad.driver, before)
+    copies, sent = [], Event()
+    with patch.object(chip, "store", _Storage(chip.store)), patch.object(chip, "send", wraps=chip.send) as send:
+        pad.factory_reset(review, publish_recovery=copies.append, check_cancelled=lambda: None, dispatched=sent)
+        writes = [call.args[0] for call in send.call_args_list if call.args[0][3] not in (1, 4, 7, 0xa1, 0xa3)]
+        assert sent.is_set() and writes == [bytes.fromhex("00 5a a5 af 03 ff") + bytes(26) + b"\xb1"]
+        copy, = copies
+        assert copy.freeze().same_baseline(before)
+        assert not chip.store.writes and pad.read().freeze().same_baseline(before)
+    print(type(chip).__name__, "AF FF acknowledged once, storage and unsaved RAM still unchanged")
+
+
 def run(apex, vader):
     _exercise(ApexProfiles(apex), switch_task=0x1c7c8, save_task=0x1d600,
               index_key=21, global_key=31, mapping_key=lambda n: 3 + n,
@@ -531,6 +549,7 @@ def run(apex, vader):
         _restore_scopes(chip)
         _abort(chip)
         settings(chip)
+        _factory_reset_ack(chip)
     _motor_records(ApexProfiles(apex), linear=True)
     _motor_records(Firmware(vader), linear=False)
     print("Both stored the scene record. Only Pro accepted the linear grip streaming command.")

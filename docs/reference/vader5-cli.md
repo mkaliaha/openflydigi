@@ -24,13 +24,19 @@ includes the raw mapping and its macros, lighting, motors and **global
 settings shared by all slots**. It captures RAM, including pending edits.
 Only the explicit `slot` command switches profiles. A switch can save pending changes.
 
-Use `--from-slot 1..4` to verify the active slot. Every controller change
+Use `--from-slot 1..4` to verify the active slot. Each profile or setting change
 requires this guard, `--device` and `--yes` (or `--experimental`). Put
 `--device` before the command and the guard and consent after it. Spell
 consent flags in full. For compatibility, `apply`, `save` and `restore`
 accept `--slot` as a one-based alias. Specify the guard and optional
 recovery path only once each. The older [Apex restore
 option](apex6-cli.md#back-up-and-restore) uses zero-based `--slot`.
+
+[Factory Reset](../guides/controllers.md#gpa6-factory-reset) erases all
+four profiles, settings, user calibration and pairing. It has no slot
+argument. Run `tools/flydigi-vader5 --device "$selector" factory-reset`
+and check the warning before typing `RESET`. The automatic backup covers
+only the running profile and global settings.
 
 Keep backups private. They contain the full controller ID. Full restore requires
 the same controller, firmware, formats and active slot. The tool checks the

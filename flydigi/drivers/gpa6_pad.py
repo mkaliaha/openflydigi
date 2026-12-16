@@ -9,7 +9,7 @@ from threading import Event
 from typing import Any, Callable, Generic, TypeVar, final
 
 from .. import gpa6, identity
-from ..application.gpa6_profiles import BatchWrite, EditorWrite, plan_active, plan_switch
+from ..application.gpa6_profiles import BatchWrite, EditorWrite, FactoryReset, plan_active, plan_switch
 from ..application.restore import Preview
 from ..application.settings import SettingChange, plan_settings
 from ..codecs.gpa6 import rules
@@ -17,7 +17,7 @@ from ..codecs.gpa6.profiles import Gpa6Config
 from ..domain.devices import Driver, Operation
 from ..domain.gpa6_profile import Package, Plan, RestoreScope, Snapshot
 from . import gpa6_write
-from .gpa6_capture import Capture, active_state, checked_global, ram, source, verified_uid
+from .gpa6_capture import Capture, ReadOnly, active_state, checked_global, ram, source, verified_uid
 from .gpa6_editor import Gpa6Editor
 
 C = TypeVar("C", bound=Gpa6Config)
@@ -27,6 +27,20 @@ Check = Callable[[], None]
 def switch_rejected(error: BaseException) -> bool:
     """Only a refusal of selection itself proves the outgoing slot stayed active."""
     return isinstance(error, gpa6.CommandRejected) and error.command == 0xa2
+
+
+class _OneShot(ReadOnly):
+    """Allow one exact switch or reset report in addition to diagnostic reads."""
+
+    def __init__(self, ctrl: Any, frame: bytes) -> None:
+        super().__init__(ctrl)
+        self._allowed: bytes | None = self.report_layout.wrap(frame)
+
+    def send(self, report: bytes, wait: float, until: Any = None) -> list[bytes]:
+        if report != self._allowed:
+            return super().send(report, wait, until)
+        self._allowed = None
+        return self._send(report, wait=wait, until=until)
 
 
 class _Selection(gpa6.Protocol):
@@ -80,15 +94,15 @@ class Gpa6Pad(ABC, Generic[C]):
         self.ctrl = ctrl
         self.uid = uid
 
-    @abstractmethod
-    def _status_reader(self) -> gpa6.Protocol:
-        """Qualify the model's passive reader under the current claim."""
+    @property
+    def reader(self) -> gpa6.Protocol:
+        return gpa6.Protocol(ReadOnly(self.ctrl))
 
     @final
     def status(self) -> tuple[int, ...]:
         """Observe A1 without selecting a slot or fetching the profile."""
         with self.ctrl.claim(timeout=0):
-            protocol = self._status_reader()
+            protocol = self.reader
             state = protocol.config_state()
             # A receiver can keep its handle while a peer takes over.
             if verified_uid(protocol, self.driver) != self.uid:
@@ -113,9 +127,31 @@ class Gpa6Pad(ABC, Generic[C]):
         if baseline is not None and baseline.uid != self.uid:
             raise identity.WrongDevice("Selected controller differs from the reviewed profile")
 
-    @abstractmethod
-    def _selection_transport(self, destination: int) -> Any:
-        """Grant access to the selected transport for one explicit switch."""
+    @final
+    def factory_reset(self, review: FactoryReset, *, publish_recovery: Callable[[C], object],
+                      check_cancelled: Check, dispatched: Event) -> None:
+        """Issue AF FF once. Its reply precedes storage changes and restart."""
+        baseline = review.baseline
+        if baseline.uid != self.uid:
+            raise identity.WrongDevice("Factory Reset was reviewed on another controller")
+        with self.ctrl.claim(timeout=0):
+            check_cancelled()
+            capture = self.snapshot(operation=Operation.FACTORY_RESET)
+            before = self.from_snapshot(capture)
+            if not before.freeze().same_baseline(baseline):
+                raise gpa6.ReloadRequired("Controller or profile changed. Review Factory Reset again.")
+            publish_recovery(before)
+            # File I/O can outlive a wireless peer. The second capture ends
+            # with a build check and a full wire UUID on this same claim.
+            fresh = self.snapshot(operation=Operation.FACTORY_RESET)
+            if (active_state(fresh) != active_state(capture)
+                    or not self.from_snapshot(fresh).freeze().same_baseline(baseline)):
+                raise gpa6.ReloadRequired("Configuration changed during backup. Review Factory Reset again.")
+            protocol = gpa6.Protocol(_OneShot(self.ctrl, gpa6.frame(0xaf, b"\xff")))
+            check_cancelled()
+            dispatched.set()
+            if protocol.ask(0xaf, 1, b"\xff") != b"\0":
+                raise gpa6.ProtocolError("Unexpected Factory Reset reply")
 
     @abstractmethod
     def _editor(self, *, check_cancelled: Check | None, dispatched: Event | None) -> Gpa6Editor:
@@ -240,7 +276,8 @@ class Gpa6Pad(ABC, Generic[C]):
                     or original != checked_global(fresh) or active_state(capture) != active_state(fresh)):
                 raise gpa6.ReloadRequired("Configuration changed after recovery backup")
 
-            protocol = _Selection(self._selection_transport(slot), fresh, check_cancelled, dispatched)
+            transport = _OneShot(self.ctrl, gpa6.frame(0xa2, bytes([slot])))
+            protocol = _Selection(transport, fresh, check_cancelled, dispatched)
             outgoing = capture["active_slot"]
             try:
                 ack = protocol.select_slot(slot, previous=outgoing)

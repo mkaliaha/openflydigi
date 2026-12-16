@@ -5,17 +5,36 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Any, Callable, NamedTuple
+from typing import Any, NamedTuple
 
 from .. import gpa6, identity
 from ..codecs.gpa6 import inspection, rules
 from ..codecs.gpa6.blocks import RAM_BLOCKS, global_config, mapping_header
+from ..domain import builds
 from ..domain.devices import Driver, Operation, valid_uid
 from . import bus
 from .targets import verified_target
 
 Capture = dict[str, Any]
 Blocks = dict[int, bytes]
+
+
+class ReadOnly:
+    """Expose only GPA6 diagnostic reads on an already selected transport."""
+
+    dialect = "gpa6"
+
+    def __init__(self, ctrl: Any) -> None:
+        if getattr(ctrl, "dialect", None) != "gpa6":
+            raise identity.WrongDevice("Expected a GPA6 report layout")
+        self.claim = ctrl.claim
+        self.report_layout = ctrl.report_layout
+        self._send = ctrl.send
+
+    def send(self, report: bytes, wait: float, until: Any = None) -> list[bytes]:
+        if report[3] not in (1, 4, 7, 0xa1, 0xa3):
+            raise gpa6.ProtocolError("GPA6 reader only allows diagnostic reads")
+        return self._send(report, wait=wait, until=until)
 
 
 def verified_uid(protocol: gpa6.Protocol, driver: Driver, expected_uid: str | None = None) -> str:
@@ -36,17 +55,46 @@ class Reader(NamedTuple):
     versions: tuple[int, int, int]
 
 
-def read(ctrl: Any, qualify: Callable[[Any, str | None], Reader], *, expected_uid: str | None,
-         driver: Driver, schema: str, recheck_info: bool = True, operation: Operation | None = None) -> Capture:
+def qualify(ctrl: Any, driver: Driver, *, expected_uid: str | None = None,
+            found: dict[str, Any] | None = None, confirm_build: bool = False) -> Reader:
+    """Bind the full wire UUID and format versions to one read-only GPA6 handle.
+
+    Only discovery can supply command 1 from the same claim. A new handle
+    starts with its own identification, even if the path did not change.
+    """
+    transport = ReadOnly(ctrl)
+    if found is None:
+        found = identity.identify(transport)
+    info = found["info"]
+    build = None
+    if driver is Driver.VADER5:
+        build = builds.vader_for(info["device_type"], info["firmware"][0], info["features_raw"])
+        if build is None:
+            raise identity.WrongDevice("Vader 5 Pro GPA6 requires a qualified controller build")
+    elif driver is not Driver.APEX6 or found["code"] != "k6":
+        raise identity.WrongDevice("Expected an Apex 6 controller")
+    protocol = gpa6.Protocol(transport)
+    uid = verified_uid(protocol, driver, expected_uid)
+    if confirm_build:
+        current = protocol.info()
+        if any(current[key] != info[key] for key in ("device_type", "firmware", "features_raw")):
+            raise identity.WrongDevice("Controller or firmware changed before snapshot")
+        found = dict(found, info=current)
+    versions = protocol.versions()
+    if build is not None and versions != build.versions:
+        raise gpa6.ReloadRequired(f"unsupported Vader 5 Pro GPA6 formats {versions}")
+    return Reader(protocol, uid, found, versions)
+
+
+def read(ctrl: Any, *, expected_uid: str | None, driver: Driver, schema: str,
+         recheck_info: bool = True, operation: Operation | None = None) -> Capture:
     if operation is not None and (expected_uid is None or not valid_uid(expected_uid, driver)):
         raise identity.WrongDevice("Expected a full device identity")
     with ctrl.claim(timeout=0):
-        reader = qualify(ctrl, expected_uid)
+        reader = qualify(ctrl, driver, expected_uid=expected_uid, confirm_build=True)
         if operation is not None and expected_uid is not None:
             verified_target(ctrl, reader.found, reader.uid, driver=driver, expected_uid=expected_uid,
                             operation=operation, versions=reader.versions)
-        elif expected_uid is not None and reader.uid != expected_uid:
-            raise identity.WrongDevice("Selected controller UUID changed before snapshot")
         capture = _read_snapshot(reader, schema, recheck_info)
         capture["mock"] = bus.is_mock(getattr(ctrl, "path", ""))
         return capture

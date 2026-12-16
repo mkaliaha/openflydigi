@@ -77,7 +77,7 @@ class ActiveLightingTests(MockBusTests):
             pad.history.clear()
             app.selection.poll_pad()
             until(lambda: not editor._checking and not editor.busy)
-            self.assertEqual([cmd for cmd, _ in pad.history], [1, 4, 7, 0xa1, 4])
+            self.assertEqual([cmd for cmd, _ in pad.history], [0xa1, 4])
             editor.setLight("mode", 1)
             editor.writeLighting(editor.revision, True)
             until(lambda: not editor.busy)

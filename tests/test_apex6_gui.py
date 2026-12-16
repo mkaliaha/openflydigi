@@ -1553,7 +1553,7 @@ class VaderGpa6Tests(MockBusTests):
         macros.newId = 7
         before = editor.gpa6Config.blocks()
         pair = [dict(key="x", delay=0, event=1), dict(key="x", delay=50, event=0)]
-        with patch("flydigi.vader5_live.record", return_value=pair) as capture:
+        with patch("flydigi.drivers.gpa6_live.record", return_value=pair) as capture:
             editor.startLive(editor.revision, "record")
             self.assertFalse(editor.busy)
             self.assertIn("already used", editor.message)
@@ -1573,7 +1573,7 @@ class VaderGpa6Tests(MockBusTests):
         self.open_editor()
         editor = self.editor
         steps = [dict(key="a", delay=0, event=1), dict(key="a", delay=20, event=0)]
-        with patch("flydigi.vader5_live.record", return_value=steps):
+        with patch("flydigi.drivers.gpa6_live.record", return_value=steps):
             editor.startLive(editor.revision, "record")
             until(lambda: not editor.busy)
         self.assertIn("Review the recorded draft", editor.message)
@@ -1587,7 +1587,7 @@ class VaderGpa6Tests(MockBusTests):
         before = editor.gpa6Config.blocks()
         pair = [dict(key="x", delay=0, event=1), dict(key="x", delay=50, event=0)]
         for steps in ([], pair * 17, [dict(key="home", delay=0, event=1)]):
-            with self.subTest(steps=len(steps)), patch("flydigi.vader5_live.record", return_value=steps):
+            with self.subTest(steps=len(steps)), patch("flydigi.drivers.gpa6_live.record", return_value=steps):
                 editor.startLive(editor.revision, "record")
                 until(lambda: not editor.busy)
                 self.assertFalse(editor.dirty)
@@ -1608,7 +1608,7 @@ class VaderGpa6Tests(MockBusTests):
 
         states = []
         editor.changed.connect(lambda: states.append(editor.recording))
-        with patch("flydigi.vader5_live.record", side_effect=delayed):
+        with patch("flydigi.drivers.gpa6_live.record", side_effect=delayed):
             editor.startLive(editor.revision, "record")
             request = editor._pending
             until(started.is_set)
@@ -1632,7 +1632,9 @@ class VaderGpa6Tests(MockBusTests):
         started = threading.Event()
         stopped = threading.Event()
 
-        def run(ctrl, *, expected_uid, expected_slot, stop, ready=None):
+        def run(ctrl, *, driver, expected_uid, expected_slot, stop, seconds, ready=None):
+            self.assertEqual(driver, editor.gpa6Controller.driver)
+            self.assertEqual(seconds, 30)
             self.assertIs(ctrl, self.vader)
             self.assertEqual((expected_uid, expected_slot), (self.vader.uid, 2))
             if ready:
@@ -1642,7 +1644,7 @@ class VaderGpa6Tests(MockBusTests):
             stopped.set()
             return steps
 
-        with patch("flydigi.vader5_live.record", side_effect=run):
+        with patch("flydigi.drivers.gpa6_live.record", side_effect=run):
             editor.startLive(editor.revision, "record")
             until(lambda: started.is_set() and editor.recording)
             self.assertEqual(editor.liveAction, "record")
@@ -1660,7 +1662,14 @@ class VaderGpa6Tests(MockBusTests):
             self.assertEqual(editor.gpa6Config.mapping.macros()[0]["steps"], steps)
         started.clear()
         stopped.clear()
-        with patch("flydigi.vader5_live.test_vibration", side_effect=run):
+        def vibrate(pad, *, expected_slot, stop):
+            self.assertIs(pad.ctrl, self.vader)
+            self.assertEqual((pad.uid, expected_slot), (self.vader.uid, 2))
+            started.set()
+            self.assertTrue(stop.wait(4))
+            stopped.set()
+
+        with patch("flydigi.drivers.feedback.test_vibration", side_effect=vibrate):
             editor.startLive(editor.revision, "vibration")
             until(started.is_set)
             self.picker.select(0)
@@ -1770,7 +1779,8 @@ class VaderGpa6Tests(MockBusTests):
         self.assertFalse(self.output.exists())
         self.picker.devicesReceived(list(reversed(devices)))
         self.assertIs(self.picker.current_driver, Driver.VADER5)
-        self.assertEqual(self.app.thread.worker.executor._selector, "")
+        until(lambda: not self.app.selection.pending_selections)
+        self.assertEqual(self.app.thread.worker.executor._selector, "uid:" + self.vader.uid)
         self.assertEqual({cmd for cmd, _ in self.vader.history}, {1, 4, 7})
 
     def test_dialog_cannot_follow_a_reused_node(self):
@@ -2104,7 +2114,9 @@ class PickerStartupTests(MockBusTests):
             # The resolved node now opens the other pad of the same model.
             return {**entry, "path": first.path}
 
-        with patch.object(registry, "find", side_effect=reused_node):
+        swapped = (patch.object(registry.bus, "open_pad", return_value=first) if code == "k6"
+                   else patch.object(registry, "find", side_effect=reused_node))
+        with swapped:
             self.app.devices.select(1)
             until(lambda: "changed while opening" in self.app.device.error)
             self.assertEqual(self.app.devices.pad, "uid:" + second.uid)
@@ -2333,7 +2345,10 @@ class DesktopBacklogTests(MockBusTests):
             until(started.is_set)
             self.app.stopVibrationTest()
             until(lambda: not self.app.vibrationTesting)
-            test.assert_called_once_with(self.pad, expected_uid=self.pad.uid, expected_slot=self.pad.slot, stop=stop)
+            bound = test.call_args.args[0]
+            self.assertIs(bound.ctrl, self.pad)
+            self.assertEqual(bound.uid, self.pad.uid)
+            test.assert_called_once_with(bound, expected_slot=self.pad.slot, stop=stop)
             test.return_value.__exit__.assert_called_once()
 
 
@@ -3612,17 +3627,17 @@ class FoundationTests(unittest.TestCase):
 
     def test_delayed_status_preserves_edits_made_after_refresh_request(self):
         # Delay the authoritative read after submission to either refresh path.
-        backend = self.worker.executor._apex6_backend
-        refresh = backend.pad.read
+        refresh = apex_profiles.Apex6.read
         entered, release = threading.Event(), threading.Event()
 
-        def paused(**options):
+        def paused(pad, **options):
+            self.assertIs(pad.ctrl, self.pad)
             entered.set()
             release.wait(4)
-            return refresh(**options)
+            return refresh(pad, **options)
 
         for automatic in (True, False):
-            with self.subTest(automatic=automatic), patch.object(backend.pad, "read", paused):
+            with self.subTest(automatic=automatic), patch.object(apex_profiles.Apex6, "read", paused):
                 entered.clear()
                 release.clear()
                 try:
@@ -3707,14 +3722,14 @@ class FoundationTests(unittest.TestCase):
         self.pad.configs[3][4] = blocks.encode_lighting({
             "base": {"mode": 4, "config": {"brightness": 27, "speed": 50}},
             "vibration": False})
-        backend = self.worker.executor._apex6_backend
-        read = backend.pad.read
+        read = apex_profiles.Apex6.read
 
-        def switch_after_status(**options):
+        def switch_after_status(pad, **options):
+            self.assertIs(pad.ctrl, self.pad)
             self.pad.change_profile(3)
-            return read(**options)
+            return read(pad, **options)
 
-        with patch.object(backend.pad, "read", side_effect=switch_after_status):
+        with patch.object(apex_profiles.Apex6, "read", switch_after_status):
             self.pad.history.clear()
             self.app.editing.read_the_rest(keep_edits=True)
             until(lambda: self.app.lighting.brightness == 27 or

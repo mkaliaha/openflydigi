@@ -120,8 +120,10 @@ any conversion and playback warnings before restoring. A switch or restore
 that changes the pad creates a verified [recovery copy](controllers.md#gpa6-recovery-files).
 Library restores leave global settings unchanged.
 
-On-device renaming, factory reset and copying to the Switch profile are
-unavailable. [Two-pad tests](../research/apex6.md#two-pad-desktop-acceptance)
+[Device → Factory Reset…](controllers.md#gpa6-factory-reset)
+resets the entire controller. Back up each profile you want to keep first.
+On-device renaming and copying to the Switch profile are unavailable.
+[Two-pad tests](../research/apex6.md#two-pad-desktop-acceptance)
 cover selection, reconnects, slot changes and lighting on an Apex 5 and a Pro.
 
 ## Apex 6 Pro firmware 9.0.8.6

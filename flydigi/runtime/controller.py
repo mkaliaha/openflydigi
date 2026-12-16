@@ -9,11 +9,11 @@ from threading import Event
 from typing import Any, Callable
 
 from .. import device, identity, registry
-from ..domain.devices import Connection, Driver, selected_driver, valid_uid
+from ..domain.devices import Driver, Operation, ResolvedTarget, selected_driver, valid_uid
+from ..drivers import access, bus
 from ..drivers.apex_profiles import Apex6
 from ..drivers.legacy_sessions import LegacyProfiles
 from . import gpa6_jobs as jobs
-from .gpa6_sessions import ApexSession
 
 
 def matches_uid(selector: str, uid: str) -> bool:
@@ -36,9 +36,9 @@ class Binding:
     uid: str
 
     def __post_init__(self) -> None:
-        if (self.driver.connection is not Connection.SELECTION
-                or self.driver is not selected_driver(self.code)
-                or not valid_uid(self.uid, self.driver)):
+        expected = (Driver.VADER5 if self.code == "f5" and getattr(self.ctrl, "dialect", "") == "gpa6"
+                    else selected_driver(self.code))
+        if self.driver is not expected or not valid_uid(self.uid, self.driver):
             raise identity.WrongDevice("Invalid selected controller identity")
         self.check(self.ctrl, self.code, self.uid)
 
@@ -50,7 +50,7 @@ class Binding:
 
     def legacy(self) -> Any:
         if self.driver is not Driver.LEGACY:
-            raise identity.WrongDevice("This editor is not yet available for Apex 6")
+            raise identity.WrongDevice("This editor requires a legacy controller")
         return self.ctrl
 
     def require_editor(self, uid: str) -> None:
@@ -71,11 +71,23 @@ class Binding:
         return self.uid
 
 
-def open_selected(selector: str, *, skip_busy: bool) -> Binding:
+def open_selected(selector: str, *, skip_busy: bool, selected: ResolvedTarget | None = None) -> Binding:
     try:
         uid = require_selection(selector)
     except ValueError as exc:
         raise device.DeviceNotFound("No controller selected") from exc
+    if selected is not None and selected.driver in (Driver.APEX6, Driver.VADER5):
+        if selected.uid != uid:
+            raise identity.WrongDevice("Selected controller changed before opening")
+        ctrl = bus.open_gpa6_pad(selected.observation.path)
+        try:
+            with ctrl.claim(timeout=0 if skip_busy else device.CLAIM_TIMEOUT):
+                verified = access.verify_handle(ctrl, expected_uid=uid, driver=selected.driver,
+                                                operation=Operation.CONNECT)
+            return Binding(ctrl, verified.driver, verified.observation.code or "", verified.uid)
+        except BaseException:
+            ctrl.close()
+            raise
     ctrl, target = registry.open_identified_pad(
         selector, *identity.SUPPORTED, "k6", expected_uid=uid, skip_busy=skip_busy)
     try:
@@ -114,7 +126,7 @@ class GameBinding:
 
 def vibrate(pad: Apex6, slot: int, stop: Event) -> None:
     request = jobs.Gpa6Request(pad.driver, pad.uid, jobs.Vibration(slot))
-    jobs.dispatch(request, ApexSession(pad, stop=stop))
+    jobs.dispatch(request, jobs.Session(pad, stop=stop))
 
 
 def record(connect: Callable[[], Binding], current: str, selector: str, slot: int,
@@ -129,7 +141,7 @@ def record(connect: Callable[[], Binding], current: str, selector: str, slot: in
     if binding.driver is Driver.APEX6:
         pad = binding.apex(uid)
         request = jobs.Gpa6Request(pad.driver, pad.uid, jobs.Record(slot, seconds))
-        result = jobs.dispatch(request, ApexSession(pad, stop=stop, ready=ready))
+        result = jobs.dispatch(request, jobs.Session(pad, stop=stop, ready=ready))
         if not isinstance(result, jobs.Effect):
             raise ValueError("Expected a macro recording")
         return result.steps

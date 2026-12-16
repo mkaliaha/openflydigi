@@ -595,11 +595,12 @@ Desktop recording and the ten-second vibration test use the selected Linux
 gamepad. A separate dispatcher run used synthetic evdev input and rumble
 output. Recording produced a draft and the test requested a 150 ms rumble
 effect. Recording processes each Linux input frame, preserving a 19 ms tap
-even when both edges share a read. Before refreshing rumble the worker
-checks the UUID and active slot. A switch during the first effect stopped
-the next request. Both tests left all four blocks and emulated storage
-unchanged. Physical input routing, rumble smoothness during these reads
-and an onboard recording gesture remain unverified.
+even when both edges share a read. The original run checked the UUID and
+slot at each rumble refresh. Both tests left all four blocks and emulated
+storage unchanged. The shared GPA6 test now checks the UUID and slot before
+each hold and polls the open descriptor during the hold. A switch on a
+connected receiver can go undetected until the next hold. Physical input
+routing, rumble smoothness and an onboard recording gesture remain unverified.
 
 A separate run through a simulated unnumbered 2401 receiver and the same
 dispatcher also passed Apply, Save, fresh load, C → X, restore and guarded

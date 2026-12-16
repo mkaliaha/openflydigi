@@ -12,92 +12,27 @@ from threading import Event
 from typing import Callable
 
 from .. import device, gpa6, identity
-from ..domain import builds
 from ..domain.devices import Driver
 from ..domain.vader5 import Config, plan, validate
 from . import bus, gpa6_capture, gpa6_write
 from .gpa6_editor import Gpa6Editor
+from .gpa6_capture import ReadOnly
 from .gpa6_pad import Gpa6Pad
-
-
-def _build(found):
-    if found["dialect"] != "gpa6":
-        return None
-    info = found["info"]
-    return builds.vader_for(info["device_type"], info["firmware"][0], info["features_raw"])
-
-
-def matches(found):
-    return _build(found) is not None
-
-
-class ReadOnly:
-    """Keep the original handle's dialect and restrict both paths to diagnostic reads."""
-
-    dialect = "gpa6"
-
-    def __init__(self, ctrl):
-        self.claim = ctrl.claim
-        if getattr(ctrl, "unnumbered_legacy", False):
-            # Controller validated these unnumbered reports at open. Its low-level
-            # read adds a synthetic 04 input ID for the legacy packet parsers.
-            self.report_layout = gpa6.ReportLayout(0, device.PACKET_LEN, (4,))
-            self._send = ctrl._send_report
-        elif getattr(ctrl, "dialect", None) == "gpa6":
-            self.report_layout = ctrl.report_layout
-            self._send = ctrl.send
-        else:
-            raise identity.WrongDevice("Vader 5 Pro GPA6 requires a GPA6 report layout")
-
-    def send(self, report, wait, until=None):
-        if report[3] not in (1, 4, 7, 0xa1, 0xa3):
-            raise gpa6.ProtocolError("Vader 5 Pro GPA6 only allows diagnostic reads")
-        return self._send(report, wait=wait, until=until)
-
-
-def identify_reader(ctrl):
-    """Return all evidence from the same restricted read on the claimed handle."""
-    found = identity.identify(ReadOnly(ctrl))
-    return (found, *reader(ctrl, found))
-
-
-def reader(ctrl, found=None):
-    """Recheck GPA6 identity, or reuse discovery's command 1 on this handle."""
-    transport = ReadOnly(ctrl)
-    if found is None:
-        found = identity.identify(transport)
-    build = _build(found)
-    if build is None:
-        raise identity.WrongDevice("Vader 5 Pro GPA6 snapshots require a qualified controller build")
-    protocol = gpa6.Protocol(transport)
-    # Keep the entire wire UUID for selection, including the three padding
-    # bytes. A legacy selector for the same physical controller is shorter.
-    uid = gpa6_capture.verified_uid(protocol, Driver.VADER5)
-    versions = protocol.versions()
-    if versions != build.versions:
-        raise gpa6.ReloadRequired(f"unsupported Vader 5 Pro GPA6 formats {versions}")
-    return protocol, uid, versions
 
 
 def snapshot_at(path: str, *, expected_uid: str) -> dict:
     """Open only the discovered pad node, then use the restricted diagnostic reader."""
     if path not in bus.find_nodes(device.FAMILY_PAD):
         raise device.DeviceNotFound("Selected Vader 5 Pro interface is unavailable")
-    with bus.open_pad(path) as ctrl:
+    with bus.open_gpa6_pad(path) as ctrl:
         return snapshot(ctrl, expected_uid=expected_uid)
-
-
-def _qualify(ctrl, expected_uid):
-    # On a shared 2401 receiver, repeat command 1 in GPA6 framing without legacy retries.
-    found, protocol, uid, versions = identify_reader(ctrl)
-    if uid != expected_uid:
-        raise identity.WrongDevice("selected Vader 5 Pro UUID changed before snapshot")
-    return gpa6_capture.Reader(protocol, uid, found, versions)
 
 
 def snapshot(ctrl, *, expected_uid, operation=None):
     """Capture only active RAM. Never change slots, apply, save or restore."""
-    data = gpa6_capture.read(ctrl, _qualify, expected_uid=expected_uid, driver=Driver.VADER5, operation=operation,
+    if expected_uid is None:
+        raise identity.WrongDevice("Expected the selected Vader 5 Pro UUID")
+    data = gpa6_capture.read(ctrl, expected_uid=expected_uid, driver=Driver.VADER5, operation=operation,
                              schema="openflydigi.vader5.snapshot.v1")
     if any(not block["length"] for block in data["blocks"].values()):
         raise gpa6.ProtocolError("empty Vader 5 Pro configuration block")
@@ -108,32 +43,12 @@ def read_config(ctrl, *, expected_uid):
     return Gpa6Vader5(ctrl, expected_uid).read()
 
 
-class _SlotTransport(ReadOnly):
-    """Allow one specific A2 on this handle. The profile writer has no A2."""
-
-    def __init__(self, ctrl, slot):
-        super().__init__(ctrl)
-        self._selection = self.report_layout.wrap(gpa6.frame(0xa2, bytes([slot])))
-
-    def send(self, report, wait, until=None):
-        if report != self._selection:
-            return super().send(report, wait, until)
-        self._selection = None
-        return self._send(report, wait=wait, until=until)
-
-
 class Gpa6Vader5(Gpa6Pad[Config]):
-    """Only a restricted reader may qualify GPA6 Vader on a shared receiver."""
+    """Qualify the GPA6 Vader build before lending any write access."""
 
     driver = Driver.VADER5
     config_type = Config
     recovery_required = True
-
-    def _status_reader(self):
-        protocol, uid, _ = reader(self.ctrl)
-        if uid != self.uid:
-            raise identity.WrongDevice("Selected Vader 5 Pro UUID changed.")
-        return protocol
 
     def _capture(self, operation):
         return snapshot(self.ctrl, expected_uid=self.uid, operation=operation)
@@ -142,9 +57,6 @@ class Gpa6Vader5(Gpa6Pad[Config]):
         if baseline is None or baseline.uid != self.uid:
             raise identity.WrongDevice("selected Vader UUID differs from the reviewed configuration")
         validate(Config.thaw(baseline))
-
-    def _selection_transport(self, destination):
-        return _SlotTransport(self.ctrl, destination)
 
     def _editor(self, *, check_cancelled, dispatched):
         return Gpa6Editor(_WriteTransport(self.ctrl), self.uid, driver=self.driver,

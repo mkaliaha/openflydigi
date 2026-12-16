@@ -163,7 +163,9 @@ RAM before the firmware loads and plays the edited bytes. A separate
 [paired profile replay](../../tools/firmware_acceptance/gpa6_profiles.py)
 runs the actual Pro command handlers on seeded RAM and the Vader dispatcher
 from boot. It compares all eight A0 fields, LGHT, XMUL, A2 and A7 before
-and after their storage tasks, plus selected motor commands. The test
+and after their storage tasks, plus selected motor commands. On both builds
+the Factory Reset check verifies the early AF FF acknowledgement before
+storage changes. This leaves radio pairing and restart timing untested. The test
 also checks known refusals of runtime motor replay. It cannot establish
 physical restoration. The [full GPA6 replay](../research/vader5.md)
 runs as part of this check, without the optional web comparison.

@@ -70,6 +70,20 @@ Waveform frames keep their 8 ms cadence. [Receiver tests](../research/apex6.md#a
 | `0xA4` commit | `2, length:u16, crc32:u32` | Same layout, echoes length and CRC32 |
 | `0xA4` abort | `3` | 10-byte v21 reply. Check only the leading `3, 0` and ignore the remaining fields. |
 | `0xA7` | `1, slot` | `0` |
+| `0xAF` | `0xFF` (controller-wide factory reset) | `0` before the reset task runs |
+
+The AF request body starts with `5a a5 af 03 ff` and ends in checksum
+`b1`. The [paired replay](../../tools/firmware_acceptance/gpa6_profiles.py)
+on Apex 6 Pro 9.0.8.6 and Vader 5 Pro 7.2.2.8 observes the acknowledgement
+while storage and unsaved RAM are still unchanged. Never replay AF after
+a timeout or disconnect.
+
+The [full reset replay in issue 20](https://github.com/mkaliaha/openflydigi/issues/20)
+covered DeviceTypes 149, 150, 152 and 153 on 9.0.8.6 and 130 on 7.2.2.8.
+The firmware restored all four profiles and globals, selected slot 0 and
+requested a restart. Reloading showed user stick and IMU calibration gone
+and factory stick calibration retained. Radio pairing loss and reconnect
+timing still require physical tests.
 
 A3 status 0 means success. Chunk indices address 16-byte units; the final
 chunk can be short or padded, so trim to the total length before checking CRC32.

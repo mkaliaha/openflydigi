@@ -70,3 +70,4 @@ unconfirmed write, inspect the controller before issuing the command again.
 | `flydigi-screen` and `flydigi-charger` | Power, status bar and dock switches return 1 if readback fails to confirm the setting. |
 | `flydigi-mapping` | An unreadable slot in `list` or an unconfirmed Apply, Save, reset or Switch copy returns 1. Check both the source and destination of an interrupted copy. |
 | `flydigi-apex6` | Interrupting a configuration command returns 130. The controller may already have received Save. |
+| `flydigi-apex6` and `flydigi-vader5` | [`factory-reset`](../guides/controllers.md#gpa6-factory-reset) returns 0 after acknowledgement and stable readback of a changed configuration on profile 1. Cancellation or an unverified outcome returns 1. Never retry automatically. |

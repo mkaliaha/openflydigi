@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Vader operations each open one verified GPA6 handle."""
+"""Vader editor actions on the selected GPA6 handle."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -69,7 +69,8 @@ def _vader_config(io, request):
                 io._require_verified_gpa6(request.uid)
             ready = partial(io.publish, reports.VaderRecordingReady(request))
             reply = run_request(jobs.Gpa6Request(Driver.VADER5, request.uid, operation),
-                                path=request.path, cancelled=request.cancelled, dispatched=request.dispatched,
+                                path=request.path, cached=io.editor_handle, cancelled=request.cancelled,
+                                dispatched=request.dispatched, check_cancelled=io.check_cancelled,
                                 recovery=recovery, stop=request.stop, ready=ready)
             if isinstance(reply, jobs.Effect):
                 result = reply.steps
@@ -88,6 +89,8 @@ def _vader_config(io, request):
     except FileExistsError:
         message = "That file already exists. Choose a new name."
     except Exception as exc:
+        if io._uid == request.uid and isinstance(exc, (identity.WrongDevice, OSError)):
+            io._drop()
         if action not in ("backup", "library-backup"):
             result = None
         reload_required = isinstance(exc, (gpa6.ReloadRequired, identity.WrongDevice))
@@ -97,7 +100,7 @@ def _vader_config(io, request):
 
 @dataclass(frozen=True)
 class ConfigureVader(Task):
-    """One verified handle per live request. Never repeat a mutation."""
+    """One claim per live request. Never repeat a mutation."""
     request: VaderRequest
     needs_ready = False
 

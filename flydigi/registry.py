@@ -36,9 +36,9 @@ import os
 
 from . import device, identity, motion
 from .domain.selectors import key, matches
-from .drivers import access, bus
+from .drivers import access, bus, gpa6_capture
 from .drivers.access import verify_legacy
-from .domain.devices import Connection, Driver, Operation, Probe, driver_for, support, valid_uid
+from .domain.devices import Driver, Operation, Probe, driver_for, support, valid_uid
 from .device import DeviceBusy, DeviceNotFound       # re-exported for callers
 
 KIND_PAD = "pad"
@@ -110,6 +110,7 @@ def probe_pad(ctrl, entry, deep=False):
         entry["error"] = str(exc)
         return entry
 
+    entry["report_layout"] = access.layout(ctrl)
     info = found["info"]
     device_type = found["device_type"]
     code = found["code"]
@@ -123,23 +124,16 @@ def probe_pad(ctrl, entry, deep=False):
                      features={k: info[k] for k in gpa6.FEATURES})
         driver = driver_for(access.observation(entry))
         if driver is None:
-            entry["error"] = identity.firmware_error(found) or "Unqualified GPA6 controller"
+            entry["error"] = f"Unsupported GPA6 build for {found['name']} on firmware {found['firmware']}"
         elif deep:
             # Shallow discovery always stops at command 1, including on a
             # shared receiver. Publish the UUID and versions together only
             # after that driver's complete diagnostic exchange succeeds.
             try:
+                reader = gpa6_capture.qualify(ctrl, driver, found=found)
+                entry.update(uid=reader.uid, format_versions=reader.versions)
                 if driver is Driver.VADER5:
-                    from .drivers import vader5
-                    _, uid, versions = vader5.reader(ctrl, found)
                     entry["vader5_gpa6"] = True
-                else:
-                    protocol = gpa6.Protocol(ctrl)
-                    uid = protocol.uid()
-                    if not valid_uid(uid, driver):
-                        raise identity.WrongDevice("Unexpected Apex 6 UUID")
-                    versions = protocol.versions()
-                entry.update(uid=uid, format_versions=versions)
             except (identity.WrongDevice, gpa6.ProtocolError) as exc:
                 entry["error"] = str(exc)
         return entry
@@ -187,8 +181,8 @@ def probe(path, kind, deep=False, skip_busy=False):
     entry = blank(path, kind)
     try:
         with _opener(kind)(path) as handle:
-            entry["report_layout"] = access.layout(handle)
             if kind == KIND_DOCK:
+                entry["report_layout"] = access.layout(handle)
                 return probe_dock(handle, entry, deep=deep)
             # Hold one claim for the complete observation. A receiver may
             # identify as GPA6 even when the descriptor looks legacy.
@@ -588,14 +582,6 @@ class PadInventory:
         if driver is not None and target and target.driver is not driver:
             return None
         return target
-
-    def cached(self, row):
-        # A restricted receiver opens a fresh, narrowly scoped session per
-        # job. Never hand it to the persistent legacy/Apex handle owner.
-        target = self.target(row)
-        if target and target.driver.connection is Connection.SELECTION:
-            return target
-        return None
 
     def auto_targets(self):
         for row in self._targets:

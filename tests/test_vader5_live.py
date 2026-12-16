@@ -4,6 +4,7 @@
 
 """Vader GPA6 recorder and vibration test with synthetic Linux gamepad input."""
 from contextlib import ExitStack
+from functools import partial
 import os
 from pathlib import Path
 import struct
@@ -14,9 +15,18 @@ from unittest.mock import Mock, call, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from flydigi import evdev, evdev_rumble, gpa6, identity, macros, vader5_live
-from flydigi.drivers import feedback
+from flydigi import evdev, evdev_rumble, gpa6, identity, macros
+from flydigi.domain.devices import Driver
+from flydigi.drivers import feedback, gpa6_live
+from flydigi.drivers.vader5 import Gpa6Vader5
 from flydigi.mock.apex6 import FakeApex6, FakeVader5
+
+
+record = partial(gpa6_live.record, driver=Driver.VADER5)
+
+
+def vibrate(ctrl, *, expected_uid, **options):
+    feedback.test_vibration(Gpa6Vader5(ctrl, expected_uid), **options)
 
 
 class LiveTests(unittest.TestCase):
@@ -36,7 +46,7 @@ class LiveTests(unittest.TestCase):
 
     def test_requires_verified_vader_and_selected_slot_before_evdev(self):
         with patch.object(evdev, 'usb_device_of_hidraw') as root:
-            for operation in (vader5_live.record, vader5_live.test_vibration):
+            for operation in (record, vibrate):
                 for field, value in (("slot", 1), ("uid", "02" * 13 + "000000"),
                                      ("main_firmware", 0x7229), ("versions", (25, 110, 10))):
                     with self.subTest(operation=operation, field=field), patch.object(self.pad, field, value), \
@@ -48,7 +58,7 @@ class LiveTests(unittest.TestCase):
 
     def test_queued_stop_does_not_open_input_or_query_controller(self):
         self.stop.set()
-        for operation in (vader5_live.record, vader5_live.test_vibration):
+        for operation in (record, vibrate):
             self.assertIsNone(operation(self.pad, **self.target))
         self.assertFalse(self.pad.history)
 
@@ -71,7 +81,7 @@ class LiveTests(unittest.TestCase):
                 self.stop.set()
                 return True
             reader.read.side_effect = read
-            steps = vader5_live.record(self.pad, **self.target, ready=ready)
+            steps = record(self.pad, **self.target, ready=ready)
             ready.assert_called_once_with()
             find.assert_called_once_with(usb_root="/usb/b", axes=True, require_gamepad=True)
             self.assertEqual(belongs.call_args_list, [call(17, self.pad.path, "/usb/b"), call(18, "/event2", "/usb/b")])
@@ -87,7 +97,7 @@ class LiveTests(unittest.TestCase):
              patch.object(evdev, "input_belongs_to", return_value=True), \
              patch.object(evdev, "Reader") as opened:
             opened.return_value.__enter__.side_effect = lambda: self.stop.set() or Mock()
-            self.assertIsNone(vader5_live.record(self.pad, **self.target, ready=ready))
+            self.assertIsNone(record(self.pad, **self.target, ready=ready))
             ready.assert_not_called()
             opened.return_value.__exit__.assert_called_once()
 
@@ -101,7 +111,7 @@ class LiveTests(unittest.TestCase):
         with patch.object(evdev, "usb_device_of_hidraw", return_value="/usb/b"), \
              patch.object(evdev, "find_device", return_value=(f"/proc/self/fd/{read_fd}", "gamepad")), \
              patch.object(evdev, "input_belongs_to", return_value=True):
-            steps = vader5_live.record(self.pad, seconds=.05, **self.target)
+            steps = record(self.pad, seconds=.05, **self.target)
         self.assertEqual(steps, [dict(key="x", event=1, delay=0), dict(key="x", event=0, delay=19)])
 
     def test_record_limit_can_fall_inside_a_chord_in_one_input_batch(self):
@@ -118,7 +128,7 @@ class LiveTests(unittest.TestCase):
         with patch.object(evdev, "usb_device_of_hidraw", return_value="/usb/b"), \
              patch.object(evdev, "find_device", return_value=(f"/proc/self/fd/{read_fd}", "gamepad")), \
              patch.object(evdev, "input_belongs_to", return_value=True):
-            steps = vader5_live.record(self.pad, seconds=.1, **self.target)
+            steps = record(self.pad, seconds=.1, **self.target)
         self.assertEqual(len(steps), 32)
         self.assertEqual(steps[-2:], [dict(key="a", event=1, delay=125), dict(key="b", event=1, delay=0)])
         self.assertEqual(self.snapshot(), self.original)
@@ -131,7 +141,7 @@ class LiveTests(unittest.TestCase):
             with self.subTest(field=field), patch.object(self.pad, field, getattr(self.pad, field)), \
                  patch.object(macros, "record_from_pad", side_effect=capture), \
                  self.assertRaises((gpa6.ProtocolError, identity.WrongDevice)):
-                vader5_live.record(self.pad, **self.target)
+                record(self.pad, **self.target)
 
     def test_record_rejects_transient_slot_and_identity_changes_mid_capture(self):
         for field, value, error in (("slot", 1, gpa6.ReloadRequired),
@@ -145,7 +155,7 @@ class LiveTests(unittest.TestCase):
             with self.subTest(field=field), patch.object(macros, "time") as clock, \
                     patch.object(macros, "record_from_pad", capture), self.assertRaises(error):
                 clock.monotonic.return_value = 10
-                vader5_live.record(self.pad, **self.target)
+                record(self.pad, **self.target)
             self.assertEqual(self.pad.slot, 2)
             self.assertEqual(self.pad.uid, self.target["expected_uid"])
 
@@ -161,7 +171,7 @@ class LiveTests(unittest.TestCase):
             return []
         with patch.object(macros, "time") as clock, patch.object(macros, "record_from_pad", capture):
             clock.monotonic.return_value = 10
-            self.assertEqual(vader5_live.record(self.pad, **self.target), [])
+            self.assertEqual(record(self.pad, **self.target), [])
 
     def prepare_rumble(self):
         stack = ExitStack()
@@ -180,7 +190,7 @@ class LiveTests(unittest.TestCase):
     def test_rumble_matches_both_open_gamepad_fds_and_stops_without_hid_writes(self):
         self.prepare_rumble()
         self.output.play.side_effect = lambda *_: self.stop.set()
-        vader5_live.test_vibration(self.pad, seconds=1, **self.target)
+        vibrate(self.pad, seconds=1, **self.target)
         self.find.assert_called_once_with(axes=True, usb_root="/usb/b", require_gamepad=True)
         self.assertEqual(self.belongs.call_args_list, [call(17, self.pad.path, "/usb/b"),
                          call(18, "/event2", "/usb/b"), call(19, "/event2", "/usb/b")])
@@ -195,31 +205,47 @@ class LiveTests(unittest.TestCase):
         self.prepare_rumble()
         self.belongs.side_effect = [True, True, False]
         with self.assertRaisesRegex(gpa6.ProtocolError, "changed"):
-            vader5_live.test_vibration(self.pad, **self.target)
+            vibrate(self.pad, **self.target)
         self.output.play.assert_not_called()
         self.output.close.assert_called_once()
         self.reader.close.assert_called_once()
 
-    def test_rumble_stops_before_refresh_after_slot_or_uid_change(self):
+    def test_held_rumble_stops_on_disconnect_before_refresh(self):
+        self.prepare_rumble()
+        self.output.play.side_effect = lambda *_: setattr(self.pad, "present", False)
+        with self.assertRaisesRegex(OSError, "disconnected"):
+            vibrate(self.pad, seconds=1, **self.target)
+        self.output.play.assert_called_once_with(65535, 65535, 150)
+        self.output.stop.assert_called_once()
+
+    def test_held_rumble_is_passive_until_next_press_checks_slot_and_uid(self):
         self.prepare_rumble()
         for field, value, error in (("slot", 1, gpa6.ReloadRequired),
                                     ("uid", "02" * 13 + "000000", identity.WrongDevice)):
             with self.subTest(field=field), patch.object(self.pad, field, getattr(self.pad, field)):
                 self.output.reset_mock()
-                self.reader.reset_mock()
-                self.output.play.side_effect = lambda *_: setattr(self.pad, field, value)
-                with self.assertRaisesRegex(error, "Reload"):
-                    vader5_live.test_vibration(self.pad, seconds=1, **self.target)
-                self.output.play.assert_called_once_with(65535, 65535, 150)
-                self.output.stop.assert_called_once()
-                self.output.close.assert_called_once()
-                self.reader.close.assert_called_once()
+                held = True
+                self.reader.axis.side_effect = lambda code: .3 if held else 0
+                pad = Gpa6Vader5(self.pad, self.pad.uid)
+                with feedback.ProfileVibrationTest(pad, expected_slot=2, stop=self.stop) as test:
+                    self.assertTrue(test.tick())
+                    self.pad.history.clear()
+                    setattr(self.pad, field, value)
+                    self.assertTrue(test.tick())
+                    held = False
+                    self.assertFalse(test.tick())
+                    self.output.stop.assert_called_once()
+                    self.assertFalse(self.pad.history)
+                    held = True
+                    with self.assertRaisesRegex(error, "Reload"):
+                        test.tick()
+                self.assertEqual(self.output.play.call_count, 2)
 
     def test_rumble_rechecks_target_before_first_effect(self):
         self.prepare_rumble()
         self.output.require_gamepad_rumble.side_effect = lambda: self.pad.change_profile(1)
         with self.assertRaises(gpa6.ReloadRequired):
-            vader5_live.test_vibration(self.pad, seconds=1, **self.target)
+            vibrate(self.pad, seconds=1, **self.target)
         self.output.play.assert_not_called()
         self.output.close.assert_called_once()
 
@@ -227,7 +253,7 @@ class LiveTests(unittest.TestCase):
         self.prepare_rumble()
         self.output.require_gamepad_rumble.side_effect = OSError("no FF_RUMBLE")
         with self.assertRaisesRegex(OSError, "FF_RUMBLE"):
-            vader5_live.test_vibration(self.pad, **self.target)
+            vibrate(self.pad, **self.target)
         self.output.play.assert_not_called()
         self.output.close.assert_called_once()
         self.reader.close.assert_called_once()
@@ -235,7 +261,7 @@ class LiveTests(unittest.TestCase):
     def test_stop_during_startup_cannot_play_an_effect(self):
         self.prepare_rumble()
         self.output.require_gamepad_rumble.side_effect = self.stop.set
-        vader5_live.test_vibration(self.pad, **self.target)
+        vibrate(self.pad, **self.target)
         self.output.play.assert_not_called()
         self.output.close.assert_called_once()
         self.reader.close.assert_called_once()

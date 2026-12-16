@@ -7,7 +7,7 @@ from __future__ import annotations
 from typing import Any, ContextManager, Protocol
 
 from .. import charger, device, gpa6, identity
-from . import vader5
+from . import gpa6_capture
 from .targets import layout, resolve_target, verified_target
 from ..domain.devices import (
     APEX_FORMAT_OPERATIONS, Driver, Observation, Operation, Probe, ResolvedTarget, valid_uid,
@@ -82,17 +82,15 @@ def verify_handle(ctrl: Any, *, expected_uid: str, driver: Driver,
         if driver is Driver.LEGACY:
             return verified_legacy_target(ctrl, found, operation)
         uid = found["uid"]
-    elif driver is Driver.VADER5:
-        # The restricted reader alone can use GPA6 framing on a shared 2401.
-        found, _, uid, versions = vader5.identify_reader(ctrl)
+    elif driver is Driver.VADER5 or (driver is Driver.APEX6 and operation in APEX_FORMAT_OPERATIONS):
+        reader = gpa6_capture.qualify(ctrl, driver, expected_uid=expected_uid)
+        found, uid, versions = reader.found, reader.uid, reader.versions
     elif driver is Driver.APEX6:
         found = identity.require(ctrl, "k6")
         if found["dialect"] != "gpa6":
             raise identity.WrongDevice("Apex 6 requires GPA6 framing")
         protocol = gpa6.Protocol(ctrl)
         uid = protocol.uid()
-        if operation in APEX_FORMAT_OPERATIONS:
-            versions = protocol.versions()
     else:
         raise identity.WrongDevice("Unknown driver")
     return verified_target(ctrl, found, uid, driver=driver, expected_uid=expected_uid,

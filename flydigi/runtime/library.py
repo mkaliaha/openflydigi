@@ -13,7 +13,6 @@ from ..domain.gpa6_profile import Snapshot
 from ..drivers.apex_profiles import Apex6
 from ..storage.catalog import Catalog
 from . import gpa6_jobs as jobs
-from .gpa6_sessions import ApexSession
 
 
 @dataclass(frozen=True)
@@ -68,7 +67,7 @@ class LibraryTransaction:
             raise ValueError("The selected controller changed.")
         if request.action == "backup":
             read = jobs.Gpa6Request(pad.driver, pad.uid, jobs.Read())
-            result = jobs.dispatch(read, ApexSession(pad))
+            result = jobs.dispatch(read, jobs.Session(pad))
             if not isinstance(result, jobs.Profile):
                 raise ValueError("Expected the current profile")
             self.catalog.add(result.snapshot, expected_slot=request.slot, name=request.name or None)
@@ -81,7 +80,7 @@ class LibraryTransaction:
         if review.plan.before.slot != request.slot:
             raise ValueError("Restore destination or scope changed. Review the current profile.")
         job = jobs.Gpa6Request(pad.driver, pad.uid, jobs.Restore(review))
-        session = ApexSession(pad, publish_recovery=self.recovery, check_cancelled=check_cancelled)
+        session = jobs.Session(pad, publish_recovery=self.recovery, check_cancelled=check_cancelled)
         result = jobs.dispatch(job, session)
         if not isinstance(result, jobs.Profile):
             raise ValueError("Expected a verified profile")

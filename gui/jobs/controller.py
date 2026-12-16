@@ -7,6 +7,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from flydigi import blobs, motion
 from flydigi.application import legacy_profiles as profiles
+from flydigi.domain.devices import ResolvedTarget
 from flydigi.drivers.legacy_sessions import read_versions
 from flydigi.runtime.controller import GameBinding
 from .requests import SettingsRequest, SettingsReply
@@ -90,6 +91,7 @@ class SelectPad(Task):
     switch that has already happened.
     """
     selector: str
+    target: ResolvedTarget | None = None
     needs_ready = False
 
     def run(self, io: DeviceExecutor):
@@ -98,6 +100,7 @@ class SelectPad(Task):
         # layout in one scan. This task marks a new connection lifetime.
         io._drop()
         io._selector = selector
+        io._selected_target = self.target
         io.publish(reports.PadSelected(selector))
 
 

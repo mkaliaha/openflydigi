@@ -419,7 +419,7 @@ class DevicesModel(QAbstractListModel):
                 self.padChanged.emit()
             if explicit and self._inventory.target(row):
                 self._desktop.setValue("desktop/lastPad", selector)
-        target = self._inventory.cached(row)
+        target = self._inventory.target(row)
         if explicit or target != self._cached_pad:
             self._cached_pad = target
             self.padSelected.emit(target.selector if target else "")

@@ -76,8 +76,9 @@ profile with those warnings. The worker rechecks them before writing.
 
 ### Vader 5 Pro on GPA6
 
-The [restricted adapter](../../gui/models/vader5.py) requalifies the
-receiver on each job. Returning to the window, refreshing the list or
+The [Vader editor](../../gui/models/vader5.py) uses the selected GPA6
+handle and rechecks the build for full reads and writes.
+Returning to the window, refreshing the list or
 choosing Configure rechecks the selected controller even if its device
 path is unchanged. Back up from pad also checks the reviewed baseline.
 A full restore requires the original controller and slot and can replace

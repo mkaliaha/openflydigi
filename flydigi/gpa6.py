@@ -150,11 +150,6 @@ def _decode_info(p):
             **{key: bool(p[24] & (1 << bit)) for bit, key in enumerate(FEATURES)}}
 
 
-def parse_info_reply(body):
-    payload = _payload(body, 1, 25)
-    return _decode_info(payload) if payload is not None else None
-
-
 def parse_uid_reply(body):
     payload = _payload(body, 0x04, 16)
     return payload.hex() if payload is not None else None
@@ -204,8 +199,8 @@ class Protocol:
                 return found
         raise ReplyTimeout(f"no GPA6 reply to 0x{command:02x}")
 
-    def info(self):
-        return _decode_info(self.ask(1, 25))
+    def info(self, *, timeout=0.6):
+        return _decode_info(self.ask(1, 25, timeout=timeout))
 
     def uid(self):
         return self.ask(4, 16).hex()

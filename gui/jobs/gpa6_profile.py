@@ -33,8 +33,14 @@ def _verified(job, result):
 
 def _report(io, job: Gpa6Job, reply, recovery: Recovery) -> reports.SettingsFinished | reports.Gpa6Finished:
     """Deliver one verified result or failure to its original owner."""
+    if isinstance(job.operation, jobs.FactoryReset) and job.dispatched.is_set():
+        # A reboot retires even an apparently responsive cached receiver.
+        io._drop()
+        if isinstance(reply, jobs.ResetResult):
+            return reports.Gpa6Finished(job, reply.snapshot, with_recovery(reply.message, recovery), False)
+        return reports.Gpa6Finished(job, None, with_recovery(str(reply.error), recovery), reply.reload_required)
     if isinstance(reply, EditorFailure):
-        if reply.disconnected:
+        if reply.disconnected and io._uid == job.uid:
             io._drop()
         if reply.notify_global:
             io.publish(reports.Gpa6ReloadRequired(job.uid, -1))
@@ -47,8 +53,9 @@ def _report(io, job: Gpa6Job, reply, recovery: Recovery) -> reports.SettingsFini
                 recovery_path=str(recovery.path or ""), reload_required=reply.reload_required, job=job))
         if isinstance(reply.error, OperationCancelled) and not job.dispatched.is_set():
             return reports.Gpa6Finished(job, None, "", False)
-        message = f"Profile {job.action} failed. {reply.error}"
-        if reply.disconnected:
+        label = "Factory Reset" if isinstance(job.operation, jobs.FactoryReset) else f"Profile {job.action}"
+        message = f"{label} failed. {reply.error}"
+        if reply.disconnected and job.uses_selection:
             io.publish(reports.PadUnavailable())
         if job.uses_selection:
             io.publish(reports.Failed(message))
@@ -94,7 +101,7 @@ class Gpa6ProfileTask(Task):
 
         try:
             reply = job.execute(selector=io._selector, unverified=io._unverified_profiles, recovery=recovery,
-                                profile_matches=io._profile_target_matches, cached=lambda uid: io.editor_backend(uid).pad,
+                                profile_matches=io._profile_target_matches, cached=io.editor_handle,
                                 check_cancelled=io.check_cancelled)
             report = _report(io, job, reply, recovery)
         finally:

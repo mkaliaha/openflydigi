@@ -78,6 +78,7 @@ class Intent(str, Enum):
     RESTORE = "restore"
     GPA6_WRITE = "gpa6-write"
     GPA6_RESTORE = "gpa6-restore"
+    FACTORY_RESET = "factory-reset"
     CLOSE = "close"
     TRAY = "tray"
 
@@ -127,7 +128,7 @@ class Draft:
         if intent == Intent.GPA6_WRITE:
             return Losses(False, False, False)
         leaving = intent in (Intent.PAD, Intent.CLOSE, Intent.TRAY)
-        lighting = (leaving or intent in (Intent.RELOAD, Intent.SLOT, Intent.RESET_ALL) or
+        lighting = (leaving or intent in (Intent.RELOAD, Intent.SLOT, Intent.RESET_ALL, Intent.FACTORY_RESET) or
                     (intent == Intent.RESET and self.factory_lighting))
         return Losses(
             profile=self.profile_dirty or (leaving and self.inactive_dirty),

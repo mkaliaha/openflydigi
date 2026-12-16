@@ -8,8 +8,8 @@ from dataclasses import dataclass, replace
 
 from ..codecs.gpa6 import blocks, migration, profiles, rules
 from ..codecs.gpa6.wire import ProtocolError, ReloadRequired
-from ..domain import vader5
-from ..domain.devices import Driver
+from ..domain import builds, models, vader5
+from ..domain.devices import Driver, Observation, Operation, driver_for, support
 from ..domain.gpa6_plan import plan_blocks
 from ..domain.gpa6_profile import Plan, RestoreScope, Snapshot
 
@@ -29,6 +29,40 @@ def _check_edit(before: Snapshot, after: Snapshot, permitted: tuple[int, ...]) -
         raise ProtocolError("Changes outside the reviewed editor are not permitted")
     if before.captured_mapping is not None and before.captured_mapping != before.block(5):
         raise ProtocolError("The original mapping differs from the active profile. Reload before editing.")
+
+
+@dataclass(frozen=True)
+class FactoryReset:
+    """A controller-wide review. No slot or firmware reset type is selectable."""
+    baseline: Snapshot
+
+    @classmethod
+    def review(cls, driver: Driver, baseline: Snapshot) -> FactoryReset:
+        info = baseline.source()
+        sku = info["device_type"]
+        obs = Observation("pad", "", uid=baseline.uid, code=models.code_for(sku), device_type=sku,
+                          dialect="gpa6", firmware=builds.firmware_name(info["firmware"][0]),
+                          features=info["features_raw"], versions=tuple(info["format_versions"]))
+        decision = support(obs, Operation.FACTORY_RESET)
+        if not decision.available or driver_for(obs) is not driver:
+            raise ProtocolError(decision.reason or "Factory Reset requires a supported GPA6 controller")
+        if baseline.global_data is None or baseline.slot is None:
+            raise ProtocolError("Read the active profile and global settings before Factory Reset")
+        return cls(baseline)
+
+    @property
+    def warning(self) -> str:
+        info = self.baseline.source()
+        name = models.APEX6_SKUS.get(info["device_type"], models.PRODUCT_NAMES["f5"])
+        firmware = builds.firmware_name(info["firmware"][0])
+        slot = self.baseline.slot
+        assert slot is not None
+        return (f"{name} · Firmware {firmware}\nUUID {self.baseline.uid}\n\n"
+                "This permanently resets all four profiles and controller settings. You will lose unsaved edits, "
+                "user calibration and pairing information. The controller may disconnect and need pairing again.\n\n"
+                f"OpenFlydigi will back up only profile {slot + 1} on the controller and global settings. "
+                "Back up other profiles first. Backups cannot restore calibration or pairing. "
+                "Local profiles and existing backups will be kept.")
 
 
 @dataclass(frozen=True)

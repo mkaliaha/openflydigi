@@ -176,8 +176,10 @@ emit the extra trigger levels.
 ### Discovery and write guards
 
 `flydigi/device.py` matches Flydigi's vendor ID and the product-family
-nibble. Product ID `2401` is shared. A HID name containing Vader and a
-matching unnumbered 32-byte descriptor select the legacy receiver path.
+nibble. Product ID `2401` is shared. On an unnumbered 32-byte Vader
+receiver, discovery tries legacy identification first. If it gets no
+reply, it tries GPA6 identification. A confirmed GPA6 selection opens
+the node directly with unnumbered GPA6 framing.
 Other `2401` devices and `2502` must pass GPA6 layout validation. Other pads must have the legacy `06 a0 ff` descriptor prefix.
 Discovery can identify devices even when no writer supports them.
 

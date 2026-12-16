@@ -56,7 +56,7 @@ class LiveControls(unittest.TestCase):
                 controller = (app.vader5 if vader else app.profile).gpa6Controller
                 self.wait(lambda: controller.editable and controller.ready and not controller.busy)
                 self.open("Macros")
-                self.record(controller, vader)
+                self.record(controller)
                 self.open("Vibration")
                 self.vibrate(controller, app.navigation)
             finally:
@@ -64,8 +64,8 @@ class LiveControls(unittest.TestCase):
                     app.shutdown()
             self.assertEqual(WARNINGS[warnings:], [])
 
-    def record(self, controller, vader):
-        endpoint = "flydigi.vader5_live.record" if vader else "flydigi.drivers.gpa6_live.record_apex"
+    def record(self, controller):
+        endpoint = "flydigi.drivers.gpa6_live.record"
         macros = controller.profile.macros
         live = controller.live
 
@@ -127,9 +127,7 @@ class LiveControls(unittest.TestCase):
                 stopped.set()
 
         # Keep the real queue and stop events. Never open an evdev node.
-        with patch("flydigi.vader5_live.test_vibration", side_effect=lambda *a, stop, **kw: hold(stop)), \
-                patch("flydigi.drivers.feedback.ProfileVibrationTest"), \
-                patch("flydigi.drivers.gpa6_live.refresh_rumble", side_effect=lambda tick, stop, seconds: hold(stop)):
+        with patch("flydigi.drivers.feedback.test_vibration", side_effect=lambda *a, stop, **kw: hold(stop)):
             self.invoke("gpa6VibrationTest")
             self.wait(started.is_set)
             self.assertEqual(self.item("gpa6VibrationTest").property("text"), "Stop vibration test")

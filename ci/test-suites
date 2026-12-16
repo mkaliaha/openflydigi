@@ -45,6 +45,7 @@ backend tests/test_forza.py
 backend tests/test_games.py
 backend tests/test_gpa6_cli.py
 backend tests/test_gpa6_family.py
+backend tests/test_gpa6_reset.py
 backend tests/test_gpa6_write.py
 models tests/test_gpa6_desktop_gui.py
 models tests/test_gpa6_jobs_gui.py

@@ -13,6 +13,96 @@ from test_gpa6_family import VARIANTS
 
 
 class DesktopEdits(MockBusTests):
+    def reset_controller(self, spec):
+        self.bus.write_text(json.dumps({"hide_real": True, "devices": [spec]}))
+        ctrl = mock.instance("mock:pad0")
+        ctrl.change_profile(2)
+        ctrl.global_data[5] = 31
+        app = App()
+        self.addCleanup(app.shutdown)
+        nav = app.navigation
+        nav.activate()
+        app.start()
+        until(lambda: nav.currentGpa6 and nav.currentGpa6.ready)
+        app.selection.info_timer.stop()
+        app.selection.devices_timer.stop()
+        ctrl.history = deque()
+        return app, ctrl, nav.currentGpa6
+
+    def check_reset(self, spec):
+        app, ctrl, owner = self.reset_controller(spec)
+        nav = app.navigation
+        self.assertIn(ctrl.uid, owner.factoryResetWarning)
+        self.assertIn("only profile 3", owner.factoryResetWarning)
+        self.assertTrue(owner.canFactoryReset)
+        cancelled = nav.requestFactoryReset(owner)
+        self.assertTrue(cancelled and nav.requiresConfirmation)
+        nav.cancel(cancelled)
+        nav.proceed(cancelled)
+        stale = nav.requestFactoryReset(owner)
+        owner.profile.buttons.addAction()
+        self.assertTrue(owner.dirty)
+        self.assertFalse(nav.validReview)
+        nav.proceed(stale)
+        self.assertFalse(owner.writing or ctrl.history)
+        number = nav.requestFactoryReset(owner)
+        self.assertTrue(number)
+        nav.proceed(number)
+        nav.proceed(number)
+        self.assertTrue(owner.resetting)
+        self.assertFalse(owner.editable or owner.canFactoryReset or owner.settings.gpa6Settings.editable)
+        until(lambda: not owner.writing and not app.thread.worker._pending)
+        self.assertIn("Read back profile 1", owner.resetMessage)
+        self.assertEqual([p for cmd, p in ctrl.history if cmd == 0xaf], [b"\xff"])
+        self.assertFalse(owner.dirty or owner.reloadRequired)
+        self.assertTrue(owner.ready)
+        self.assertEqual(owner.slot, 1)
+        self.assertEqual(owner.session.baseline.blocks(), {ram: ctrl.ram(ram) for ram in (1, 4, 5, 6)})
+        self.assertEqual(owner.settings.gpa6Settings.sleepMinutes, ctrl.global_data[5])
+
+    def test_pro_reset(self):
+        self.check_reset(VARIANTS[1])
+
+    def test_vader_reset(self):
+        self.check_reset(VARIANTS[2])
+
+    def test_pro_9068_reset(self):
+        self.check_reset(dict(VARIANTS[1], firmware="9.0.6.8"))
+
+    def test_disconnect_before_result_delivery_retires_the_reset_draft(self):
+        app, ctrl, owner = self.reset_controller(VARIANTS[1])
+        ctrl.faults[0xaf] = deque(["disconnect"])
+        owner.profile.buttons.addAction()
+        with patch("flydigi.runtime.gpa6_reset.time") as clock:
+            clock.monotonic.side_effect = [0, 0, 10]
+            app.navigation.proceed(app.navigation.requestFactoryReset(owner))
+            job = owner.session.request
+            self.assertTrue(job.done.wait(3) and job.dispatched.is_set())
+            # The worker has sent AF FF but Qt has not delivered its reply.
+            app.profile.cancelSelection()
+            until(lambda: not owner.writing and not app.thread.worker._pending)
+        self.assertFalse(owner.loaded or owner.dirty or owner.settings.loaded)
+        self.assertIn("unverified", owner.resetMessage)
+        self.assertEqual([p for cmd, p in ctrl.history if cmd == 0xaf], [b"\xff"])
+
+    def test_disconnected_reset_discards_stale_state_and_reloads_after_return(self):
+        app, ctrl, owner = self.reset_controller(VARIANTS[2])
+        ctrl.faults[0xaf] = deque(["disconnect"])
+        owner.profile.buttons.addAction()
+        with patch("flydigi.runtime.gpa6_reset.time") as clock:
+            clock.monotonic.side_effect = [0, 0, 10]
+            app.navigation.proceed(app.navigation.requestFactoryReset(owner))
+            until(lambda: not owner.writing and not app.thread.worker._pending)
+        self.assertFalse(owner.loaded or owner.settings.loaded or owner.dirty)
+        self.assertFalse(owner.editable or owner.canFactoryReset)
+        ctrl.present = True
+        ctrl.change_profile(0)
+        app.devices.refresh()
+        until(lambda: owner.ready)
+        self.assertIn("unverified", owner.resetMessage)
+        self.assertEqual(owner.slot, 1)
+        self.assertEqual([p for cmd, p in ctrl.history if cmd == 0xaf], [b"\xff"])
+
     def exercise(self, spec):
         self.bus.write_text(json.dumps({"hide_real": True, "devices": [spec]}))
         pad = mock.instance("mock:pad0")

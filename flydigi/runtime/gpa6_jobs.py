@@ -4,21 +4,27 @@
 """One GPA6 job dispatcher. Only the worker owns handles and cancellation."""
 from __future__ import annotations
 
-from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from threading import Event
-from typing import Any, Callable, ClassVar, Union
+from typing import Any, Callable, Union
 
 from flydigi import identity
-from flydigi.application.gpa6_profiles import EditorWrite
+from flydigi.application.gpa6_profiles import EditorWrite, FactoryReset
 from flydigi.application.restore import Preview
 from flydigi.application.settings import SettingChange, SettingsPort, set_setting
+from flydigi.codecs.gpa6.wire import CommandRejected
 from flydigi.domain.devices import Connection, Driver, OperationCancelled, SettingsRoute, valid_uid
 from flydigi.domain.gpa6_profile import Snapshot
+from flydigi.drivers import feedback, gpa6_live
+from flydigi.drivers.apex_profiles import Apex6
 from flydigi.drivers.gpa6_pad import Gpa6Pad, switch_rejected
 from flydigi.drivers.journal import RolledBack
 from flydigi.drivers.settings import ProfileSettings
+from flydigi.drivers.vader5 import Gpa6Vader5
 from flydigi.storage.catalog import reviewed_loader
+from .gpa6_reset import ResetResult, reset_and_read
+
+PAD_TYPES: dict[Driver, type[Gpa6Pad[Any]]] = {Driver.APEX6: Apex6, Driver.VADER5: Gpa6Vader5}
 
 
 @dataclass(frozen=True)
@@ -73,7 +79,7 @@ class Restore:
 @dataclass(frozen=True)
 class Record:
     slot: int
-    seconds: float | None = None
+    seconds: float = 30
 
 
 @dataclass(frozen=True)
@@ -81,7 +87,7 @@ class Vibration:
     slot: int
 
 
-Mutation = Union[Switch, EditorWrite, Setting, Restore]
+Mutation = Union[Switch, EditorWrite, Setting, Restore, FactoryReset]
 Operation = Union[Poll, Read, Mutation, Record, Vibration]
 Publish = Callable[[Any], Any]
 
@@ -129,25 +135,21 @@ class Effect:
     steps: list[dict[str, Any]] | None = None
 
 
-Result = Union[Status, Profile, Observation, Effect]
+Result = Union[Status, Profile, Observation, Effect, ResetResult]
 
 
 def mutation_uncertain(op: Operation, error: BaseException, *, dispatched: bool) -> bool:
     """A lost reply or failed verification cannot authorize a second mutation."""
     if not dispatched or isinstance(error, RolledBack):
         return False
+    if isinstance(op, FactoryReset) and isinstance(error, CommandRejected) and error.command == 0xaf:
+        return False
     return not (isinstance(op, Switch) and switch_rejected(error))
 
 
 @dataclass(frozen=True)
-class Session(ABC):
-    """The queue lends one bound driver and the lifetime of this job.
-
-    Handle owners implement the driver-specific ports. Recovery publication
-    stays inside the driver's guarded transaction.
-    """
-    driver: ClassVar[Driver]
-    pad_type: ClassVar[type[Gpa6Pad[Any]]]
+class Session:
+    """The queue lends one bound pad and the lifetime of this job."""
 
     pad: Gpa6Pad[Any]
     check_cancelled: Callable[[], None] | None = None
@@ -165,23 +167,20 @@ class Session(ABC):
             raise OperationCancelled("Selection retired before dispatch.")
 
     def require_lifetime(self, op: Mutation) -> None:
-        # The session owns this choice. Supplying different signals cannot
-        # replace a cached handle check or waive a request's dispatch event.
-        if self.driver.connection is Connection.SELECTION and not isinstance(op, Setting):
-            if self.check_cancelled is None or self.cancelled is not None:
-                raise ValueError("Expected the selected handle's lifetime check")
-        elif self.cancelled is None or self.dispatched is None or self.check_cancelled is not None:
+        # A standalone library restore has only the queue's selection check.
+        if isinstance(op, Restore) and self.check_cancelled is not None and self.cancelled is None:
+            return
+        if self.cancelled is None or self.dispatched is None:
             raise ValueError("Expected retirement and dispatch signals from the original selection")
+        if isinstance(op, Setting):
+            if self.check_cancelled is not None:
+                raise ValueError("Settings use the original settings selection")
+        elif self.check_cancelled is None:
+            raise ValueError("Expected the selected handle's lifetime check")
 
     def settings(self, op: Setting, publish: Publish) -> SettingsPort[Any]:
         return ProfileSettings(self.pad, baseline=op.baseline, cancelled=self.cancelled,
                                dispatched=self.dispatched, publish_recovery=publish, save=op.save)
-
-    @abstractmethod
-    def record(self, op: Record, stop: Event, ready: Callable[[], None]) -> Effect: ...
-
-    @abstractmethod
-    def vibrate(self, op: Vibration, stop: Event) -> None: ...
 
 
 def _effect(op: Record | Vibration, session: Session) -> Effect:
@@ -195,8 +194,9 @@ def _effect(op: Record | Vibration, session: Session) -> Effect:
     if isinstance(op, Record):
         if session.ready is None:
             raise ValueError("A recording needs a readiness callback")
-        return session.record(op, stop, session.ready)
-    session.vibrate(op, stop)
+        return Effect(gpa6_live.record(session.pad.ctrl, driver=session.pad.driver, expected_uid=session.pad.uid,
+                                       expected_slot=op.slot, seconds=op.seconds, stop=stop, ready=session.ready))
+    feedback.test_vibration(session.pad, expected_slot=op.slot, stop=stop)
     return Effect()
 
 
@@ -204,7 +204,7 @@ def dispatch(request: Gpa6Request, session: Session) -> Result:
     """Execute once on the serialized worker. No retry or legacy fallback."""
     driver, uid, op = request.driver, request.uid, request.operation
     pad = session.pad
-    if driver is not session.driver or not isinstance(pad, session.pad_type):
+    if type(pad) is not PAD_TYPES.get(driver) or pad.driver is not driver:
         raise identity.WrongDevice("Selected controller driver changed.")
     if pad.uid != uid or not valid_uid(uid, driver):
         raise identity.WrongDevice("Selected controller UUID changed.")
@@ -218,7 +218,7 @@ def dispatch(request: Gpa6Request, session: Session) -> Result:
 
     # The independent settings endpoint can request a fresh baseline.
     # A live review must follow an edit all the way to A0.
-    if not isinstance(op, (EditorWrite, Switch, Setting, Restore)):
+    if not isinstance(op, (EditorWrite, Switch, Setting, Restore, FactoryReset)):
         raise ValueError("Unknown GPA6 operation")
     before = op.baseline
     if isinstance(op, Setting):
@@ -232,6 +232,10 @@ def dispatch(request: Gpa6Request, session: Session) -> Result:
         raise ValueError("A recovery backup is required before writing")
     session.require_lifetime(op)
 
+    if isinstance(op, FactoryReset):
+        assert session.dispatched is not None
+        return reset_and_read(pad, op, publish_recovery=publish, check_cancelled=session.check,
+                              dispatched=session.dispatched)
     if isinstance(op, Switch):
         verified = pad.switch(op.destination, expected_config=op.baseline, publish_recovery=publish,
                               check_cancelled=session.check, dispatched=session.dispatched)

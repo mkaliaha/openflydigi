@@ -81,10 +81,9 @@ def identify(ctrl, wait=0.6):
             info = motion.read_info(ctrl, wait=wait)
             if info is None and getattr(ctrl, "unnumbered_legacy", False):
                 # A 2401 receiver can keep its name across the GPA6 change.
-                # Keep the handle in its legacy dialect. The dedicated Vader
-                # driver can opt in to further GPA6 requests.
-                info = ctrl.probe_gpa6_info(wait)
-                if info and code_for(info["device_type"]) != "f5":
+                ctrl.select_gpa6()
+                info = gpa6.Protocol(ctrl).info(timeout=wait)
+                if code_for(info["device_type"]) != "f5":
                     raise WrongDevice("Unexpected GPA6 device on the Vader receiver")
                 dialect = "gpa6"
     except gpa6.ProtocolError as exc:

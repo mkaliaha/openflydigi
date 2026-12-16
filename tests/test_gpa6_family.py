@@ -419,8 +419,7 @@ class Gpa6FamilyTests(unittest.TestCase):
 
                 with patch.object(gpa6.Protocol, "config_state", replace_peer), self.assertRaises(identity.WrongDevice):
                     pad.status()
-                self.assertEqual([cmd for cmd, _ in self.pad.history if cmd >= 0xa0], [0xa1, 0xa1])
-                self.assertEqual(self.pad.history[-1][0], 4)
+                self.assertEqual([cmd for cmd, _ in self.pad.history], [0xa1, 4, 0xa1, 4])
                 self.assertFalse(self.mutations())
 
     def test_editor_authority_excludes_other_pages_and_other_devices(self):

@@ -10,7 +10,13 @@ for physical test coverage.
 | Apex 5 | [LegacyPad](../../flydigi/drivers/legacy_family.py) | Supports force triggers. Firmware 7.0.4.5 stores macros inside the profile. |
 | Vader 5 Pro, 7.1.x.x | LegacyPad | The v3.2 layout has a separate macro store. Trigger travel is adjustable, but force triggers are unavailable. |
 | Apex 6 and Apex 6 Pro | [Gpa6Pad](../../flydigi/drivers/gpa6_pad.py) | The selected connection can supply background status. Check the reported board features for the panel and actuators. Both models support trigger waveforms. Only the Pro has linear grips. |
-| Vader 5 Pro, 7.2.2.8 | Gpa6Pad | Requires DeviceType 130, flags `0x27` and versions `22/110/10`. The 2401 receiver uses a fresh, restricted claim for each operation. No xHaptics or DualSense relay. |
+| Vader 5 Pro, 7.2.2.8 | Gpa6Pad | Requires DeviceType 130, flags `0x27` and versions `22/110/10`. No xHaptics or DualSense relay. |
+
+Discovery distinguishes the two Vader protocols on product ID `2401`.
+Once selected, both GPA6 models reuse the verified hidraw handle. Each
+operation claims it independently. A profile status check reads A1 and
+the full UUID. During a vibration hold, the test only polls the open
+descriptor for disconnects. It checks the slot and UUID before each hold.
 
 ## Reading and saving a profile
 
@@ -20,6 +26,7 @@ for physical test coverage.
 | Change slots | Keep the exact raw bank, including banks outside the desktop picker. Browsing can discard unsaved state. | Back up and recheck the outgoing slot before A2. A switch can persist pending changes. Read the destination before allowing edits. |
 | Apply and Save | Lighting follows the profile on [Apex 5](../protocol/profiles.md#apex-5-firmware-replay) and [legacy Vader](../protocol/profiles.md#vader-5-pro-firmware-replay). Before 166, verify mapping, macros and lighting even when saving only one editor. | Apply changes the reviewed domains. Save checks the destination's mapping layout and playback rules before A7. |
 | Restore | The [backup format](../reference/commands.md#legacy-profiles) determines whether a separate macro store is included. | A portable profile covers lighting, mapping and motors. A full backup also contains global settings. Use the command for the original controller family. |
+| Factory Reset | Keep the existing single-profile and all-profile operations. | Send AF FF once for the whole controller. Discard the old handle and read back the same UUID after restart. |
 
 Both drivers verify the original full identity on the claimed handle before
 writing. A lost reply can mean the controller acted. Avoid repeating a

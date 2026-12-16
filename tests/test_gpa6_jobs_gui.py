@@ -19,7 +19,6 @@ from flydigi.domain.devices import Driver, OperationCancelled
 from flydigi.drivers import apex_profiles, vader5
 from flydigi.mock.apex6 import build_pad
 from flydigi.runtime import gpa6_jobs as jobs
-from flydigi.runtime.gpa6_sessions import ApexSession, VaderSession
 
 
 class SharedJobs(MockBusTests):
@@ -123,10 +122,9 @@ class SharedJobs(MockBusTests):
             # Use the production queue and gate. Stub both final effect
             # adapters so no real input device or rumble effect is opened.
             calls.clear()
-            capture = "flydigi.vader5_live.record" if vader else "flydigi.drivers.gpa6_live.record_apex"
-            rumble = "flydigi.vader5_live.test_vibration" if vader else "flydigi.drivers.feedback.ProfileVibrationTest"
-            with patch(capture, return_value=None) as record, patch(rumble) as vibrate, \
-                    patch("flydigi.drivers.gpa6_live.refresh_rumble"):
+            capture = "flydigi.drivers.gpa6_live.record"
+            rumble = "flydigi.drivers.feedback.test_vibration"
+            with patch(capture, return_value=None) as record, patch(rumble) as vibrate:
                 for action, run in (("record", record), ("vibration", vibrate)):
                     if vader:
                         editor.startLive(editor.revision, action)
@@ -140,13 +138,14 @@ class SharedJobs(MockBusTests):
                             worker.test_vibration(selector, pad.slot, stop)
                     idle()
                     run.assert_called_once()
-                    self.assertIs(run.call_args.args[0], pad)
+                    bound = run.call_args.args[0]
+                    self.assertIs(bound if action == "record" else bound.ctrl, pad)
                     self.assertIs(run.call_args.kwargs["stop"], stop)
             self.assertEqual([type(req.operation) for _, req, _ in calls], [jobs.Record, jobs.Vibration])
             for _, req, result in calls:
                 self.assertEqual((req.uid, req.operation.slot), (pad.uid, 1))
                 self.assertIsInstance(result, jobs.Effect)
-            self.assertEqual(sessions, {VaderSession if vader else ApexSession})
+            self.assertEqual(sessions, {jobs.Session})
 
     def test_apex(self):
         self.exercise(VARIANTS[1])
@@ -164,9 +163,8 @@ class SharedJobs(MockBusTests):
                 pad = (vader5.Gpa6Vader5 if vader else apex_profiles.Apex6)(ctrl, ctrl.uid)
                 before = pad.read().freeze()
                 ctrl.history = deque()
-                options = dict(cancelled=Event(), dispatched=Event()) if vader else dict(check_cancelled=lambda: None)
-                adapter = VaderSession if vader else ApexSession
-                session = adapter(pad, publish_recovery=lambda _: self.fail("unexpected recovery"), **options)
+                options = dict(cancelled=Event(), dispatched=Event(), check_cancelled=lambda: None)
+                session = jobs.Session(pad, publish_recovery=lambda _: self.fail("unexpected recovery"), **options)
                 # Keep the correct session, driver and full UID but supply
                 # a pad with the opposite implementation on the same handle.
                 other_pad = (apex_profiles.Apex6 if vader else vader5.Gpa6Vader5)(ctrl, ctrl.uid)
@@ -185,8 +183,7 @@ class SharedJobs(MockBusTests):
                                   replace(session, pad=type(pad)(ctrl, prefix)))
                 change = SettingChange(ctrl.uid, "quick_switch", False)
                 wrong_setting = jobs.Setting(change, None if vader else replace(before, uid="aa" * 16))
-                settings_session = session if vader else replace(
-                    session, cancelled=Event(), dispatched=Event(), check_cancelled=None)
+                settings_session = replace(session, check_cancelled=None)
                 with self.assertRaises((ValueError, identity.WrongDevice)):
                     jobs.dispatch(jobs.Gpa6Request(driver, ctrl.uid, wrong_setting), settings_session)
                 # A mixed lifetime would silently ignore one of the

@@ -22,7 +22,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from flydigi import blobs, device, factory_config, gpa6, identity, profile_write, registry, settings
 from flydigi.application import vader5_edit
 from flydigi.codecs.gpa6 import blocks, inspection, migration, profile as xmul, rules
-from flydigi.drivers import apex_profiles, vader5
+from flydigi.domain.devices import Driver
+from flydigi.drivers import apex_profiles, bus, gpa6_capture, vader5
 from flydigi.storage import apex6, vader5 as backup
 from flydigi.codecs import legacy
 from flydigi.codecs.legacy import layout
@@ -142,7 +143,7 @@ class SnapshotTests(unittest.TestCase):
     def test_gpa6_reader_refuses_a_legacy_only_layout_before_any_commands(self):
         pad = FakePad(device_type=130, firmware="7.1.5.4")
         with patch.object(pad, "send", wraps=pad.send) as send, self.assertRaises(identity.WrongDevice):
-            vader5.reader(pad)
+            gpa6_capture.qualify(pad, Driver.VADER5)
         send.assert_not_called()
 
     def test_active_slot_mapping_macros_and_motor_bytes_are_read_only(self):
@@ -641,12 +642,19 @@ class ReceiverTests(unittest.TestCase):
             with device.Controller(self.path) as ctrl:
                 with self.assertRaisesRegex(identity.WrongDevice, "7.2.2.8"):
                     identity.require(ctrl, wait=0.01)
-                self.assertEqual(ctrl.dialect, "legacy")
+                self.assertEqual(ctrl.dialect, "gpa6")
+                with self.assertRaises(gpa6.ProtocolError):
+                    ctrl.send(blobs.build(175), wait=0)
         self.assertEqual([frame for frame in self.frames if len(frame) == 33],
                          [b"\0" + gpa6.frame(1)] * 2)
         self.assertTrue(all(frame[3] in (1, 16) for frame in self.frames))
 
-    def test_gpa6_reads_use_full_unnumbered_frames_without_changing_legacy_dialect(self):
+    def test_gpa6_driver_refuses_a_legacy_handle_without_probing(self):
+        with device.Controller(self.path) as ctrl, self.assertRaises(identity.WrongDevice):
+            gpa6_capture.qualify(ctrl, Driver.VADER5)
+        self.assertFalse(self.frames)
+
+    def test_gpa6_reads_use_native_unnumbered_frames_without_legacy_probes(self):
         pad = FakeVader5()
 
         def gpa6_only(fd, frame):
@@ -655,27 +663,28 @@ class ReceiverTests(unittest.TestCase):
                 self.pending.extend(pad.send(frame))
             return len(frame)
 
-        with patch.object(device.os, "write", side_effect=gpa6_only), device.Controller(self.path) as ctrl:
-            _, uid, versions = vader5.reader(ctrl)
-            self.assertEqual((uid, versions), (pad.uid, pad.versions))
+        with patch.object(device.os, "write", side_effect=gpa6_only), bus.open_gpa6_pad(self.path) as ctrl:
+            reader = gpa6_capture.qualify(ctrl, Driver.VADER5)
+            self.assertEqual((reader.uid, reader.versions), (pad.uid, pad.versions))
             self.assertEqual([frame[3] for frame in self.frames], [1, 4, 7])
             data = vader5.snapshot(ctrl, expected_uid=pad.uid)
-            self.assertEqual(ctrl.dialect, "legacy")
+            self.assertEqual(ctrl.dialect, "gpa6")
+            self.assertEqual(ctrl.report_layout, gpa6.ReportLayout(0, 32, (0,)))
             with patch.object(pad, "main_firmware", 0x7229), self.assertRaises(identity.WrongDevice):
-                vader5.reader(ctrl)
+                gpa6_capture.qualify(ctrl, Driver.VADER5)
             self.assertEqual(self.frames[-1][3], 1)
         self.assertEqual(data["blocks"]["mapping"]["data_hex"], pad.ram(5).hex())
         self.assertEqual({cmd for cmd, _ in pad.history}, {1, 4, 7, 0xa1, 0xa3})
         self.assertTrue(all(len(frame) == 33 for frame in self.frames))
 
-    def test_gpa6_write_uses_full_frames_and_leaves_receiver_dialect_alone(self):
+    def test_gpa6_write_and_switch_stay_on_native_frames(self):
         pad = FakeVader5()
         def gpa6_only(fd, frame):
             self.frames.append(frame)
             self.pending.extend(pad.send(frame))
             return len(frame)
 
-        with tempfile.TemporaryDirectory() as directory, device.Controller(self.path) as ctrl, \
+        with tempfile.TemporaryDirectory() as directory, bus.open_gpa6_pad(self.path) as ctrl, \
                 patch.object(device.os, "write", side_effect=gpa6_only):
             before = vader5.read_config(ctrl, expected_uid=pad.uid)
             wanted = before.copy()
@@ -686,7 +695,7 @@ class ReceiverTests(unittest.TestCase):
             selected = vader5.switch_slot(ctrl, 1, expected_uid=pad.uid,
                 expected_config=result, publish_recovery=partial(backup.publish_recovery, Path(directory) / "switch.json"))
             self.assertEqual(selected.cfg_id, 1)
-            self.assertEqual(ctrl.dialect, "legacy")
+            self.assertEqual(ctrl.dialect, "gpa6")
             self.assertEqual(result.blocks(), wanted.blocks())
             self.assertFalse(result.source["mock"])
         self.assertTrue(all(len(frame) == 33 and frame[:3] == b"\0\x5a\xa5" for frame in self.frames))

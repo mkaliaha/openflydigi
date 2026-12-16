@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Exercise both GPA6 handle lifetimes through one ordered desktop job."""
+"""Exercise both GPA6 editors through one ordered desktop job."""
 from collections import deque
 from dataclasses import replace
 import json
@@ -16,16 +16,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from test_apex6_gui import MockBusTests
 from test_gpa6_family import VARIANTS
-from flydigi import gpa6 as wire, mock
+from flydigi import gpa6 as wire, mock, registry
+from flydigi.drivers import bus
 from flydigi.application.gpa6_profiles import EditorWrite
 from flydigi.application.settings import SettingChange
 from flydigi.codecs.gpa6.lighting import LightingConfig
 from flydigi.domain.devices import Driver
-from flydigi.drivers.apex_profiles import Apex6
-from flydigi.drivers.vader5 import Gpa6Vader5
 from flydigi.storage import apex6, vader5
 from flydigi.runtime import gpa6_jobs as gpa6
-from flydigi.runtime.gpa6_sessions import ApexSession, VaderSession
 from gui.jobs.requests import Gpa6Job, SettingsRequest, SettingsTarget
 from gui.worker import DeviceWorker
 
@@ -47,9 +45,9 @@ class Gpa6QueueTests(MockBusTests):
             self.path = f"mock:pad{index}"
             self.pad = mock.instance(self.path)
             self.driver = driver
-            if driver is Driver.APEX6:
-                self.worker.select_pad("uid:" + self.pad.uid)
-                self.worker.set_pad_ready(True)
+            target = registry.selection_target(registry.probe(self.path, registry.KIND_PAD, deep=True))
+            self.worker.select_pad(target.selector, target)
+            self.worker.set_pad_ready(True)
             yield driver
 
     def job(self, operation, **options):
@@ -115,13 +113,27 @@ class Gpa6QueueTests(MockBusTests):
                     self.job(gpa6.CurrentSetting(request.change), settings_request=request)
                 self.assertFalse(self.pad.history)
 
-    def test_editor_only_settings_never_invalidate_the_other_cached_connection(self):
+    def test_selected_handle_is_reused_and_closed_on_retirement(self):
+        for driver in self.targets():
+            with self.subTest(driver=driver), patch.object(bus, "open_gpa6_pad", wraps=bus.open_gpa6_pad) as opened, \
+                    patch.object(self.pad, "close", wraps=self.pad.close) as closed:
+                self.read()
+                self.perform(self.job(gpa6.Poll()))
+                self.read()
+                opened.assert_called_once_with(self.path)
+                self.assertIs(self.worker.executor._ctrl, self.pad)
+                closed.assert_not_called()
+                self.worker.select_pad("")
+                closed.assert_called_once()
+                self.assertIsNone(self.worker.executor._ctrl)
+
+    def test_editor_only_settings_cannot_borrow_the_cached_handle_without_a_review(self):
         for driver in self.targets():
             before = self.read()
             if driver is Driver.APEX6:
-                selected = self.worker.executor._ctrl
-                self.assertIsNotNone(selected)
                 continue
+            selected = self.worker.executor._ctrl
+            self.assertIs(selected, self.pad)
             request = self.setting(before)
             self.pad.history.clear()
             selected.history.clear()
@@ -152,8 +164,7 @@ class Gpa6QueueTests(MockBusTests):
             self.assertTrue(job.dispatched.is_set() and Path(recovery).is_file(), message)
             self.assertIn(before.uid, self.worker.executor._unverified_profiles)
             self.assertNotIn("aa" * 16, self.worker.executor._unverified_profiles)
-            # A request-scoped reader must leave the other selection alone.
-            self.assertEqual(self.worker.executor._ctrl is None, driver is Driver.APEX6)
+            self.assertIsNone(self.worker.executor._ctrl)
             if driver is Driver.APEX6:
                 self.worker.set_pad_ready(True)
             self.read()
@@ -260,20 +271,17 @@ class Gpa6QueueTests(MockBusTests):
     def test_mutations_require_the_lifetime_of_the_handle_owner(self):
         for driver in self.targets():
             before = self.read()
-            if driver is Driver.APEX6:
-                # Events cannot replace a cached handle's selection check.
-                session = ApexSession(Apex6(self.pad, before.uid), cancelled=Event(), dispatched=Event(),
-                                      publish_recovery=lambda _: self.fail("unexpected recovery"))
-            else:
-                # An independently opened handle needs the job's events.
-                session = VaderSession(Gpa6Vader5(self.pad, before.uid), check_cancelled=lambda: None,
-                                       publish_recovery=lambda _: self.fail("unexpected recovery"))
+            pad = gpa6.PAD_TYPES[driver](self.pad, before.uid)
+            session = gpa6.Session(pad, check_cancelled=lambda: None, cancelled=Event(), dispatched=Event(),
+                                   publish_recovery=lambda _: self.fail("unexpected recovery"))
             self.pad.history.clear()
-            for operation in (gpa6.Switch(before, 2), EditorWrite(before, before, lighting=False, save=True)):
-                with self.subTest(driver=driver, operation=type(operation).__name__):
-                    with self.assertRaises(ValueError):
-                        gpa6.dispatch(self.job(operation).request, session)
-                    self.assertFalse(self.pad.history)
+            for operation in (gpa6.Switch(before, 2), EditorWrite(before, before, lighting=False, save=True),
+                              gpa6.FactoryReset.review(driver, before)):
+                for missing in ("cancelled", "dispatched", "check_cancelled"):
+                    with self.subTest(driver=driver, operation=type(operation).__name__, missing=missing):
+                        with self.assertRaises(ValueError):
+                            gpa6.dispatch(self.job(operation).request, replace(session, **{missing: None}))
+                        self.assertFalse(self.pad.history)
 
     def test_one_task_preserves_exact_request_and_marks_real_mutations(self):
         tasks = set()
