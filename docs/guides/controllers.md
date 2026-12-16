@@ -297,6 +297,12 @@ even when the editor shows two presses.
 
 ## Inspect an Apex 5
 
+The standard Apex 5 (128), EVA (129), Wuchang (133), Honkai: Star Rail
+Castorice (134), Genshin Impact Skirk · Void Star (135) and Dragon Ball Z
+(136) share the same controls and firmware rules. The device picker shows
+the edition unless you set a nickname. Use the reported device type to
+choose the [stock screen animation](screen.md#restore-the-apex-5-stock-animation).
+
 **Save pending edits before running `list`.** It activates each slot in turn
 and tries to restore the initial selection. Selecting it again cannot recover
 unsaved working data.

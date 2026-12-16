@@ -122,7 +122,7 @@ workflow inputs or release assets.
 |---|---|---|
 | `f5-7154.bin` | [Vader 5 Pro 7.1.5.4](../protocol/profiles.md#vader-5-pro-firmware-replay) | Legacy profile and macro handlers, onboard recording and playback. Check stale Save refusal, Apply, Save, fresh RAM reload and packed restore. |
 | `f5-7228.bin` | [Vader 5 Pro 7.2.2.8](../research/vader5.md#reproduce) | GPA6 dispatcher, configuration tasks and mapping engine. Exercise discovery through a synthetic 2401 receiver, four-block edit, Save, C to X playback, reload and reviewed restore. |
-| `k5-7045.bin` | [Apex 5 7.0.4.5](../protocol/profiles.md#apex-5-firmware-replay) | Legacy profile, inline macro, button mapper and adaptive trigger handlers. Check stale Save refusal, B to X, timed M1 playback after Save and reload, backup restore, grip binding and live reset. |
+| `k5-7045.bin` | [Apex 5 7.0.4.5](../protocol/profiles.md#apex-5-firmware-replay) | Check packet destinations on all six simulated editions. Test stale Save refusal, B to X, inline M1 playback after Save and reload, backup restore, grip binding and live reset on the standard edition. |
 | `k6-9086.bin` | [Apex 6 family 9.0.8.6](../research/vader5.md#reproduce) | Mapping loader and playback, A1 configuration state, motor and waveform handlers. Exercise the Fusion session and M1 to X edit with synthetic base and Pro boards. |
 
 Set up the environment once. The install step can use a locally available

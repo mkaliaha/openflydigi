@@ -114,11 +114,11 @@ def probe_pad(ctrl, entry, deep=False):
     device_type = found["device_type"]
     code = found["code"]
     entry.update(info=info, device_type=device_type, code=code,
-                 model=identity.PRODUCT_NAMES.get(code), mac=info["mac"],
+                 model=identity.model_name(device_type), mac=info["mac"],
                  battery=info["battery_level"], charging=info["charging"],
                  connect_type=info["connect_type"], firmware=found["firmware"])
     if found["dialect"] == "gpa6":
-        entry.update(model=gpa6.SKUS.get(device_type, entry["model"]), battery_steps=10,
+        entry.update(battery_steps=10,
                      dialect="gpa6", experimental=device_type in gpa6.SKUS,
                      features={k: info[k] for k in gpa6.FEATURES})
         driver = driver_for(access.observation(entry))
