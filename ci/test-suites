@@ -32,6 +32,7 @@ backend tests/test_cd2.py
 backend tests/test_charger.py
 backend tests/test_cli.py
 backend tests/test_daemon.py
+shell tests/test_desktop_launch.py
 backend tests/test_device.py
 backend tests/test_edit_sessions.py
 backend tests/test_ds5_apex6.py

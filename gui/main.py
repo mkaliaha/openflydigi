@@ -12,10 +12,14 @@ though `App` is only named once here.
 Registered types are also what lets qmllint check the QML: see
 `tools/generate-qmltypes`.
 """
+import fcntl
+import hashlib
 import os
+from pathlib import Path
+import socket
 import sys
 
-from PySide6.QtCore import QUrl
+from PySide6.QtCore import QSocketNotifier, QStandardPaths, QUrl
 from PySide6.QtGui import QIcon
 from PySide6.QtQml import QQmlApplicationEngine, qmlTypeId
 from PySide6.QtQuickControls2 import QQuickStyle
@@ -57,7 +61,43 @@ def app_singleton(engine):
         qmlTypeId(QML_MODULE, QML_MODULE_MAJOR, QML_MODULE_MINOR, "App"))
 
 
+def _claim_desktop(launches: socket.socket) -> bool:
+    """Queue an activation for the existing window or become the first launch."""
+    runtime = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.RuntimeLocation)
+    if not runtime:
+        raise OSError("No private runtime directory for OpenFlydigi")
+    # Keep separate displays and mock sessions independent of the live desktop.
+    display = os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY", "")
+    session = display + "\0" + os.environ.get("FLYDIGI_MOCK_BUS", "")
+    key = hashlib.blake2s(os.fsencode(session), digest_size=8).hexdigest()
+    path = Path(runtime) / f"openflydigi-{key}.sock"
+    launches.setblocking(False)
+    # Serialize stale socket recovery and bind. A second click during QML
+    # startup can already enqueue a datagram before the event loop starts.
+    with path.with_suffix(".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            launches.sendto(os.environb.get(b"XDG_ACTIVATION_TOKEN", b""), str(path))
+        except (FileNotFoundError, ConnectionRefusedError):
+            path.unlink(missing_ok=True)
+            launches.bind(str(path))
+            return True
+        except BlockingIOError:
+            pass  # The running instance already has a full queue of activations.
+        return False
+
+
 def main():
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as launches:
+        if not _claim_desktop(launches):
+            return 0
+        try:
+            return _run_desktop(launches)
+        finally:
+            Path(launches.getsockname()).unlink(missing_ok=True)
+
+
+def _run_desktop(launches: socket.socket) -> int:
     # Must precede the first QQuickWindow, or Controls render in the default
     # style and look alien on a KDE desktop.
     QQuickStyle.setStyle("org.kde.desktop")
@@ -83,6 +123,22 @@ def main():
 
     app = app_singleton(engine)
     tray = DesktopTray(app, engine.rootObjects()[0])
+
+    def activate():
+        try:
+            token = launches.recv(4096)
+        except BlockingIOError:
+            return
+        # Qt Wayland uses the launcher's token when showing or activating the window.
+        if token:
+            os.environb[b"XDG_ACTIVATION_TOKEN"] = token
+        try:
+            tray.show_window()
+        finally:
+            os.environ.pop("XDG_ACTIVATION_TOKEN", None)
+
+    notifier = QSocketNotifier(launches.fileno(), QSocketNotifier.Type.Read)
+    notifier.activated.connect(activate)
     tray.quitRequested.connect(qt_app.quit)
     qt_app.aboutToQuit.connect(tray.shutdown)
     qt_app.aboutToQuit.connect(app.shutdown)

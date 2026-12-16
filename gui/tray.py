@@ -87,6 +87,7 @@ class DesktopTray(QObject):
         super().__init__(window)
         self.app = app
         self.window = window
+        self._restore_state = window.windowStates() & ~Qt.WindowState.WindowMinimized
         self._busy = False
         self._refreshing = False
         self._quitting = False
@@ -105,7 +106,7 @@ class DesktopTray(QObject):
         self.icon = QSystemTrayIcon(icon, self)
         self.icon.setToolTip("OpenFlydigi")
         self.menu = QMenu()
-        self.menu.addAction("Open OpenFlydigi", self._show_window)
+        self.menu.addAction("Open OpenFlydigi", self.show_window)
         self.menu.addSeparator()
         self._detection = self.menu.addAction("Checking game detection…", self._change_detection)
         self._detection.setEnabled(False)
@@ -120,7 +121,7 @@ class DesktopTray(QObject):
         self.icon.setContextMenu(self.menu)
         self.menu.aboutToShow.connect(self.refresh)
         self.icon.activated.connect(self._activated)
-        self.icon.messageClicked.connect(self._show_window)
+        self.icon.messageClicked.connect(self.show_window)
         app.setup.keepInTrayChanged.connect(self._apply_preference)
         app.setup.busyChanged.connect(self._setup_busy_changed)
         window.installEventFilter(self)
@@ -133,10 +134,15 @@ class DesktopTray(QObject):
             self.refresh()
         else:
             if self._watch.isActive() and not self.window.isVisible():
-                self._show_window()
+                self.show_window()
             self._watch.stop()
 
     def eventFilter(self, watched, event):
+        if event.type() == QEvent.Type.WindowStateChange:
+            # Some platforms replace the previous state when minimizing.
+            states = self.window.windowStates()
+            if states != Qt.WindowState.WindowMinimized:
+                self._restore_state = states & ~Qt.WindowState.WindowMinimized
         if (event.type() == QEvent.Type.Close and not self._quitting and
                 self.icon.isVisible() and self.icon.isSystemTrayAvailable()):
             event.ignore()
@@ -150,7 +156,7 @@ class DesktopTray(QObject):
             return
         if not self.icon.isSystemTrayAvailable():
             if not self.window.isVisible():
-                self._show_window()
+                self.show_window()
             return
         if self._refreshing or self._busy or self._quitting or self.app.setup.changingService:
             return
@@ -174,13 +180,13 @@ class DesktopTray(QObject):
     def _activated(self, reason):
         if reason in (QSystemTrayIcon.ActivationReason.Trigger,
                       QSystemTrayIcon.ActivationReason.DoubleClick):
-            self._show_window()
+            self.show_window()
 
-    def _show_window(self):
+    def show_window(self):
         if self.window.windowState() == Qt.WindowState.WindowMinimized:
-            self.window.showNormal()
-        else:
-            self.window.show()
+            self.window.setWindowStates(self._restore_state)
+        # QWindow.show() can reset a maximized window to its normal size.
+        self.window.setVisible(True)
         self.window.raise_()
         self.window.requestActivate()
 
@@ -231,7 +237,7 @@ class DesktopTray(QObject):
     def _request_quit(self):
         if self._busy:
             return
-        self.app.navigation.requestTrayQuit(self._show_window)
+        self.app.navigation.requestTrayQuit(self.show_window)
 
     @Slot(int)
     def _quit_confirmed(self, revision):
@@ -286,7 +292,7 @@ class DesktopTray(QObject):
         if target in ("start", "stop", "quit") and self.app.setup.loaded:
             self.app.setup.refresh()
         if error:
-            self._show_window()
+            self.show_window()
             self.app.device.error = error
         elif target in ("start", "stop"):
             message = "Game detection started." if target == "start" else "Game detection stopped."

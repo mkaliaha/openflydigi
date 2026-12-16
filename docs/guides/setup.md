@@ -361,10 +361,14 @@ time to restore its controller and release its USB port. Other controllers
 keep their sessions. Attaching a virtual USB device still uses the existing
 authentication prompt.
 
+Opening OpenFlydigi again from the applications menu brings the existing
+window to the front at its previous size, even if it was minimized or
+hidden in the tray.
+
 Turn on **Setup → Desktop → Keep OpenFlydigi in the system tray** to hide
 the window when you close it. Hiding keeps drafts and active relays. Click
-the icon to reopen the app. Quitting waits for pending writes and can take
-longer while a setup authorization is open.
+the icon to restore the window at its previous size. Quitting waits for
+pending writes and can take longer while a setup authorization is open.
 
 The tray menu offers **Start game detection** or **Stop game detection** based
 on the current service state. Both actions preserve your startup preferences

@@ -46,6 +46,12 @@ The application, organisation and desktop file IDs are `openflydigi`.
 The display name is OpenFlydigi and the theme icon is `input-gaming`.
 Installation removes `flydigi-apex5.desktop` to avoid duplicate launchers.
 
+The first launch listens on a private Unix socket in the user's runtime
+directory. Later launches on the same display restore and focus the existing
+window, even if the tray is disabled. Only the first launch loads
+QML, starts the device worker and applies the game detection preference.
+Different `FLYDIGI_MOCK_BUS` values keep test desktops separate.
+
 ## Import direction
 
 **Keep dependencies one-way from `gui/` to `flydigi/`.** Most backend files
