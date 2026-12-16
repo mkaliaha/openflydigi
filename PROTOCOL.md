@@ -721,20 +721,41 @@ changes nothing — [docs/protocol/settings.md](docs/protocol/settings.md).
 
 ### 8d. The serial path — UART OTA over USB CDC, the route that drives the panel
 
-`flydigi/screen_ota.py`. Verified on a wired Apex 5: a test card and a 14-frame animation, each
-written at base `0x002ff000` as returned by `PicGetBaseAddr`, each followed by the pad rebooting
-itself and coming back on the HID bus.
+Apex 5 and Apex 6 use [one serial uploader](flydigi/screen_ota.py) after
+[model-specific USB handover](flydigi/drivers/screens.py). The Apex 5
+previously waited for 50 ms of silence after each reply. Across 6,606 erase
+and write exchanges those waits alone added about 330 seconds.
 
-| | |
-|---|---|
-| Exchange rate | **~19 a second, ~52 ms each** — steady, and the same for one frame or fourteen |
-| One frame | 7 erases + 466 writes = 473 exchanges, **~25 s** |
-| 14 frames | 88 erases + 6518 writes = 6606 exchanges, **5 m 46 s** (predicted 346 s, measured 346 s) |
-| The 255-frame ceiling | about **1.8 hours** |
+**Wired Apex 5 timing.** The old uploader took about 25 s for a single
+test card (7 erases and 466 writes) and **346 s** for a 14-frame animation
+(88 erases and 6,518 writes). On December 16, 2026 the shared uploader sent
+a numbered 14-frame animation (358,456 bytes, 100 ms per frame) to a
+standard Apex 5, device type 128, firmware 7.0.4.5. The frame count and
+transfer size matched the original test. The artwork differed.
 
-These are measurements of the legacy uploader, including its 50 ms quiet-period
-read after each reply. The newer Apex 6 route parses complete ACKs immediately;
-do not extrapolate this timing to that route.
+| Phase | From first request through last matching ACK |
+|---|---:|
+| 88 erases | 4.164 s |
+| 6,518 writes | 6.527 s |
+| Erases and writes together | **10.691 s** |
+| Complete serial transfer, base request through reset ACK | **11.155 s** |
+
+The serial measurement includes the 200 ms delay after the base reply,
+version query, checksum calculation and reset. It excludes command 31,
+a manual cable reconnect on the same chipset port before opening the tty,
+and the final synchronization. The controller again returned base
+`0x002ff000`. All 6,609 requests succeeded with **zero retries**. The final
+write at `0x00356823` declared 30 packet bytes and 21 data bytes. The chip
+echoed the address and 21 in `00 05 06 00 23 68 35 00 15 00`, then acknowledged
+the single reset with `00 0c 00 00`.
+
+Offline replay of the captured replies reproduced all 6,609 requests
+with each driver, both with whole replies and one byte at a time.
+The operator confirmed playback of frames 01–14 and the
+moving marker. The first check 15 seconds after reset found the same UID
+on the same USB path. Settings, active slot, profile version tags, active
+mapping and lighting matched the pre-upload backup. The screen has no
+image readback.
 
 The Apex 5 CLI and backend reject more than 255 frames before serial
 upgrade entry. The GUI takes the first 255 and warns when the decoder
@@ -818,26 +839,38 @@ On Linux the port lookup is the only part that does not transfer: Space Station 
 
 #### The state machine
 
-Out: `[opcode][length uint16 LE][payload…]`. In: `[result][opcode][length uint16][payload…]`, with
-a short (<5 byte) reply carrying opcode 12 as the end-of-session signal. A 300 ms timer drives it,
-and 60 ticks without a reply — 18 seconds — aborts.
+Requests carry `[opcode][length uint16 LE][payload…]`. The older Space
+Station updater used a 300 ms timer and aborted after 60 ticks. OpenFlydigi
+uses the [newer picture sequence](docs/protocol/screen.md#screen-upload-compatibility-with-apex-5)
+for both models.
 
 ```
-11  PicGetBaseAddr   len=4   picType, picNum, frameRate, isRestoreDefault -> baseAddr uint32 at [4]
-10  PicGetVersion    len=6   --                                           -> version
- 3  EraseSector      len=6   addr uint32       x ceil(size/4096), addr = base + i*4096
- 5  WriteData        len=64  addr uint32, 55, 0, then 55 data bytes  x ceil(size/55)
-12  PicResetDevice   len=8   totalLength uint32, crc32 uint32         -> done
+11  PicGetBaseAddr   len=4    picType, picNum, frameRate, isRestoreDefault -> baseAddr uint32
+10  PicGetVersion    len=6    no payload                                   -> version
+ 3  EraseSector      len=6    addr uint32                                   -> addr
+ 5  WriteData        len=9+n  addr uint32, n uint16, n data bytes           -> addr, n
+12  PicResetDevice   len=8    totalLength uint32, crc32 uint32              -> done
 ```
 
-The first column is the opcode. **The base address is fetched first even though it is the higher
-opcode** — `PicGetVersion = 10, PicGetBaseAddr = 11`, and the state machine runs 11 then 10.
+Fetch the base first, check 4,096-byte alignment and reject any erase range
+that overflows 32 bits. Wait 200 ms once, then request the version. Erase
+`ceil(size/4096)` sectors starting at the returned base, then write consecutive
+chunks of up to 55 bytes. Only `WriteData` counts the complete packet in its
+length field. A full write declares 64/55 for packet/data lengths. A short
+write declares its actual lengths and carries no padding.
 
-**Do not compute the length field.** It means something different per opcode and is inconsistent
-with the bytes that follow in three of the five: `PicGetVersion` says 6 and sends no payload,
-`EraseSector` says 6 and sends 4, `WriteData` says 64 which is the *whole packet* rather than its
-payload. Only `PicGetBaseAddr` and `PicResetDevice` state their own payload length. Copy the
-constants.
+Normal success replies carry `[0][opcode][body length uint16 LE][body…]`.
+The body is four bytes for base, version and erase, six for write. Collect
+fragments, skip stale replies and advance as soon as the opcode and expected
+echoes match. A reply that began before the current request cannot confirm
+it. An erase echoes the address. A write echoes both address and data
+length. Each attempt has one 3 s ACK deadline. Without a match, retry
+the identical packet up to three times before reset. A device rejection or
+disconnect stops the transfer.
+
+Send reset once after all writes are acknowledged. A two-byte `00 0c`
+suffices. A missing reset ACK leaves the outcome uncertain because the
+screen may already be synchronizing. Never replay the whole image automatically.
 
 The CRC is a CRC-32 variant of their own: the standard reflected table, but fed MSB-first and
 indexed with **bits 8..15** of the running value rather than its top byte, seeded 0, no final xor,
@@ -872,10 +905,10 @@ Four statements from Space Station's own dialogs:
 | Any firmware update failed | "Upgrade failed with {type}. Please attempt the upgrade again" — with a Retry button |
 | Controller abnormal after an SI flash | "**Hold the START button (lower right of LOGO) for 8 seconds** to restore controller function" |
 
-A failed flash is retried rather than recovered from, so upgrade mode stays addressable. Two uploads
-have gone across and back on hardware (§8d). A failed *picture* upload leaves a pad that is still a
-gamepad with a stale picture region, retryable with `--port` and without a second command 31. A
-power cycle is *contraindicated* only during the ~15 s resource sync after a successful write.
+If the reset reply is missing, keep the controller powered and let it
+synchronize before checking playback. If the screen remains in bootloader
+mode, verify the tty and use [explicit recovery](docs/guides/screen.md#safety-requirements)
+to resend the complete picture without a second command 31.
 
 ---
 

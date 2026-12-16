@@ -22,30 +22,20 @@ The xHaptics Engine **5.0.1.4** and its bundled `FirmwareConsole.exe` and
   carrying total byte count and the same checksum algorithm. The base address
   comes from the chip.
 
-Both routes check the result byte and opcode, the echoed erase address
-and the echoed write address and declared length. The picture base must
-align to a 4,096-byte sector and the entire erase range must fit in the
-32-bit address space. A rejection stops the transfer. Reset is sent once,
-only after all writes were acknowledged. Its reply can be as short as
-two bytes. Losing the connection or the reply during reset leaves completion
-uncertain. These are host-side checks. The [paired bootloader tests](../../tests/test_apex6_screen.py)
-simulate failures on both routes.
+Upgrade entry uses command **31 / 0x1f**, payload **4**. Apex 6 uses a
+32-byte GPA6 report with the checksum at byte 31. Offline Unicorn execution
+of the native encoder at RVA `0x218a90` exactly matches `gpa6.frame(31, b"\x04")`.
+Apex 5 uses the legacy report ID, envelope and checksum placement in
+`screen_ota.enter_upgrade_mode`. Each driver checks the selected controller
+and its physical USB path during handover.
 
-The shared uploader retains these differences:
-
-1. Upgrade entry is still command **31 / 0x1f**, payload **4**, but the engine
-   uses GPA6 framing: a 32-byte report with checksum at byte 31. Offline Unicorn
-   execution of the native encoder at RVA `0x218a90` exactly matches
-   `gpa6.frame(31, b"\x04")`. The existing `screen_ota.enter_upgrade_mode` uses
-   the legacy report-ID/envelope and checksum placement instead.
-2. The bundled updater encodes the actual final write length. For one 25,604-byte
-   frame the last payload is 29 bytes, with packet/data length fields **38/29**;
-   our Apex 5 path retains **64/55** even for this short tail. This is a newer
-   uploader difference, not proof that Apex 6 firmware rejects the older form.
-3. The Apex 5 route waits for a quiet period after each reply and makes a
-   single attempt per command. The Apex 6 route buffers fragmented or
-   coalesced replies and can retry the identical packet up to three times
-   if it receives no matching acknowledgement before reset.
+After handover both models use the [same serial state machine](../../PROTOCOL.md#the-state-machine).
+The updater rounds positive intervals to 10 ms ticks, with ties rounded up
+and a minimum of one tick. For example, 25 ms becomes 30 ms. The final
+write of a single frame carries 29 bytes in a 38-byte packet. The
+[wired Apex 5 test](../../PROTOCOL.md#8d-the-serial-path--uart-ota-over-usb-cdc-the-route-that-drives-the-panel)
+also confirmed the actual length echo for a 21-byte tail. Neither model
+needs a quiet period after a complete ACK.
 
 ## LCD settings
 
@@ -71,14 +61,19 @@ before upgrade entry: 1–150 exact frames and 1–2500 ms intervals. Interval
 rounding matches the web editor's hundredths-of-a-second encoding. The legacy
 serial route rejects more than 255 frames before entry.
 
-The [screen tests](../../tests/test_apex6_screen.py) cover four independently
-generated complete vendor packet sequences (1, 2, 5 and 150 frames; 74,558 packets), invalid input,
-model/UUID/wired/USB-path checks, short tails, result/echo failures, bounded
-retries, fragmented replies, disconnects and explicit restart. Reproduce the
+The [screen tests](../../tests/test_apex6_screen.py) run both drivers against
+four independently generated vendor sequences (1, 2, 5 and 150 frames,
+74,558 packets per driver). They also cover invalid input, model, UUID,
+cable and USB path checks, short and full final writes, result and echo
+failures, bounded retries, fragmented and combined replies, disconnects,
+uncertain reset outcomes and explicit restart. Reproduce the
 fixture with `tools/gen-apex6-screen-fixtures` and a .NET 10 SDK plus the pinned
 extracted assemblies. The generator invokes the vendor packet builder on an
 uninitialized object without opening hardware or importing our protocol code.
-Normal tests need neither vendor binaries nor .NET.
+Normal tests need neither vendor binaries nor .NET. Offline replay of the
+three wired Pro captures below reproduced all 476, 948 and 64,638 requests
+respectively with both drivers, including when replies arrived one byte
+at a time.
 
 ## Hardware tests
 

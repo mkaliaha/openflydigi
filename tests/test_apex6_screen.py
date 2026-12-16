@@ -19,7 +19,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from flydigi import gpa6, identity, screen_ota
-from flydigi.application.screens import Picture, upload_screen
+from flydigi.application.screens import Picture, ResetUncertain, upload_screen
 from flydigi.domain.devices import Driver, RecoveryPort
 from flydigi.drivers.screens import ScreenTransport
 from flydigi.mock.apex6 import FakeApex6
@@ -81,7 +81,7 @@ class ScreenChip:
             raise AssertionError(f"unexpected opcode {op}")
         self.replies.extend(self.fault(packet, reply))
 
-    def read_reply(self, timeout=None):
+    def read_chunk(self, timeout=None):
         return self.replies.popleft() if self.replies else None
 
 
@@ -107,13 +107,16 @@ class WiredPad(FakeApex6):
 
 
 class TransferTests(unittest.TestCase):
+    driver = Driver.APEX6
+
     def setUp(self):
         self.chip, self.frames = ScreenChip(), frames(1)
-        self.addCleanup(patch.stopall)
-        patch("flydigi.screen_ota.time.sleep").start()
+        sleeper = patch("flydigi.screen_ota.time.sleep")
+        self.sleep = sleeper.start()
+        self.addCleanup(sleeper.stop)
 
     def upload(self, **kwargs):
-        return screen_ota.transfer(self.chip, Picture(Driver.APEX6, self.frames, **kwargs))
+        return screen_ota.transfer(self.chip, Picture(self.driver, self.frames, **kwargs))
 
     def test_independent_vendor_packet_sequences(self):
         fixture = json.loads((ROOT / "tests/fixtures/apex6-screen.json").read_text())
@@ -121,7 +124,7 @@ class TransferTests(unittest.TestCase):
             with self.subTest(count=case["count"]):
                 chip = ScreenChip()
                 data = frames(case["count"])
-                screen_ota.transfer(chip, Picture(Driver.APEX6, data, case["interval_ms"], case["restore_default"]))
+                screen_ota.transfer(chip, Picture(self.driver, data, case["interval_ms"], case["restore_default"]))
                 digest = hashlib.sha256()
                 for packet in chip.packets:
                     digest.update(struct.pack("<i", len(packet)))
@@ -129,6 +132,7 @@ class TransferTests(unittest.TestCase):
                 self.assertEqual(digest.hexdigest(), case["packets_sha256"])
                 self.assertEqual(len(chip.packets), case["packet_count"])
                 self.assertEqual(chip.memory, b"".join(data))
+                self.assertEqual(chip.packets[0].hex(), case["first"])
                 self.assertEqual(chip.packets[-2].hex(), case["last_write"])
                 self.assertEqual(chip.packets[-1].hex(), case["reset"])
 
@@ -138,7 +142,7 @@ class TransferTests(unittest.TestCase):
         def progress(done, total):
             seen.append((done, total, len(self.chip.packets)))
 
-        screen_ota.transfer(self.chip, Picture(Driver.APEX6, self.frames), progress)
+        screen_ota.transfer(self.chip, Picture(self.driver, self.frames), progress)
         self.assertEqual(seen[0], (0, seen[-1][1], 0))
         self.assertGreater(seen[0][1], 0)
 
@@ -149,24 +153,81 @@ class TransferTests(unittest.TestCase):
         self.assertEqual((len(packet), struct.unpack("<H", packet[1:3])[0],
                           struct.unpack("<H", packet[7:9])[0]), (38, 38, 29))
 
-    def test_preflight_rejects_bad_resources_without_serial_writes(self):
-        for data, interval in [([],100), (self.frames*151,100), ([b"bad"],100),
-                ([b"\x05"+self.frames[0][1:]],100), (self.frames,0),
-                (self.frames,float("nan")),(self.frames,2501), (self.frames,True)]:
-            with self.subTest(interval=interval, count=len(data)):
-                with self.assertRaises(screen_ota.OtaError):
-                    screen_ota.transfer(self.chip, Picture(Driver.APEX6, data, interval))
-        self.assertEqual(self.chip.packets, [])
+    def test_fourteen_frames_and_full_final_write(self):
+        for count, size in ((14, 21), (55, 55)):
+            with self.subTest(count=count):
+                self.chip, self.frames = ScreenChip(), frames(count)
+                self.upload()
+                last = self.chip.packets[-2]
+                self.assertEqual(struct.unpack("<BHIH", last[:9]),
+                                 (5, size + 9, self.chip.base + count * 25604 - size, size))
+                self.assertEqual(self.chip.memory, b"".join(self.frames))
+                if count == 14:
+                    self.assertEqual(len(self.chip.packets), 6609)
 
-    def test_only_legacy_stock_restores_accept_zero(self):
-        for driver, restore, interval in [
-            (Driver.LEGACY, False, 0), (Driver.APEX6, True, 0),
-            (Driver.LEGACY, True, False), (Driver.LEGACY, True, -1),
-            (Driver.LEGACY, True, float("nan")),
-        ]:
-            with self.subTest(driver=driver, restore=restore, interval=interval):
-                with self.assertRaises(screen_ota.OtaError):
-                    Picture(driver, self.frames, interval, restore)
+    def test_immediate_acks_and_one_base_delay(self):
+        def check_delay(seconds):
+            self.assertEqual([p[0] for p in self.chip.packets], [11])
+            self.assertFalse(self.chip.replies)
+
+        self.sleep.side_effect = check_delay
+        with patch.object(self.chip, "read_chunk", wraps=self.chip.read_chunk) as read:
+            self.upload()
+        self.sleep.assert_called_once_with(0.2)
+        self.assertEqual(read.call_count, len(self.chip.packets))
+        for call in read.call_args_list:
+            self.assertTrue(0 < call.kwargs["timeout"] <= 3)
+
+    def test_stale_replies_cannot_extend_the_ack_deadline(self):
+        now = 0
+        timeouts = []
+
+        def stale(timeout):
+            nonlocal now
+            timeouts.append(timeout)
+            now += 1
+            return b"\0\x03\x04\0" + bytes(4)
+
+        with patch.object(screen_ota.time, "monotonic", side_effect=lambda: now), \
+                patch.object(self.chip, "read_chunk", side_effect=stale):
+            with self.assertRaisesRegex(screen_ota.OtaError, "4 attempts"):
+                self.upload()
+        self.assertEqual(timeouts, [3, 2, 1] * 4)
+        self.assertEqual(self.chip.packets, [self.chip.packets[0]] * 4)
+        self.sleep.assert_not_called()
+
+    def test_stale_echo_followed_by_matching_fragmented_ack(self):
+        def fault(packet, reply):
+            if packet[0] in (3, 5):
+                stale = bytearray(reply)
+                stale[4] ^= 1
+                return [stale[:3], stale[3:] + reply[:1], reply[1:]]
+            if packet[0] == 12:
+                return [reply[:1], reply[1:2]]
+            return [reply]
+
+        self.chip.fault = fault
+        self.upload()
+        self.assertEqual(len(self.chip.packets), 476)
+        self.assertIsNotNone(self.chip.reset)
+
+    def test_disconnect_stops_even_with_retries_available(self):
+        for target in (3, 5, 12):
+            with self.subTest(opcode=target):
+                self.chip = ScreenChip()
+                read = self.chip.read_chunk
+
+                def disconnected(timeout):
+                    if self.chip.packets[-1][0] == target:
+                        raise screen_ota.OtaError("disconnected")
+                    return read(timeout)
+
+                error = "uncertain" if target == 12 else "disconnected"
+                with patch.object(self.chip, "read_chunk", side_effect=disconnected), \
+                        self.assertRaisesRegex(screen_ota.OtaError, error):
+                    self.upload()
+                self.assertEqual(self.chip.packets[-1][0], target)
+                self.assertEqual(sum(p[0] == target for p in self.chip.packets), 1)
 
     def test_error_result_stops_before_next_command(self):
         for target in (11,10,3,5,12):
@@ -196,7 +257,7 @@ class TransferTests(unittest.TestCase):
         self.assertIsNone(self.chip.reset)
 
     def test_wrong_address_or_length_ack_cannot_advance(self):
-        for target, index in [(3,4),(5,4),(5,8)]:
+        for target, index in [(3, 2), (3, 4), (5, 2), (5, 4), (5, 8)]:
             self.chip = ScreenChip()
             def fault(packet, reply):
                 if packet[0] == target:
@@ -208,17 +269,60 @@ class TransferTests(unittest.TestCase):
             self.assertIsNone(self.chip.reset)
             self.assertEqual(self.chip.packets[-1][0],target)
 
+    def test_stale_full_length_echo_cannot_confirm_short_tail(self):
+        def fault(packet, reply):
+            if packet[0] == 5 and len(packet) < 64:
+                return [reply[:8] + struct.pack("<H", 55)]
+            return [reply]
+
+        self.chip.fault = fault
+        with self.assertRaisesRegex(screen_ota.OtaError, "4 attempts"):
+            self.upload()
+        self.assertEqual(self.chip.packets[-4:], [self.chip.packets[-1]] * 4)
+        self.assertIsNone(self.chip.reset)
+
     def test_split_and_coalesced_stale_replies(self):
         def fault(packet, reply):
-            stale = b"\0\x0a\x08\0\0\0\0\0" if packet[0] != 10 else b"\0\x0c"
+            stale = b"\0\x0a\x04\0\0\0\0\0" if packet[0] != 10 else b"\0\x0c"
             return [stale + reply[:1], reply[1:3], reply[3:]] if len(reply)>2 else [stale+reply]
         self.chip.fault = fault
         self.upload()
         self.assertEqual(self.chip.memory,self.frames[0])
 
+    def test_late_duplicate_split_across_final_write_and_reset(self):
+        lost = []
+
+        def fault(packet, reply):
+            if packet[0] == 5 and len(packet) < 64:
+                if not lost:
+                    lost.append(packet)
+                    return []
+                # The delayed ACK and the start of the retry's ACK arrive together.
+                return [reply + reply[:3], reply[3:]]
+            return [reply]
+
+        self.chip.fault = fault
+        self.upload()
+        self.assertEqual(self.chip.packets[-3:-1], lost * 2)
+        self.assertEqual(self.chip.packets[-1][0], 12)
+        self.assertFalse(self.chip.replies)
+
+    def test_bytes_seen_before_reset_cannot_confirm_it(self):
+        def fault(packet, reply):
+            if packet[0] == 5 and len(packet) < 64:
+                return [reply + b"\0\x0c"]
+            if packet[0] == 12:
+                return [b"\0\x0a\x04\0" + bytes(4)]
+            return [reply]
+
+        self.chip.fault = fault
+        with self.assertRaises(ResetUncertain):
+            self.upload()
+        self.assertEqual(sum(p[0] == 12 for p in self.chip.packets), 1)
+
     def test_reset_timeout_is_uncertain_and_not_retried(self):
         self.chip.fault = lambda p,r: [] if p[0] == 12 else [r]
-        with self.assertRaisesRegex(screen_ota.OtaError,"completion is uncertain"):
+        with self.assertRaisesRegex(ResetUncertain, "completion is uncertain"):
             self.upload()
         self.assertEqual(sum(p[0] == 12 for p in self.chip.packets),1)
 
@@ -240,6 +344,34 @@ class TransferTests(unittest.TestCase):
         self.assertEqual(self.chip.memory,self.frames[0])
         self.assertIsNotNone(self.chip.reset)
 
+
+class Apex5TransferTests(TransferTests):
+    driver = Driver.LEGACY
+
+
+class PictureTests(unittest.TestCase):
+    def setUp(self):
+        self.chip, self.frames = ScreenChip(), frames(1)
+
+    def test_preflight_rejects_bad_resources_without_serial_writes(self):
+        for data, interval in [([],100), (self.frames*151,100), ([b"bad"],100),
+                ([b"\x05"+self.frames[0][1:]],100), (self.frames,0),
+                (self.frames,float("nan")),(self.frames,2501), (self.frames,True)]:
+            with self.subTest(interval=interval, count=len(data)):
+                with self.assertRaises(screen_ota.OtaError):
+                    screen_ota.transfer(self.chip, Picture(Driver.APEX6, data, interval))
+        self.assertEqual(self.chip.packets, [])
+
+    def test_only_legacy_stock_restores_accept_zero(self):
+        for driver, restore, interval in [
+            (Driver.LEGACY, False, 0), (Driver.APEX6, True, 0),
+            (Driver.LEGACY, True, False), (Driver.LEGACY, True, -1),
+            (Driver.LEGACY, True, float("nan")),
+        ]:
+            with self.subTest(driver=driver, restore=restore, interval=interval):
+                with self.assertRaises(screen_ota.OtaError):
+                    Picture(driver, self.frames, interval, restore)
+
     def test_legacy_frame_limit_precedes_upgrade_entry(self):
         with patch.object(screen_ota,"enter_upgrade_mode") as enter:
             with self.assertRaises(screen_ota.OtaError):
@@ -248,7 +380,7 @@ class TransferTests(unittest.TestCase):
 
 
 class ScreenAcknowledgementTests(unittest.TestCase):
-    """Same bootloader replies, different tail packets and retry budgets."""
+    """Exercise both drivers against the shared mock bootloader."""
 
     def setUp(self):
         self.frames = frames(1)
@@ -283,7 +415,7 @@ class ScreenAcknowledgementTests(unittest.TestCase):
                         self.assertEqual(self.chip.contents(), b"")
 
     def test_bad_echo_or_truncated_ack_never_reaches_reset(self):
-        for driver, attempts in ((Driver.LEGACY, 1), (Driver.APEX6, 4)):
+        for driver in (Driver.LEGACY, Driver.APEX6):
             for name, opcode, echo in (
                     ("_erase", 3, struct.pack("<I", FakeScreenChip.BASE + 4096)),
                     ("_write", 5, struct.pack("<IH", FakeScreenChip.BASE + 55, 55)),
@@ -294,7 +426,7 @@ class ScreenAcknowledgementTests(unittest.TestCase):
                     with self.assertRaises(screen_ota.OtaError):
                         self.transfer(driver)
                     packets = [p for p in self.sent if p[0] == opcode]
-                    self.assertEqual(packets, [self.sent[-1]] * attempts)
+                    self.assertEqual(packets, [self.sent[-1]] * 4)
                     self.assertIsNone(self.chip.reset)
 
     def test_bad_base_stops_before_version_and_erase(self):
@@ -306,13 +438,13 @@ class ScreenAcknowledgementTests(unittest.TestCase):
                     self.assertEqual([p[0] for p in self.sent], [11])
 
     def test_short_reset_confirmed_once_and_missing_reset_remains_uncertain(self):
-        for driver, lengths in ((Driver.LEGACY, (64, 55)), (Driver.APEX6, (38, 29))):
+        for driver in (Driver.LEGACY, Driver.APEX6):
             with self.subTest(driver=driver):
                 self.transfer(driver)
                 self.assertEqual(self.chip.contents(), self.frames[0])
                 self.assertEqual(self.sent[-1][0], 12)
                 tail = self.sent[-2]
-                self.assertEqual((tail[1], tail[7]), lengths)
+                self.assertEqual((tail[1], tail[7]), (38, 29))
                 self.assertEqual(len(tail), 38)
                 for failure in (None, OSError("disconnected")):
                     with patch.object(FakeScreenChip, "_reset", return_value=None,
@@ -574,6 +706,22 @@ class CliTests(unittest.TestCase):
                                                   "--port", port, *options), 0)
                     self.assertEqual(chip.config, (1, 2, rate, 1))
                     self.assertEqual(chip.contents(), path.read_bytes())
+
+    def test_lost_reset_reply_warns_about_sync_without_suggesting_a_power_cycle(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "image.bin"
+            path.write_bytes(frames(1)[0])
+            for flags in ([], ["--experimental-apex6"]):
+                with self.subTest(flags=flags), patch("sys.stderr", new_callable=io.StringIO) as err, \
+                        patch("sys.stdout", new_callable=io.StringIO) as out, \
+                        patch.object(self.cli, "upload_screen", side_effect=ResetUncertain("timeout")) as send:
+                    code = self.cli.main(["send", str(path), "--interval", "25", "--port", "/dev/ttyACM8", *flags])
+                    self.assertEqual(code, 1)
+                    send.assert_called_once()
+                    self.assertIn("30 ms per frame", out.getvalue())
+                    self.assertIn("completion is uncertain", err.getvalue())
+                    self.assertIn("Keep the controller connected", err.getvalue())
+                    self.assertNotIn("power-cycle", err.getvalue())
 
     def test_zero_interval_requires_serial_apex5_stock_bin_before_open(self):
         with tempfile.TemporaryDirectory() as tmp, \

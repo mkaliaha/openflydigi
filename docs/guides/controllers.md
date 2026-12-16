@@ -483,8 +483,9 @@ tools/flydigi-screen animate spin.gif
 tools/flydigi-screen off
 ~~~
 
-Encoding and preview require Pillow. Uploads take about 25 seconds per frame,
-and the controller reboots after an upload. Keep animations short.
+Encoding and preview require Pillow. The [wired Apex 5 test](../../PROTOCOL.md#8d-the-serial-path--uart-ota-over-usb-cdc-the-route-that-drives-the-panel)
+transferred 14 frames in 11.2 seconds over serial. Allow extra time for USB
+handover, synchronization and restart.
 
 ## CD2 charging dock
 

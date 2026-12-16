@@ -44,44 +44,13 @@ def frames(count, first=0):
 # -- framing ---------------------------------------------------------------
 
 
-def test_the_length_field_is_a_constant_not_a_length():
-    """Three of the five disagree with the bytes that follow them.
-
-    Pinned because it looks like a bug and is not ours to fix: deriving the
-    field would be right for two opcodes and wrong for three, and the pad is the
-    one that decides.
-    """
-    check("PicGetBaseAddr says 4 for 4 payload bytes",
-          screen_ota.LENGTH_FIELD[screen_ota.OP_PIC_GET_BASE] == 4)
-    check("PicGetVersion says 6 and sends none",
-          screen_ota.LENGTH_FIELD[screen_ota.OP_PIC_GET_VERSION] == 6)
-    check("EraseSector says 6 and sends 4",
-          screen_ota.LENGTH_FIELD[screen_ota.OP_ERASE] == 6)
-    check("WriteData says 64, the whole packet",
-          screen_ota.LENGTH_FIELD[screen_ota.OP_WRITE] == 64)
-    check("PicResetDevice says 8 for 8",
-          screen_ota.LENGTH_FIELD[screen_ota.OP_PIC_RESET] == 8)
-
-    packet = screen_ota.build(screen_ota.OP_ERASE, struct.pack("<I", 0x1234))
-    check("opcode leads", packet[0] == screen_ota.OP_ERASE)
-    check("length is little endian", packet[1:3] == b"\x06\x00", packet[1:3].hex())
-    check("payload follows the three-byte header", packet[3:] == struct.pack("<I", 0x1234))
-
-
-def test_a_short_reply_is_still_a_reply():
-    """The end of the session is under five bytes, so it has no length field.
-
-    A parser that insisted on a header would discard exactly the packet that
-    says the upload finished.
-    """
-    result, opcode, body = screen_ota.parse(bytes([0, screen_ota.OP_PIC_RESET]))
-    check("short reply keeps its opcode", opcode == screen_ota.OP_PIC_RESET)
-    check("short reply has no payload", body == b"")
-    check("nothing at all parses to nothing", screen_ota.parse(None)[1] is None)
-    full = bytes([0, screen_ota.OP_PIC_GET_BASE, 8, 0]) + struct.pack("<I", 0xDEAD)
-    _r, opcode, body = screen_ota.parse(full)
-    check("a full reply yields its payload",
-          opcode == screen_ota.OP_PIC_GET_BASE and body == struct.pack("<I", 0xDEAD))
+def test_command_lengths():
+    """Only writes declare the size of the whole packet."""
+    for opcode, payload, length in [
+            (11, bytes(4), 4), (10, b"", 6), (3, bytes(4), 6),
+            (5, bytes(6 + 55), 64), (5, bytes(6 + 21), 30), (12, bytes(8), 8)]:
+        check(f"opcode {opcode} declares {length}",
+              screen_ota.build(opcode, payload) == struct.pack("<BH", opcode, length) + payload)
 
 
 def test_the_picture_metadata_matches_space_stations():
@@ -91,6 +60,8 @@ def test_the_picture_metadata_matches_space_stations():
     # two paths disagree and this is the one that reaches the screen.
     check("100 ms is 10", screen_ota.frame_rate(100) == 10)
     check("40 ms is 4", screen_ota.frame_rate(40) == 4)
+    check("25 ms rounds half up", screen_ota.frame_rate(25) == 3)
+    check("just below the tie rounds down", screen_ota.frame_rate(24.99) == 2)
     check("explicit stock restore zero is preserved", screen_ota.frame_rate(0) == 0)
     check("positive intervals never round to zero", screen_ota.frame_rate(1) == 1)
     check("never past a byte", screen_ota.frame_rate(100000) == 255)
@@ -164,11 +135,7 @@ def test_every_block_is_erased_before_it_is_written():
 
 
 def test_the_tail_is_a_short_packet_not_a_padded_one():
-    """A frame is not a multiple of 55, so the last write is short.
-
-    Flydigi leave the inner length at 55 and simply send fewer bytes; copied,
-    because the alternative -- padding -- would write bytes past the picture.
-    """
+    """A frame is not a multiple of 55. Padding would write past the picture."""
     chip = FakeScreenChip()
     payload = frames(1)
     screen_ota.transfer(chip, Picture(Driver.LEGACY, payload))
@@ -198,14 +165,14 @@ def test_silence_stops_the_upload():
     chip = FakeScreenChip()
 
     class Deaf(FakeScreenChip):
-        def read_reply(self, timeout=None):
+        def read_chunk(self, timeout=None):
             return None
 
     try:
         screen_ota.transfer(Deaf(), Picture(Driver.LEGACY, frames(1)))
         check("silence raises", False)
     except screen_ota.OtaError as exc:
-        check("silence raises", "no reply" in str(exc), str(exc))
+        check("silence raises", "4 attempts" in str(exc), str(exc))
 
     try:
         screen_ota.transfer(chip, Picture(Driver.LEGACY, []))
@@ -230,7 +197,7 @@ def test_a_reply_for_the_wrong_opcode_is_not_accepted():
         screen_ota.transfer(Confused(), Picture(Driver.LEGACY, frames(1)))
         check("a mismatched reply raises", False)
     except screen_ota.OtaError as exc:
-        check("a mismatched reply raises", "expected a reply" in str(exc), str(exc))
+        check("a mismatched reply raises", "opcode 10 after 4 attempts" in str(exc), str(exc))
 
 
 def test_entering_upgrade_mode_names_the_screen_and_nothing_else():
@@ -273,8 +240,7 @@ def test_entering_upgrade_mode_names_the_screen_and_nothing_else():
 
 
 def main():
-    for test in (test_the_length_field_is_a_constant_not_a_length,
-                 test_a_short_reply_is_still_a_reply,
+    for test in (test_command_lengths,
                  test_the_picture_metadata_matches_space_stations,
                  test_the_checksum_is_stable_and_not_a_standard_crc32,
                  test_a_single_frame_lands_byte_identical,
