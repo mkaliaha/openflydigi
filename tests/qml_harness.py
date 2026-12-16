@@ -526,18 +526,22 @@ class Fixture(QObject):
     def loadStockImage(self):
         import hashlib
         import tempfile
+        from pathlib import Path
         from unittest.mock import patch
         from flydigi import screen_stock
         from flydigi.codecs import panel
 
-        self._stock_folder = tempfile.TemporaryDirectory(prefix="screen-stock-")
-        path = os.path.join(self._stock_folder.name, "renamed.bin")
         data = (panel.frame_header() + bytes(panel.FRAME_LEN - 4)) * 2
-        with open(path, "wb") as stream:
-            stream.write(data)
         image = screen_stock.StockImage(2, hashlib.sha256(data).hexdigest(), "test.bin")
-        with patch.dict(screen_stock.IMAGES, {128: image}):
-            return self._app.screen.open(QUrl.fromLocalFile(path))
+        with tempfile.TemporaryDirectory() as root, patch.object(screen_stock.games, "DATA_DIR", Path(root)), \
+                patch.dict(screen_stock.IMAGES, {128: image, 149: image, 150: image}):
+            screen_stock.games.write_download(screen_stock.path_for(150), data)
+            screen = self._app.screen
+            screen.refreshStockCache()
+            if not screen.stockDownloaded:
+                return False
+            screen.downloadStock()
+            return not screen.downloading and not screen.message
 
     @Slot(int, result=str)
     def testImage(self, frames):

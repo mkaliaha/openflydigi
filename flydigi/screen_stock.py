@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
 # SPDX-License-Identifier: MIT
 
-"""Download one edition's stock animation from Flydigi without opening a device."""
+"""Verify and reuse Flydigi stock animations without opening a device."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -12,6 +12,7 @@ import subprocess
 
 from . import games
 from .codecs.panel import FRAME_LEN
+from .storage.files import read
 
 WEB = "https://space_station.flydigi.com/assets/"
 INSTALLER = ("https://tencent-android.cdn.flydigi.com/PC/SpaceStation4.0/"
@@ -72,6 +73,22 @@ def path_for(device_type: int) -> Path:
     return games.DATA_DIR / "screen" / f"default_screen_image_{device_type}.bin"
 
 
+def cached_files() -> dict[int, Path]:
+    """Index verified local files, including those saved under a shared edition."""
+    found: dict[int, Path] = {}
+    for sku, image in IMAGES.items():
+        if sku in found:
+            continue
+        path = path_for(sku)
+        try:
+            data = read(path, maximum=image.size, label="stock image")
+            editions = matching_editions(data, downloaded_for=sku)
+        except (OSError, ValueError):
+            continue
+        found.update(dict.fromkeys(editions, path))
+    return found
+
+
 def _download(url: str, size: int, *, partial: bool = False) -> bytes:
     # Python's TLS hostname check rejects the underscore in space_station.
     # curl verifies the vendor certificate and can fetch just the required range.
@@ -88,7 +105,7 @@ def _download(url: str, size: int, *, partial: bool = False) -> bytes:
     return result.stdout
 
 
-def _from_installer(offset: int, size: int) -> bytes:
+def _installer_images() -> dict[int, bytes]:
     import lzma
 
     prefix = _download(INSTALLER, PREFIX_SIZE, partial=True)
@@ -98,19 +115,31 @@ def _from_installer(offset: int, size: int) -> bytes:
     compressed.seek(STREAM_START)
     with lzma.LZMAFile(compressed, format=lzma.FORMAT_RAW,
                        filters=[{"id": lzma.FILTER_LZMA1, "dict_size": 8 << 20}]) as stream:
-        stream.seek(offset)
-        return stream.read(size)
+        # Forward seeks decode the solid stream once for all five editions.
+        offsets = sorted((image.source, sku) for sku, image in IMAGES.items()
+                         if isinstance(image.source, int))
+        images = {}
+        for offset, sku in offsets:
+            stream.seek(offset)
+            images[sku] = stream.read(IMAGES[sku].size)
+        return images
 
 
 def fetch(device_type: int) -> Path:
     image = IMAGES.get(device_type)
     if image is None:
         raise ValueError("No stock animation for this controller edition.")
+    cached = cached_files()
+    if device_type in cached:
+        return cached[device_type]
     if isinstance(image.source, str):
-        data = _download(WEB + image.source, image.size)
+        images = {device_type: _download(WEB + image.source, image.size)}
     else:
-        data = _from_installer(image.source, image.size)
-    matching_editions(data, downloaded_for=device_type)
-    path = path_for(device_type)
-    games.write_download(path, data)
-    return path
+        images = _installer_images()
+    # Check the whole batch before publishing any of it.
+    for sku, data in images.items():
+        matching_editions(data, downloaded_for=sku)
+    for sku, data in images.items():
+        if sku not in cached:
+            games.write_download(path_for(sku), data)
+    return path_for(device_type)

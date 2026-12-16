@@ -3426,16 +3426,29 @@ def test_stock_download_needs_separate_restore():
         # Exercise the actual asynchronous QProcess boundary without a network.
         tool = Path(root) / "tools/flydigi-screen"
         tool.parent.mkdir()
-        tool.write_text("import sys\nassert sys.argv[1] == 'fetch-stock'\n"
-                        "assert sys.argv[2] in ('128', '129', '150')\n")
-        screen_stock.path_for(128).parent.mkdir()
+        path = screen_stock.path_for(128)
+        path.parent.mkdir()
+        (Path(root) / "response.bin").write_bytes(data)
+        tool.write_text("import sys, shutil\nassert sys.argv[1:] == ['fetch-stock', '128']\n"
+                        f"shutil.copyfile({str(Path(root) / 'response.bin')!r}, {str(path)!r})\n")
+        model.refreshStockCache()
         for sku, rate in ((128, 0), (150, 40)):
-            screen_stock.path_for(sku).write_bytes(data)
             model.infoReceived({"device_type": sku, "connect_type": "wired", "screen": True})
-            model.downloadStock()
-            model.upload()
-            check("downloading cannot start an upload", model.downloading and not model.canUpload and not sent)
+            if sku == 128:
+                check("missing download shows the transfer size", not model.stockDownloaded
+                      and "MiB" in model.stockDownloadHint)
+                model.downloadStock()
+                model.upload()
+                check("downloading cannot start an upload", model.downloading and not model.canUpload and not sent)
+            else:
+                check("matching editions share a local image", model.stockDownloaded
+                      and "MiB" not in model.stockDownloadHint)
+                model.downloadStock()
+                check("opening locally bypasses the downloader", not model.downloading and model.source == str(path))
             settle()
+            check("verified editions are marked in the picker", all(
+                ("Downloaded" in name) == (kind in (128, 150))
+                for kind, name in zip(screen.STOCK_TYPES, model.stockEditions)))
             model.interval = 70
             check("verified download only previews", model.stock and model.interval == 40 and len(model.previewFrames) == 2
                   and model.canUpload and not sent, model.message)
@@ -3450,8 +3463,8 @@ def test_stock_download_needs_separate_restore():
         foreign = screen_stock.StockImage(2, hashlib.sha256(other).hexdigest(), "foreign.bin")
         with patch.dict(screen_stock.IMAGES, {129: foreign}):
             model.stockIndex = screen.STOCK_TYPES.index(129)
+            model.refreshStockCache()
             model.downloadStock()
-            model.stockIndex = 0
             settle()
             check("a different edition opens as a custom animation", not model.stock and model.interval == 40
                   and model.canUpload and model.source == str(screen_stock.path_for(129)), model.message)
@@ -3461,13 +3474,18 @@ def test_stock_download_needs_separate_restore():
             model.uploadFinished(True)
             sent.clear()
         model.stockIndex = screen.STOCK_TYPES.index(150)
-        screen_stock.path_for(150).write_bytes(frame + frame[:-1] + b"!")
+        path.write_bytes(frame + frame[:-1] + b"!")
         model.downloadStock()
+        check("a changed file invalidates every shared label without starting a download",
+              not model.downloading and not model.stockDownloaded
+              and not any("Downloaded" in name for name in model.stockEditions))
         settle()
         check("a changed file fails verification before preview",
               "SHA-256" in model.message and not model.canUpload and not model.previewFrames)
         tool.write_text("import sys\nsys.exit('Download failed')\n")
         model.downloadStock()
+        model.stockIndex = 0
+        check("a download keeps the selected edition", model.stockIndex == screen.STOCK_TYPES.index(150))
         settle()
         check("the download error reaches the page", "Download failed" in model.message and not model.canUpload)
         model.downloadStock()
@@ -3620,10 +3638,14 @@ def test_an_upload_in_flight_locks_everything_that_would_disturb_it():
     check("the Apex 5 explains recovery if handover times out",
           "times out" in model.progressText and "reconnect" in model.progressText)
 
+    changes, progress = [], []
+    model.changed.connect(lambda: changes.append(True))
+    model.progressChanged.connect(lambda: progress.append(model.progress))
     model.progressReceived(0, 200)
     check("reconnect advice ends before the first packet",
           "leave the controller plugged in" in model.progressText and "reconnect" not in model.progressText)
     model.progressReceived(50, 200)
+    check("packet updates only notify progress bindings", not changes and progress == [0, 0.25])
     check("progress is a fraction", abs(model.progress - 0.25) < 1e-6, model.progress)
     check("only leave-connected guidance during a write",
           "leave the controller plugged in" in model.progressText and "reconnect" not in model.progressText)

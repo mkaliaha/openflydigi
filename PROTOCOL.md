@@ -582,8 +582,9 @@ Neither file specifies a playback interval.
 The [download code](flydigi/screen_stock.py) uses the identical web file for
 128. The five special editions come from a solid LZMA1 stream in the Windows
 4.2.3.1 installer. The first 28 MiB cover all six animations. The downloader
-checks the SHA-256 of this prefix before decoding and checks the selected
-file separately. The six files match Space Station 4.2.2.3 byte for byte.
+checks the SHA-256 of this prefix before decoding, then verifies each of the
+five special editions before saving them. The six files match Space Station
+4.2.2.3 byte for byte.
 
 On a stock restore, Space Station [4.2.3.1 for Windows](https://tencent-android.cdn.flydigi.com/PC/SpaceStation4.0/Flydigi%20Space%20Station_setup_4.2.3.1.exe)
 sets `frameInterval` to 4 for Apex 5 EVA (129) and 1 for the other Apex 5

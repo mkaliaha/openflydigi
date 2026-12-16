@@ -200,10 +200,10 @@ adjust its crop and timing, then choose **Send to the pad**.
 **An upload replaces the stored animation.** The controller cannot export it,
 and even a full backup excludes it. Keep your original file.
 
-To restore the factory animation, leave **Animation to download** on your
-edition and choose **Download stock from Flydigi**. OpenFlydigi uses `curl`
-to fetch and verify the image. You can also use **Choose picture…** to
-open a local `.bin`. A matching factory image previews at **40 ms per
+To restore the factory animation, leave **Stock animation** on your
+edition and choose **Download from Flydigi**. Entries marked **Downloaded**
+offer **Open downloaded image** and work offline. You can also use **Choose
+picture…** to open a local `.bin`. A matching factory image previews at **40 ms per
 frame**. Check the preview and click **Restore stock image** to write it.
 
 | Controller | Stock LCD animation |
@@ -218,8 +218,10 @@ or change the crop to send a custom animation. The interval control shows
 10–2500 ms in 10 ms steps and the equivalent FPS.
 
 For a CLI download, run `tools/flydigi-screen fetch-stock 150`, replacing
-`150` with the type in the table. The GUI and CLI store the file in
+`150` with the type in the table. The GUI and CLI reuse verified files in
 `$XDG_DATA_HOME/openflydigi/screen/` (usually `~/.local/share/openflydigi/screen/`).
+A single standard file covers Apex 5, Apex 6 and Apex 6 Pro. Use the path
+printed by the command even if the filename contains a different type number.
 For a CLI restore, replace `STOCK_FILE.bin` with the downloaded filename.
 Check the frames offline and compare the file’s SHA-256 with the
 [recorded checksums](../protocol/screen.md#stock-lcd-animations).
