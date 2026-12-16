@@ -151,8 +151,37 @@ modified or pushed.
 
 On success, compare the printed commit with the intended release commit.
 The JSON receipt under `work/firmware-acceptance/` records the revision,
-commit, tag object, interpreter and emulator versions, image hashes and
-completed checks. Keep this receipt local. A later run does not reuse it.
+commit, tag object, interpreter and emulator versions, image hashes,
+completed checks and desktop request counts. Keep this receipt local.
+A later run does not reuse it.
+
+### Desktop jobs on firmware
+
+The required [GPA6 desktop check](../../tools/firmware_acceptance/desktop.py)
+runs the same [worker jobs](../../flydigi/runtime/gpa6_sessions.py) as the
+desktop on Apex 6, Apex 6 Pro and Vader 5 Pro. The configuration commands
+execute in the pinned images. Apex uses seeded RAM and synthetic board
+identity, UUID and format replies. Vader boots its dispatcher. Both use
+in-memory storage and explicitly scheduled tasks. This check needs no Qt
+session and does not measure USB latency.
+
+Each board uses one connection and a private profile library. The test
+changes the sleep timer, saves portable and full backups, restores settings,
+lighting and mappings, forces a write, switches away and back and edits a
+trigger. It compares each successful job with an independent download of all
+four RAM blocks and checks that the firmware loads the mapping. It verifies
+recovery files against the outgoing bytes. A stale review or a slot change
+during recovery must stop the restore. A lost lighting commit reply must
+roll back both lighting and the earlier settings change.
+
+`desktop_requests` counts only the worker's reports. Opening the connection,
+test setup, independent RAM reads and injected failures are excluded.
+An unchanged backup takes four reports. The mapping restore in this run
+takes 20 on Pro, 21 on the base board and 29 on Vader. The base board
+converts the 46-byte XMUL 1.9 mapping to 50-byte XMUL 1.10. Vader restores
+its 182-byte factory mapping. See the [transaction details](gpa6-session.md#profile-backups-and-restores).
+
+### Firmware coverage and limits
 
 The K6 catalog responses for SKU 149 and [all three Pro editions](../research/apex6.md#what-the-new-haptics-expose)
 identified the same main image.

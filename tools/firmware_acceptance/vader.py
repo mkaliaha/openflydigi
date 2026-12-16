@@ -20,6 +20,8 @@ class Firmware(Machine):
     dialect = "gpa6"
     path = "mock:vader5-7228"
     report_layout = gpa6.ReportLayout(0, 32)
+    switch_task = 0x22108
+    save_task = 0x22e34
 
     def __init__(self, path):
         super().__init__(path, VADER, 0x311e0, 0x43a8)

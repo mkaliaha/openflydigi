@@ -38,16 +38,19 @@ from .vader import Firmware
 
 
 class ApexProfiles(ApexLoader):
-    """Call the Pro image's own handlers with seeded RAM and an in-memory store."""
+    """Call the shared 9.0.8.6 handlers with seeded RAM and an in-memory store."""
 
     report_layout = gpa6.ReportLayout(0, 32)
-    path = "mock:apex-pro-9086"
+    path = "mock:apex-9086"
     dialect = "gpa6"
+    switch_task = 0x1c7c8
+    save_task = 0x1d600
     handlers = {0xa0: 0x1990c, 0xa1: 0x184b8, 0xa2: 0x184c4, 0xa3: 0x18ab0,
                 0xa4: 0x18584, 0xa7: 0x182f0, 0xaf: 0x18290, 0x53: 0x18fb8}
 
-    def __init__(self, path):
+    def __init__(self, path, *, sku=150):
         super().__init__(path)
+        self.sku = sku
         self.store = {}
         self.writes = []
         for pc in (0x8950, 0x70dc, 0x15604, 0x1e00c, 0x1e030, 0x1e17c, 0x1e098):
@@ -73,13 +76,15 @@ class ApexProfiles(ApexLoader):
         cpu.reg_write(arm.UC_ARM_REG_PC, cpu.reg_read(arm.UC_ARM_REG_LR))
 
     def boot(self):
-        seed = build_pad(self.path, 0, dict(code="k6", device_type=150, firmware="9.0.8.6"))
+        linear = self.sku != 149
+        seed = build_pad(self.path, 0, dict(code="k6", device_type=self.sku, firmware="9.0.8.6",
+                                            features=0x9f if linear else 0x1f, versions=(25, 110, 10)))
         self.board = seed
         self.reset()
         self.store.clear()
         self.writes.clear()
         self.cpu.mem_write(SRAM + 0x24, b"\1\0\0")
-        self.cpu.mem_write(SRAM + 0x5b43, b"\1")
+        self.cpu.mem_write(SRAM + 0x5b43, bytes([linear]))
         self.cpu.mem_write(SRAM + 0xa960, seed.ram(1))
         self.cpu.mem_write(SRAM + 0x254, struct.pack("<HH", 0, len(seed.ram(5))))
         self.cpu.mem_write(SRAM + 0x264, seed.ram(5))
@@ -103,7 +108,7 @@ class ApexProfiles(ApexLoader):
         assert len(report) == 33 and report[0] == 0
         command, payload = report[3], bytes(report[5:report[4] + 3])
         # This image runs individual configuration handlers. Supply only
-        # board information, UUID and format discovery from the Pro fixture.
+        # board information, UUID and format discovery from the board fixture.
         # All configuration commands below execute on the emulated CPU.
         if command in (1, 4, 7):
             return self.board.send(report, wait=wait, until=until)
@@ -454,8 +459,10 @@ def _compare_orders(chip, *, switch_task, save_task, mapping_key, lighting_key):
             assert results[0] == results[1], (double_ms, light)
 
 
-def _exercise(chip, *, switch_task, save_task, index_key, global_key, mapping_key, lighting_key, motor_key):
+def _exercise(chip, *, index_key, global_key, mapping_key, lighting_key, motor_key):
     """Distinguish the wire response, active RAM and later storage callbacks."""
+    switch_task, save_task = chip.switch_task, chip.save_task
+
     def check_stored(slot, ram):
         assert chip.store[lighting_key(slot)] == ram[4]
         assert chip.store[mapping_key(slot)] == ram[5]
@@ -615,11 +622,9 @@ def _factory_reset_ack(chip):
 
 
 def run(apex, vader):
-    _exercise(ApexProfiles(apex), switch_task=0x1c7c8, save_task=0x1d600,
-              index_key=21, global_key=31, mapping_key=lambda n: 3 + n,
+    _exercise(ApexProfiles(apex), index_key=21, global_key=31, mapping_key=lambda n: 3 + n,
               lighting_key=lambda n: 12 + n, motor_key=lambda n: 22 + n)
-    _exercise(Firmware(vader), switch_task=0x22108, save_task=0x22e34,
-              index_key=b"fdg_cfg_index", global_key=b"sys.gcfg", mapping_key=lambda n: f"dev_map_{n}".encode(),
+    _exercise(Firmware(vader), index_key=b"fdg_cfg_index", global_key=b"sys.gcfg", mapping_key=lambda n: f"dev_map_{n}".encode(),
               lighting_key=lambda n: f"dev_lit_{n}".encode(), motor_key=lambda n: f"dev_aud_{n}".encode())
     for chip in (ApexProfiles(apex), Firmware(vader)):
         _restore_scopes(chip)
