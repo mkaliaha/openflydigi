@@ -72,8 +72,9 @@ sit in the XInput and DInput classes and appear nowhere in the NewXInput one. Th
 tracks release order, not dialect.
 
 The SDK groups Apex 5, Vader 5 and Apex 6 under NewXInput. Linux selects a
-separate GPA6 transport for the Apex 6 family, including SKU 152 (Apex 6 Pro
-Phantom Blade Zero), which is absent from the table above. Vader 5 Pro
+separate GPA6 transport for the Apex 6 family, including the Pro editions
+Phantom Blade Zero (152) and Zenless Zone Zero (153), both absent from the
+table above. Vader 5 Pro
 [firmware 7.2.2.8](../protocol/profiles.md#vader-5-pro-firmware-boundary)
 also speaks GPA6. DeviceType 130 supports [experimental active-slot configuration](vader5.md)
 on that firmware. The other Vader SKUs remain gated.

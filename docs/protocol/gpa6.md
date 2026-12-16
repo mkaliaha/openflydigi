@@ -1,7 +1,9 @@
 # GPA6 configuration protocol
 
-Apex 6, Apex 6 Pro and Pro Phantom Blade Zero use GPA6. For Vader 5 Pro
-7.2.2.8 see the [separate compatibility results](../research/vader5.md).
+Apex 6 and Apex 6 Pro use GPA6, including the Phantom Blade Zero and
+Zenless Zone Zero editions of the Pro. The driver applies the [same firmware
+rules](../research/apex6.md#what-the-new-haptics-expose) to all three Pro
+editions. For Vader 5 Pro 7.2.2.8 see the [separate compatibility results](../research/vader5.md).
 Start with
 [transport](#transport-and-configuration-commands), then check the format versions
 before decoding [global settings](#global-settings-ram-1-formats-22-and-25),

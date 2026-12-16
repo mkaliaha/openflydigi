@@ -1,6 +1,6 @@
 # GPA6 desktop editors
 
-The Apex 6 family (149, 150 and 152) and Vader 5 Pro (130 on 7.2.2.8)
+The Apex 6 family (149, 150, 152 and 153) and Vader 5 Pro (130 on 7.2.2.8)
 share nine editor sections. Follow a change from the
 [QML shell](../../gui/README.md#the-qml-shell) through the controls below
 to the [GPA6 transaction](gpa6-session.md) that verifies it on the pad.

@@ -54,6 +54,19 @@ The web table names device IDs **149 = Apex 6**, **150 = Apex 6 Pro**, and
 `37d7`, PID `2502`, usage page `ffa0`. These are software references, not a
 measured descriptor or complete list of connection modes.
 
+[A later Space Station listing](https://github.com/mkaliaha/openflydigi/issues/21)
+identifies **Apex 6 Pro Zenless Zone Zero** (DeviceType **153**) as `k6`.
+On December 16, 2026 the [firmware catalog](https://space_station.flydigi.com/api/Update/firmware)
+returned identical responses for DeviceTypes 150, 152 and 153. With app
+5.0.0 and main firmware 9.0.4.1, all three offered the same main (9.0.8.6),
+receiver (0.5.0.9), RF (1.0.6.3) and SI (0.1.1.3) images.
+
+The driver applies the same mapping rules to all Pro editions on matching
+firmware and preserves the reported DeviceType in backups. The 9.0.8.6
+[firmware replay](../../tools/firmware_acceptance/apex.py) uses simulated
+Pro board flags for all three. The actual ZZZ firmware, feature byte and
+format versions still need a hardware read.
+
 The `k6` profile calls both trigger actuators `vcm`. Grips default to `rotor`,
 then change to `vcm` when the device reports `hapticGrip`. Diagnostics call that
 capability “LRA grip.” The driver must read capabilities instead of assigning

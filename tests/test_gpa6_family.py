@@ -33,6 +33,7 @@ VARIANTS = (
     dict(code="k6", device_type=150, firmware="9.0.8.6"),
     dict(code="f5", dialect="gpa6", firmware="7.2.2.8"),
     dict(code="k6", device_type=152, firmware="9.0.4.1"),
+    dict(code="k6", device_type=153, firmware="9.0.8.6"),
 )
 
 

@@ -1,10 +1,11 @@
 # Apex 6 desktop and DualSense implementation
 
-OpenFlydigi uses GPA6 for the Apex 6 (SKU 149), Apex 6 Pro (150) and
-Apex 6 Pro Phantom Blade Zero (152). The CLI and desktop app edit settings,
-button and Shift mappings, response curves, zones, macros, gyro, motor feedback,
-trigger scenes and lighting. The desktop also supports profile packages, an
-offline library and wired screen uploads.
+OpenFlydigi uses GPA6 for the Apex 6 (SKU 149), Apex 6 Pro (150) and the
+Pro editions Phantom Blade Zero (152) and Zenless Zone Zero (153).
+The CLI and desktop app edit settings, button and Shift mappings, response
+curves, zones, macros, gyro, motor feedback, trigger scenes and lighting.
+The desktop also supports profile packages, an offline library and wired
+screen uploads.
 
 | Task | Reference |
 |---|---|

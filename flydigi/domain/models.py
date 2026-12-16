@@ -6,6 +6,14 @@ from __future__ import annotations
 
 UID_LEN = 13
 
+# Pro editions share firmware rules. Keep the reported DeviceType for identity and backups.
+APEX6_PRO_SKUS = {
+    150: "Apex 6 Pro",
+    152: "Apex 6 Pro Phantom Blade Zero",
+    153: "Apex 6 Pro Zenless Zone Zero",
+}
+APEX6_SKUS = {149: "Apex 6", **APEX6_PRO_SKUS}
+
 # DeviceType -> DeviceCode, from `FlydigiControllerUtil.GetDeviceCodeById`. One
 # entry per SKU rather than per model, which is why a single code owns several
 # numbers -- 128 and 129 are the Apex 5 base model and the Eva edition, and
@@ -22,7 +30,7 @@ DEVICE_TYPES = {
     84: "k2", 86: "k2", 87: "k2", 92: "k2", 93: "k2",
     102: "k2", 103: "k2", 104: "k2",
     128: "k5", 129: "k5", 133: "k5", 134: "k5", 135: "k5", 136: "k5",
-    149: "k6", 150: "k6", 152: "k6",
+    **dict.fromkeys(APEX6_SKUS, "k6"),
     # `f3` is the plain Vader 3 alone; the three Pro SKUs are their own code.
     28: "f3",
     80: "f3p", 81: "f3p", 88: "f3p",

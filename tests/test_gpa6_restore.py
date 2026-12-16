@@ -475,7 +475,7 @@ class RestoreTests(unittest.TestCase):
             (150, 0x9068, True, None, False),
             (150, 0x9086, True, (110, "1.9"), True),
             (150, 0x9087, False, None, False),
-            (152, 0x9086, False, None, False),
+            (149, 0x9086, False, None, False),
         ):
             with self.subTest(sku=sku, version=version):
                 build = rules.from_info(dict(device_type=sku, firmware=[version]))

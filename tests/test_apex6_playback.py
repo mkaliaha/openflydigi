@@ -65,7 +65,14 @@ class PlaybackTests(unittest.TestCase):
             rules.from_info(dict(info, firmware=[0x7230]), builds=builds)
         with self.assertRaises(ValueError):
             rules.from_info(info)
-        self.assertIs(rules.from_info(dict(device_type=152, firmware=[0x9086])), rules.APEX)
+        self.assertIs(rules.from_info(dict(device_type=149, firmware=[0x9086])), rules.APEX)
+
+    def test_pro_editions_share_rules_only_for_matching_firmware(self):
+        for version, expected in ((0x9041, rules.APEX), (0x9068, rules.APEX_PRO_9068),
+                                  (0x9086, rules.APEX_PRO_9086), (0x9087, rules.APEX)):
+            for sku in (150, 152, 153):
+                with self.subTest(sku=sku, version=version):
+                    self.assertIs(rules.from_info(dict(device_type=sku, firmware=[version])), expected)
 
     def test_pulse_review_identifies_the_cause_and_the_referenced_definition(self):
         config = self.current.mapping

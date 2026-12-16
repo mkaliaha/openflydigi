@@ -285,7 +285,7 @@ class SnapshotTests(unittest.TestCase):
         self.pad = FakeApex6()
 
     def test_snapshot_uses_only_read_commands_for_every_sku(self):
-        for sku in (149, 150, 152):
+        for sku in gpa6.SKUS:
             self.pad.device_type, self.pad.features = sku, 0
             before = self.pad.runtime.copy()
             snapshot = apex_profiles.snapshot(self.pad, expected_uid=self.pad.uid)

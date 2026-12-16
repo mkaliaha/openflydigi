@@ -97,7 +97,8 @@ class FirmwareProfileTests(Desktop):
 
     def test_press_controls_follow_the_loaded_firmware(self):
         buttons = self.model.gpa6Buttons
-        for sku, firmware, fixed in ((150, 0x9086, 300), (149, 0x9086, 0), (150, 0x9068, 0)):
+        for sku, firmware, fixed in ((150, 0x9086, 300), (152, 0x9086, 300), (153, 0x9086, 300),
+                                     (149, 0x9086, 0), (150, 0x9068, 0)):
             self.pad.device_type, self.pad.main_firmware = sku, firmware
             config = apex_profiles.read_config(self.pad)
             self.model.profileLoaded(0, config.freeze(), "Profile 1")

@@ -4,8 +4,9 @@
 
 """Shared protocol limits, failures and persistent motor records."""
 
+from ...domain.models import APEX6_SKUS as SKUS
+
 PRODUCT_IDS = (0x2502, 0x2401)
-SKUS = {149: "Apex 6", 150: "Apex 6 Pro", 152: "Apex 6 Pro Phantom Blade Zero"}
 FEATURES = ("imu", "led", "switch", "screen", "trigger_haptic",
             "trigger_vibrate", "audio", "haptic_grip")
 RAM_CHUNK_SIZE = 16

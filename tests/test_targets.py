@@ -253,7 +253,7 @@ class Targets(unittest.TestCase):
         self.assertEqual(obs.report_layout, (2, 64, (4,)))
 
     def test_screen_needs_wired_connection_and_panel(self):
-        for sku in (149, 150, 152):
+        for sku in gpa6.SKUS:
             pad = self.observe(FakeApex6(device_type=sku, features=0x18))
             self.assertTrue(support(pad, Operation.RELAY).available)
             wired = replace(pad, connection="wired")
