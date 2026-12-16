@@ -87,7 +87,7 @@ changes each editor can submit and how readback resolves a draft.
 | Decode or edit XMUL | [Layout](../../flydigi/codecs/gpa6/layout.py) records byte ranges. [Edits](../../flydigi/codecs/gpa6/edits.py) preserve reserved bytes with their actions when records move. [Migration](../../flydigi/codecs/gpa6/migration.py) converts layouts. |
 | Add a mapping or build | The [target catalog](../../flydigi/codecs/gpa6/targets.py) defines fields and model restrictions. [Build rules](../../flydigi/codecs/gpa6/rules.py) and [inspection](../../flydigi/codecs/gpa6/inspection.py) distinguish loader acceptance from predicted playback. |
 | Plan a change | The [profile planner](../../flydigi/application/gpa6_profiles.py) checks edits and full backups against the active slot. For portable profiles it checks Apex edition and format compatibility or [projects Vader trigger records](../../flydigi/domain/vader5_profile.py) onto the destination. The [block planner](../../flydigi/domain/gpa6_plan.py) orders reversible changes. |
-| Write or recover | The [editor](../../flydigi/drivers/gpa6_editor.py) checks the build and identity before dispatch. The [journal](../../flydigi/drivers/journal.py) allows rollback from exact intermediate bytes. A7 is outside the journal. |
+| Write or recover | The [editor](../../flydigi/drivers/gpa6_editor.py) uses the qualified connection and verifies the active slot. The [journal](../../flydigi/drivers/journal.py) only rolls back multi-step changes from exact intermediate bytes. A7 is outside the journal. |
 
 ## Files, screens and CD2
 

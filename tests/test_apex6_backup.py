@@ -186,19 +186,20 @@ class RestoreTests(unittest.TestCase):
                 profile = apex_profiles.read_config(pad)
                 shortcut = mapping.remap(pad.ram(5), "m1", "a")
                 send = pad.send
-                reads = 0
+                published = not save
+
+                def publish(_):
+                    nonlocal published
+                    published = True
 
                 def remap(report, **kwargs):
-                    nonlocal reads
-                    if report[3] == 0xa3 and report[5:9] == bytes((0, 6, 0, 16)):
-                        reads += 1
-                        # Snapshot, verification, then a final verification for Save.
-                        if reads == (3 if save else 2):
-                            pad.configs[0][5] = shortcut
+                    if published and report[3] == 0xa3 and report[5:7] == bytes((1, 6)):
+                        pad.configs[0][5] = shortcut
                     return send(report, **kwargs)
 
-                with patch.object(pad, "send", remap), self.assertRaisesRegex(gpa6.ReloadRequired, "mapping changed"):
-                    apex_profiles.write_config(pad, profile, expected_config=profile, save=save)
+                with patch.object(pad, "send", remap), self.assertRaises(gpa6.ReloadRequired):
+                    apex_profiles.write_config(pad, profile, expected_config=profile, save=save,
+                                               publish_recovery=publish)
                 self.assertEqual(pad.ram(5), shortcut)
                 self.assertFalse(any(cmd in (0xa4, 0xa7) for cmd, _ in pad.history))
 
@@ -234,10 +235,9 @@ class RestoreTests(unittest.TestCase):
     def test_read_only_timeouts_retry_but_checks_still_reject_changes(self):
         self.pad.faults[4] = deque(["drop", "drop"])
         self.assertEqual(apex_profiles.read_config(self.pad).blocks(), self.original.blocks())
-        # The first identity guard after recovery publication lost its reply
-        # on hardware. Two lost replies must recover without replaying writes.
+        # An unanswered read can retry without replaying the edit.
         def capture(_):
-            self.pad.faults[4] = deque(["drop", "drop"])
+            self.pad.faults[0xa3] = deque(["drop", "drop"])
         apex_profiles.write_config(self.pad, self.wanted, publish_recovery=capture)
         self.assertEqual(apex_profiles.read_config(self.pad).blocks(), self.wanted.blocks())
         writes = [p for cmd, p in self.pad.history if cmd == 0x53]
@@ -272,7 +272,7 @@ class RestoreTests(unittest.TestCase):
                 result = send(report, **kwargs)
                 if report[3] == 0x53 and not fired:
                     fired.append(True)
-                    pad.faults[4] = deque(['drop'] * drops)
+                    pad.faults[0xa1] = deque(['drop'] * drops)
                 return result
             with patch.object(pad, 'send', side_effect=lose_read):
                 if drops == 3:
@@ -314,7 +314,7 @@ class RestoreTests(unittest.TestCase):
                             apex_profiles.write_config(pad, config)
                     self.assertEqual(state(pad), original)
 
-    def test_real_lost_motor_ack_and_mapping_commit_ack_roll_back(self):
+    def test_multi_step_restore_reverses_partial_changes_on_timeout(self):
         for kind in ("motor", "mapping"):
             pad = captured_pad()
             original = state(pad)
@@ -339,43 +339,20 @@ class RestoreTests(unittest.TestCase):
             apex_profiles.write_config(self.pad, self.wanted)
         self.assertOriginal()
 
-    def test_concurrent_edit_to_any_domain_refuses_rollback(self):
-        for domain in (1, 4, 5, 6):
-            pad = captured_pad()
-            config = candidate(apex_profiles.read_config(pad))
-            send = pad.send
-            writes = []
-            def concurrent(report, **kwargs):
-                result = send(report, **kwargs)
-                if report[3] == 0x53:
-                    writes.append(True)
-                    if domain == 1:
-                        pad.global_data[-1] = 42
-                    elif domain == 6:
-                        pad.maps[0][-1] = 42
-                    else:
-                        pad.configs[0][domain] += b"external"
-                return result
-            with patch.object(pad, "send", side_effect=concurrent), self.assertRaisesRegex(gpa6.ProtocolError, "rollback incomplete"):
-                apex_profiles.write_config(pad, config)
-            self.assertEqual(len(writes), 1)
+    def test_slot_change_interrupts_a_multi_step_restore(self):
+        pad = captured_pad()
+        config = candidate(apex_profiles.read_config(pad))
+        send = pad.send
 
-    def test_slot_or_format_change_stops_further_writes(self):
-        for change in ("slot", "versions"):
-            pad = captured_pad()
-            config = candidate(apex_profiles.read_config(pad))
-            send = pad.send
-            writes = []
-            def race(report, **kwargs):
-                result = send(report, **kwargs)
-                if report[3] == 0x53:
-                    writes.append(True)
-                    if change == "slot": pad.change_profile(1)
-                    else: pad.versions = (22, 18, 10)
-                return result
-            with patch.object(pad, "send", side_effect=race), self.assertRaisesRegex(gpa6.ProtocolError, "rollback incomplete"):
-                apex_profiles.write_config(pad, config)
-            self.assertEqual(len(writes), 1)
+        def switch(report, **kwargs):
+            result = send(report, **kwargs)
+            if report[3] == 0x53:
+                pad.change_profile(1)
+            return result
+
+        with patch.object(pad, "send", switch), self.assertRaisesRegex(gpa6.ProtocolError, "rollback incomplete"):
+            apex_profiles.write_config(pad, config)
+        self.assertEqual(sum(cmd == 0x53 for cmd, _ in pad.history), 1)
 
     def test_incompatible_metadata_and_nonrestorable_motor_bytes_preflight(self):
         changes = [lambda c: c.source.update(device_type=149),
@@ -428,7 +405,7 @@ class RestoreTests(unittest.TestCase):
 
     def test_mutation_during_recovery_callback_is_caught_before_write(self):
         def race(_):
-            self.pad.global_data[-1] = 42
+            self.pad.change_profile(1)
         with self.assertRaises(gpa6.ProtocolError):
             apex_profiles.write_config(self.pad, self.wanted, publish_recovery=race)
         self.assertFalse(any(cmd in (0xa4, 0x53, 0xa7) for cmd, _ in self.pad.history))

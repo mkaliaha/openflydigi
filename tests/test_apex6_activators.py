@@ -3,7 +3,6 @@
 # SPDX-License-Identifier: MIT
 
 """Independent GPA6 activator fixtures, lossless edits and guarded writes."""
-from collections import deque
 import json
 import os
 from pathlib import Path
@@ -207,16 +206,6 @@ class TransactionTests(unittest.TestCase):
         apex_profiles.edit_ram(pad, 5, lambda _: before[5], save=True)
         pad.power_cycle()
         self.assertEqual({ram: pad.ram(ram) for ram in before}, before)
-
-    def test_lost_commit_ack_rolls_back_layer_and_activators(self):
-        pad = captured_pad()
-        before = pad.ram(5)
-        chunks = (len(self.edit(before)) + 15) // 16
-        pad.faults[0xa4] = deque([None] * (1 + chunks) + ["drop"])
-        with self.assertRaises(gpa6.ReplyTimeout):
-            apex_profiles.edit_ram(pad, 5, self.edit)
-        self.assertEqual(pad.ram(5), before)
-        self.assertIsNone(pad.transfer)
 
     def test_invalid_reference_never_sends_write(self):
         pad = captured_pad()

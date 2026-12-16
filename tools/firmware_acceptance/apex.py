@@ -37,7 +37,7 @@ class ApexLoader(Machine):
 
     def compare_mock(self):
         """Compare complete replies from the Pro handlers, with synthetic slot data."""
-        pad = FirmwarePad(self, sku=150, linear=True)
+        pad = FirmwarePad(self, sku=150)
         for slot in range(4):
             pad.change_profile(slot)
             pad.global_data[5] = 20 + slot
@@ -58,10 +58,9 @@ class FirmwarePad(FakeApex6):
     firmware replies to A1 and 53 reach the application.
     """
 
-    def __init__(self, chip, *, sku, linear):
-        super().__init__(device_type=sku, features=0x9f if linear else 0x1f,
-                         versions=(25, 110, 10))
-        self.main_firmware = 0x9086
+    def __init__(self, chip, *, sku):
+        super().__init__(device_type=sku)
+        self.set_firmware(0x9086)
         self.chip = chip
         self.trigger_routes = []
         self.grip_samples = []
@@ -73,7 +72,7 @@ class FirmwarePad(FakeApex6):
         cpu.mem_map(0x40012000, 0x1000)
         cpu.mem_map(0x40020000, 0x1000)
         cpu.mem_write(SRAM + 0x24, b"\1\0\0")
-        cpu.mem_write(SRAM + 0x5b43, bytes([linear]))
+        cpu.mem_write(SRAM + 0x5b43, bytes([bool(self.features & 0x80)]))
         for pc in (0x8950, 0x70dc, 0x15604, 0x1e00c, 0x93d8, 0xbf64, 0x12678, 0x1498a):
             cpu.hook_add(UC_HOOK_CODE, self._service, begin=FLASH + pc, end=FLASH + pc)
 
@@ -151,7 +150,8 @@ def _mapping(pad, loader):
 def run(image):
     """Drive the production Fusion lifecycle with deterministic renderer output."""
     for sku, linear in ((149, False), (150, True), (152, True), (153, True)):
-        pad = FirmwarePad(ApexLoader(image), sku=sku, linear=linear)
+        pad = FirmwarePad(ApexLoader(image), sku=sku)
+        assert bool(pad.features & 0x80) == linear
         if not linear:
             try:
                 xhaptics.FusionSession(pad, expected_uid=pad.uid, experimental=True).start()

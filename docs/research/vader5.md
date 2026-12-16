@@ -499,18 +499,13 @@ the global settings shared by all profiles.
   for one trigger at a time, allowing off and the observed `00 40 01` and
   `00 40 06` bindings. Scene records and changes to other global or motor
   bytes are refused.
-- Before a write the editor compares the reviewed configuration to fresh
-  RAM, exports a recovery copy to a new file and reads it back. It checks
-  identity, active slot, other slots’ CRCs and all four blocks around each
-  step. Each step's full read-back also serves as the next step's preflight.
-  The Vader dispatcher accepted A3 reads during staging, so the writer
-  repeats the comparison before A4 commit. Its final A1 check replaces
-  the generic slot query here to avoid the native transport’s 100 ms
-  wait for an identical request. The transport rechecks all
-  four RAM fingerprints just before each mutation, including rollback
-  and A7. The expected bytes follow the direction of each step. Both
-  the writer and slot selector query RAM 5 last to detect late local
-  remaps. An A4 abort can still discard a staged transfer after a remap.
+- The CLI verifies a recovery file before a write. The writer checks
+  the active slot and RAM on the original open handle. A local connection
+  check between chunks adds no traffic. The dispatcher accepted A3 reads
+  during staging. The [desktop](../development/gpa6-session.md#profile-writes-from-click-to-readback)
+  therefore checks the upload target, globals and mapping just before A4
+  Commit. It checks mapping last to catch late remaps. A4 Abort discards
+  an unfinished upload without touching the live mapping.
   These checks narrow the race. In both replay and the mock, a switch
   after the final check left A4 staging intact. Commit changed the newly
   active slot and identified it in the reply. The writer detected this
@@ -522,8 +517,9 @@ the global settings shared by all profiles.
   A begin or data packet only changes the staging buffer. If a disconnect
   interrupts staging before any mutation, the desktop waits for the worker
   to finish and rechecks the full baseline before resuming the draft.
-  Rollback requires the exact expected state and the same controller and
-  slot. An uncertain A7 leaves verified RAM in place. Check persistence
+  A lost reply after a single change requires a reload. Rollback of
+  a multi-step change requires the exact state on the same controller
+  and slot. An uncertain A7 leaves verified RAM in place. Check persistence
   after reconnect before deciding whether to restore.
 
 The replay exercised the production writer at all five rotary grip levels,
@@ -535,12 +531,12 @@ task ran. When both transfers finished before the task, the queued results
 were 5 then 0. Both schedules restored all four blocks and stopped the new
 macro. No Save followed the failed edit.
 
-Intervening dispatcher edits changed sleep from 15 to 28 during a
-proposed change to 17, and from 17 to 28 during rollback after a lost
-A0 reply. Both runs left 28 in RAM. Separate edits to each of globals,
-lighting, mapping and motors during the last identity reads stopped both
-A2 and A7 before transmission. The recovery copy and simulated restart
-retained the original configuration in all ten runs.
+While the CLI published the recovery file, an independent command
+changed the sleep timer from 15 to 28. The proposed change to 17 stopped
+before dispatch. Separate runs changed each of globals, lighting, mapping
+and motors during publication. All eight attempts to switch or save
+stopped before A2 or A7. The recovery file and simulated restart retained
+the original configuration.
 
 With local mapping enabled, replay completed Turbo + M2 + A while the
 writer read RAM 6, after it had already read RAM 5. During staging, the

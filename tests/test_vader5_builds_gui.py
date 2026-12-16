@@ -92,7 +92,9 @@ class ActiveLightingTests(MockBusTests):
             self.assertTrue(editor.editable and not editor.gpa6Controller.dirty)
             self.assertEqual(editor.slot, 3)
             self.assertEqual(editor.gpa6Config.lighting, original)
-            self.assertTrue({cmd for cmd, _ in pad.history} <= {1, 4, 7, 0xa1, 0xa3})
+            self.assertFalse(any(c in (0x53, 0xa0, 0xa2, 0xa7) or (c == 0xa4 and b[0] == 2)
+                                 for c, b in pad.history))
+            self.assertIsNone(pad.transfer)
 
 
 class BuildExtension(unittest.TestCase):
@@ -117,8 +119,8 @@ class BuildExtension(unittest.TestCase):
         stack.callback(self.editor.gpa6Controller.shutdown)
 
     def enable_playback(self):
-        table = MappingProxyType({**rules.QUALIFIED_BUILDS, REVISION: PLAYBACK})
-        self.stack.enter_context(patch.object(rules, "QUALIFIED_BUILDS", table))
+        table = MappingProxyType({**rules.VADER_BUILDS, REVISION: PLAYBACK})
+        self.stack.enter_context(patch.object(rules, "VADER_BUILDS", table))
 
     def enable_configuration(self):
         table = MappingProxyType({**builds.VADER_CONFIG, REVISION: HARDWARE})
@@ -274,22 +276,18 @@ class BuildExtension(unittest.TestCase):
 
         # A re-evaluation under different playback evidence would require a
         # new review, even with no change to the package or controller bytes.
-        reverted = MappingProxyType({**rules.QUALIFIED_BUILDS, REVISION: rules.VADER_7228})
-        with patch.object(rules, "QUALIFIED_BUILDS", reverted):
+        reverted = MappingProxyType({**rules.VADER_BUILDS, REVISION: rules.VADER_7228})
+        with patch.object(rules, "VADER_BUILDS", reverted):
             with self.assertRaisesRegex(ValueError, "Review the current playback warnings"):
                 review.verify(recovery.load_package(path), self.read().freeze())
 
-        def swap_during_publication(verified):
-            self.assertTrue(verified.matches_snapshot(current))
-            self.pad.main_firmware = 0x7230
-
+        # A newly opened handle must qualify the running build before publication.
         self.pad.history.clear()
-        with self.assertRaises((identity.WrongDevice, gpa6.ProtocolError)):
+        with patch.object(self.pad, "main_firmware", 0x7230), self.assertRaises(
+                (identity.WrongDevice, gpa6.ProtocolError)):
             vader5.Gpa6Vader5(self.pad, self.pad.uid).restore(
-                review, load=recovery.load_package, publish_recovery=swap_during_publication)
-        self.assertEqual(self.pad.main_firmware, 0x7230)
+                review, load=recovery.load_package, publish_recovery=lambda _: self.fail("unexpected recovery"))
         self.assertTrue({cmd for cmd, _ in self.pad.history} <= {1, 4, 7, 0xa1, 0xa3})
-        self.pad.main_firmware = 0x7229
         publications = []
         restored = vader5.Gpa6Vader5(self.pad, self.pad.uid).restore(
             review, load=recovery.load_package, publish_recovery=publications.append)

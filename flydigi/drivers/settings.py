@@ -18,7 +18,7 @@ from ..codecs.gpa6.profiles import Gpa6Config
 from .access import Handle, verify_handle
 from .gpa6_capture import build_id, qualify
 from .gpa6_pad import Gpa6Pad
-from .journal import report_restored, rollback_error
+from .journal import WriteTimeout
 from .targets import verified_target
 
 
@@ -96,9 +96,7 @@ class _GlobalEditor(gpa6.Protocol):
         data = bytes((1, bank)) + expected[2:]
         if size == len(data) and crc == zlib.crc32(data):
             return data
-        # A concurrent change or a delayed update needs the actual bytes.
-        observed = self.read_settings()
-        return observed if observed[2:] == expected[2:] else None
+        return None
 
     def check_destination(self, when: str = "before dispatch", *, staging: bool = False) -> None:
         # A fresh read_bank already verified the full payload and final CRC.
@@ -107,9 +105,8 @@ class _GlobalEditor(gpa6.Protocol):
 
     def check_dispatch(self, *, staging: bool = False) -> None:
         self.ctrl.check_connected()
-        if not self.dispatched.is_set():
-            _check_selection(self.cancelled)
-            self.dispatched.set()
+        _check_selection(self.cancelled)
+        self.dispatched.set()
 
     def edit(self, change: SettingChange, baseline: Snapshot | None) -> bytes:
         if baseline is None:
@@ -138,26 +135,13 @@ class _GlobalEditor(gpa6.Protocol):
         try:
             self.set_global(field, new)
             observed = self.matching_settings(bytes(wanted))
-            if observed is None:
-                raise gpa6.ProtocolError("Settings read-back differed.")
-            return observed
-        except BaseException as exc:
-            if not self.dispatched.is_set():
-                raise
-            # A lost acknowledgement can follow a successful A0. Reverse
-            # only our exact edit after reading the actual bytes.
-            try:
-                current = self.read_settings()
-                if current[2:] == wanted[2:]:
-                    self.expected = None
-                    self.set_global(field, old)
-                    current = self.read_settings()
-                if current[2:] != before[2:]:
-                    raise gpa6.ProtocolError("Original settings could not be verified.")
-            except Exception as cleanup:
-                raise rollback_error(exc, cleanup) from exc
-            report_restored(exc)
+        except gpa6.ReplyTimeout as exc:
+            if self.dispatched.is_set():
+                raise WriteTimeout(exc) from exc
             raise
+        if observed is None:
+            raise gpa6.ReloadRequired("Settings read-back differed. Reload before editing again.")
+        return observed
 
 
 class GlobalSettings:

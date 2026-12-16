@@ -182,10 +182,10 @@ class Gpa6SettingsTests(MockBusTests):
         self.assertEqual(len(self.sent), 3)
         self.assertEqual(editor.values, verified)
 
-    def test_apex_lost_rollback_with_another_field_pending(self):
+    def test_apex_lost_reply_with_another_field_pending(self):
         self.uncertain("k6")
 
-    def test_vader_lost_rollback_with_another_field_pending(self):
+    def test_vader_lost_reply_with_another_field_pending(self):
         self.uncertain("f5")
 
     def uncertain(self, code):
@@ -193,7 +193,7 @@ class Gpa6SettingsTests(MockBusTests):
         editor = self.editor
         before = editor.values
         self.pad.history = deque()
-        self.pad.faults[0xa0] = deque(["drop", "packet_error"])
+        self.pad.faults[0xa0] = deque(["drop"])
         editor.write("sleep_time", 21)
         editor.write("quick_switch", not before["quick_switch"])
         until(lambda: not self.controller.writing and not editor.pending)
@@ -201,7 +201,7 @@ class Gpa6SettingsTests(MockBusTests):
         self.assertFalse(self.controller.settings.loaded)
         self.assertFalse(editor.editable or self.controller.canWriteLighting or self.controller.canWriteProfile)
         self.assertEqual(len(self.sent), 1)
-        self.assertEqual([cmd for cmd, _ in self.pad.history if cmd in (0xa0, 0xa7)], [0xa0, 0xa0])
+        self.assertEqual([cmd for cmd, _ in self.pad.history if cmd in (0xa0, 0xa7)], [0xa0])
         self.controller.reload(self.controller.revision)
         until(lambda: editor.editable and self.controller.ready)
         self.assertEqual(editor.values, {**before, "sleep_time": 21})

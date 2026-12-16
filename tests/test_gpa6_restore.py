@@ -21,6 +21,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from flydigi import gpa6
 from flydigi.application.restore import preview
 from flydigi.cli import apex6 as apex_cli, vader5 as vader_cli
 from flydigi.cli.common import Context
@@ -478,30 +479,31 @@ class RestoreTests(unittest.TestCase):
             (150, 0x9068, True, None, False),
             (150, 0x9086, True, (110, "1.9"), True),
             (150, 0x9087, False, None, False),
-            (149, 0x9086, False, None, False),
+            (149, 0x9086, True, (110, "1.9"), True),
         ):
             with self.subTest(sku=sku, version=version):
                 build = rules.from_info(dict(device_type=sku, firmware=[version]))
-                self.assertEqual((build.verify_mapping_crc, build.retained_mapping, build.measured),
-                                 (crc, retained, measured))
+                self.assertEqual((build.verify_mapping_crc, build.verify_global_crc), (crc, crc))
+                self.assertEqual((build.retained_mapping, build.measured), (retained, measured))
 
     def test_apex_review_uses_the_destination_playback_rule(self):
         self.prepare(RestoreScope.APEX_PROFILE)
         info = self.original.source
-        key = info["device_type"], info["firmware"][0]
         build = replace(rules.from_info(info), long_press_ms=450, evidence="synthetic timing")
-        with patch.object(rules, "QUALIFIED_BUILDS", {**rules.QUALIFIED_BUILDS, key: build}), \
+        with patch.object(rules, "APEX_BUILDS", {info["firmware"][0]: build}), \
                 patch.object(inspection, "playback_issues", return_value=()) as inspect:
             preview(self.load(self.path), self.original.freeze())
             self.assertIs(inspect.call_args.kwargs["rules"], build)
         self.assert_no_changes()
 
-    def test_portable_restore_between_pro_editions_uses_the_destination_identity(self):
-        for source, target in permutations((150, 152, 153), 2):
+    def test_portable_restore_between_apex_editions_keeps_destination_identity_and_grips(self):
+        for source, target in permutations((149, 150, 152, 153), 2):
             with self.subTest(source=source, target=target):
                 spec = dict(code="k6", firmware="9.0.8.6")
                 original = build_pad("mock:pad0", 0, dict(spec, device_type=source))
                 pad = build_pad("mock:pad1", 1, dict(spec, device_type=target))
+                if 149 in (source, target):
+                    pad.maps[0][24] = 75
                 profile = apex_profiles.read_config(original)
                 profile.mapping.set_activators("m1", [dict(type="simple", target="x")])
                 path = self.root / f"{source}-{target}.json"
@@ -512,6 +514,7 @@ class RestoreTests(unittest.TestCase):
                 result = apex_profiles.Apex6(pad, pad.uid).restore(review, load=apex6.load_package, publish_recovery=copies.append)
                 self.assertEqual(review.package.contents.source()["device_type"], source)
                 self.assertEqual((result.uid, result.source()["device_type"]), (pad.uid, target))
+                self.assertEqual(result.block(6)[23:27], before.block(6)[23:27])
                 self.assertTrue(copies[0].freeze().same_baseline(before))
                 self.assertEqual(result.global_data, before.global_data)
                 self.assertEqual(blocks.mapping_header(result.block(5))["version"], "1.10")
@@ -519,7 +522,7 @@ class RestoreTests(unittest.TestCase):
                 saved = apex_profiles.read_config(pad)
                 self.assertEqual(saved.mapping.activators("m1")[0]["target"]["id"], "x")
 
-    def test_pro_edition_compatibility_is_limited_to_portable_profiles(self):
+    def test_apex_edition_compatibility_is_limited_to_portable_profiles(self):
         self.prepare(RestoreScope.APEX_PROFILE)
         destination = self.original.copy()
         destination.source["device_type"] = 153
@@ -527,8 +530,7 @@ class RestoreTests(unittest.TestCase):
             preview(apex6.load_recovery(self.path), destination.freeze())
         with self.assertRaisesRegex(ValueError, "device_type"):
             apex_profiles.write_config(self.pad, destination)
-        for changed, reason in ((dict(device_type=149), "device_type"),
-                                (dict(features_raw=destination.source["features_raw"] ^ 128), "capabilities"),
+        for changed, reason in ((dict(features_raw=destination.source["features_raw"] ^ 16), "capabilities"),
                                 (dict(format_versions=[25, 19, 10]), "format_versions")):
             with self.subTest(changed=changed):
                 other = destination.copy()
@@ -606,21 +608,16 @@ class RestoreTests(unittest.TestCase):
                 self.assert_no_changes()
                 self.path.unlink()
 
-    def test_desktop_requires_a_global_change_to_land_before_uploading_lighting(self):
+    def test_desktop_verifies_the_global_edit_before_uploading_lighting(self):
         for scope in (RestoreScope.APEX_FULL, RestoreScope.VADER_FULL):
             with self.subTest(scope=scope):
                 self.prepare(scope, desktop=True)
-                send = self.pad.send
-
-                def acknowledge_without_applying(report, **kwargs):
-                    reply = send(report, **kwargs)
-                    if report[3] == 0xa0:
-                        self.pad.global_data[5] = self.original.freeze().block(1)[5]
-                    return reply
-
-                with patch.object(self.pad, "send", acknowledge_without_applying), self.assertRaises(wire.ReloadRequired):
-                    self.execute()
-                self.assertEqual([cmd for cmd, _ in self.pad.history if cmd in (0xa0, 0xa4)], [0xa0])
+                self.execute()
+                history = list(self.pad.history)
+                commands = [cmd for cmd, _ in history]
+                start, end = commands.index(0xa0), commands.index(0xa4)
+                self.assertEqual(history[start + 1:end].count((0xa3, bytes([1, 1]))), 1)
+                self.assertEqual(self.pad.ram(1), self.review.plan.wanted.block(1))
                 self.path.unlink()
 
     def test_honest_checksum_cannot_authorize_incompatible_full_recovery(self):
@@ -717,7 +714,8 @@ class RestoreTests(unittest.TestCase):
         for scope in RestoreScope:
             with self.subTest(scope=scope):
                 self.prepare(scope)
-                self.pad.maps[self.pad.slot][-1] ^= 1
+                gpa6.Protocol(self.pad).configure_trigger(0, 2, bytes((4, 5, 6)))
+                self.pad.history.clear()
                 with self.assertRaisesRegex(ValueError, "changed"):
                     self.execute()
                 self.assert_no_changes()

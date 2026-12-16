@@ -22,6 +22,8 @@ screen uploads.
 direct USB. USB/IP game tests covered stereo grip audio, HID rumble, trigger
 waveforms and gyro. Firmware 9.0.8.6 tests covered [XMUL 1.10](../protocol/gpa6.md#xmul-110-on-pro-firmware-9086),
 [trigger isolation and analog recovery](../research/apex6.md#trigger-routing-on-pro-firmware-9086).
+All Apex 6 editions use the same mapping and playback rules on matching
+firmware. The controller reports its grip type separately.
 Both Apex 6 models support the same relay trigger choices. Physical playback
 on the base model remains unverified.
 
@@ -69,15 +71,16 @@ depends on the operation.
 
 Restore targets the active slot. Use `--from-slot 1..4` to check it. The
 older Apex `--slot 0..3` spelling is zero-based. Portable profiles can move
-between Pro editions. The base Apex 6 keeps a separate compatibility check.
-Profile capability bits must match. Format versions must match except for
-the verified upgrade from `22/19/10` to `25/110/10`. When the destination
+between all Apex 6 editions. When grip technology differs, the destination
+keeps its grip records. Other profile capabilities must match.
+Format versions must match except for the verified upgrade from
+`22/19/10` to `25/110/10`. When the destination
 requires [XMUL 1.10](../protocol/gpa6.md#xmul-110-on-pro-firmware-9086),
 the planner converts 1.9 before writing. There is no reverse conversion.
 
 The [transaction](gpa6-session.md) verifies a recovery copy before
 mutation. Changed trigger records must be reproducible with area 0 commands.
-Motor bytes outside the two trigger records must already match. RAM 6 never
+The plan leaves all motor bytes outside the two trigger records intact. RAM 6 never
 uses A4. A transition that would erase unknown bytes is refused. Save (A7)
 is outside rollback. A missing reply leaves persistence uncertain.
 
@@ -152,9 +155,9 @@ on this host), and a hardware zero-output upload/start/stop/erase passed.
 Independent offline execution of the pinned web helpers plus the vendor XMUL
 encoder produced **160 complete-profile vibration cases** (both 1.8/1.9) and
 **60 scene parameter combinations**. The fixture generator never imports the
-Python implementation. The 28 focused tests also cover preserved bytes,
+Python implementation. Focused tests also cover preserved bytes,
 capabilities, invalid settings, conflicts, normal-mode resets, cross-domain
-rollback, lost ACKs, changed UUID/slot/configuration, CLI opt-in and test cleanup.
+rollback, lost replies, stale configurations, CLI opt-in and test cleanup.
 See `tests/test_apex6_haptics.py` and `tests/test_apex6_haptics_gui.py`.
 
 [Hardware results for motor feedback](../research/apex6.md#motor-feedback)

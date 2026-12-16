@@ -10,7 +10,7 @@ from . import macros as macro_codec
 from .actions import BUTTONS, decode_activators, decode_target, encode_target
 from .layout import DIRECTIONS
 from .issues import Handling, Issue, freeze
-from .rules import APEX_PRO_9086, TriggerSamples
+from .rules import APEX_9086, TriggerSamples
 from .wire import ProtocolError
 
 
@@ -37,7 +37,7 @@ class _Problem:
 
 
 def _repeated_activators(activators, previous):
-    """Vader 7.2.2.8 and Pro 9.0.8.6 misplay repeated toggles and timed actions.
+    """Vader 7.2.2.8 and Apex 6 firmware 9.0.8.6 misplay repeated toggles and timed actions.
 
     Check one source in one layer. Keep existing bindings readable and let
     the editor remove one duplicate at a time. Check target limits separately.
@@ -118,7 +118,7 @@ def _pulse_problem(macro):
                     "to finish the sequence.", (macro["macro_id"], PULSE_MS))
 
 
-def macro_binding_warnings(config, macro, *, layer, rules=APEX_PRO_9086):
+def macro_binding_warnings(config, macro, *, layer, rules=APEX_9086):
     """Show affected bindings while editing the definition, even before a commit."""
     if not rules.measured:
         return []
@@ -330,7 +330,7 @@ def button_issues(activators, *, layer, source, macros, rules):
         yield problem.issue(("binding", layer, source), values, f"Layer {layer} {source.upper()}")
 
 
-def button_playback_warnings(activators, *, layer=0, macros=(), rules=APEX_PRO_9086):
+def button_playback_warnings(activators, *, layer=0, macros=(), rules=APEX_9086):
     """Include advisory limits for a single source, without banning working chords."""
     if not rules.measured:
         return []
@@ -525,8 +525,8 @@ def _trigger_zone_warning(curve, zone, *, rules, advice, descending=False):
             "Widen the zone or reduce the jump in the curve.")
 
 
-def _zone_problem(control, zone, angle_mode=None, *, curve=None, rules=APEX_PRO_9086, advice=True):
-    """These zones load successfully but misplay on Vader 7.2.2.8 and Pro 9.0.8.6."""
+def _zone_problem(control, zone, angle_mode=None, *, curve=None, rules=APEX_9086, advice=True):
+    """These zones load successfully but misplay on Vader 7.2.2.8 and Apex 6 firmware 9.0.8.6."""
     if _collapsed_window(curve):
         curve = None
     if zone["start"] > MAX_ZONE_START:
@@ -562,7 +562,7 @@ def _zone_problem(control, zone, angle_mode=None, *, curve=None, rules=APEX_PRO_
     return None
 
 
-def zone_playback_warning(control, zone, angle_mode=None, *, curve=None, rules=APEX_PRO_9086, advice=True):
+def zone_playback_warning(control, zone, angle_mode=None, *, curve=None, rules=APEX_9086, advice=True):
     problem = _zone_problem(control, zone, angle_mode, curve=curve, rules=rules, advice=advice)
     return problem.message if problem else ""
 
@@ -596,7 +596,7 @@ def _zone_issues(config, *, rules, advice):
                                     Handling.REPAIR, label + problem.message)
 
 
-def zone_issues(config, *, previous=None, rules=APEX_PRO_9086):
+def zone_issues(config, *, previous=None, rules=APEX_9086):
     """Match each old problem once, using typed values independent of display text."""
     if not rules.measured:
         return
@@ -610,5 +610,5 @@ def zone_issues(config, *, previous=None, rules=APEX_PRO_9086):
             yield issue
 
 
-def zone_playback_warnings(config, *, previous=None, rules=APEX_PRO_9086):
+def zone_playback_warnings(config, *, previous=None, rules=APEX_9086):
     return [issue.message for issue in zone_issues(config, previous=previous, rules=rules)]

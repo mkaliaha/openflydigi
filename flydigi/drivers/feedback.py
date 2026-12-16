@@ -35,7 +35,7 @@ def read(ctrl, *, expected_uid=None):
 def edit(ctrl, transform, *, save=False, expected_uid=None, expected_slot=None, publish_recovery=None):
     """Apply a pure HapticConfig edit with verified, reversible ordered writes.
 
-    On failure, restore only when the mapping and motor blocks still match our
+    For a multi-step failure, restore only when the blocks still match our
     expected state on the same UUID/profile. Concurrent edits are reported,
     never overwritten. Explicit save errors remain outside rollback, like the
     other configuration editors. Applied edits may persist without --save.

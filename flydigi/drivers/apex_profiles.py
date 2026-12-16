@@ -94,12 +94,9 @@ class Apex6(Gpa6Pad[ProfileConfig]):
 def edit_ram(ctrl, ram_id, transform, *, save=False, expected_uid=None, require_v110=False,
              prepare_analog=False, expected_slot: int | None = None, check_cancelled=None,
              publish_recovery=None) -> EditResult:
-    """Edit one domain with optimistic checks and rollback of our own write.
+    """Edit one domain and verify the resulting bytes.
 
-    Unknown blocks are refused. On an ambiguous failure, rollback only if the
-    same device/slot still contains our exact candidate; never overwrite a
-    third-party edit. A7 save is an explicit caller choice, but A4 commits can
-    already persist on the tested firmware; save=False is not a preview mode.
+    Reload after an uncertain commit. A4 changes can persist without A7.
     """
     if ram_id not in (4, 5):
         raise ValueError("only lighting and mapping can be edited")

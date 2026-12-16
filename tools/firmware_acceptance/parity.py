@@ -26,12 +26,12 @@ class _Pair:
 
     def __init__(self, chip):
         self.chip = chip
-        self.pro = isinstance(chip, ApexProfiles)
+        self.apex = isinstance(chip, ApexProfiles)
 
     def boot(self):
         self.chip.boot()
-        if self.pro:
-            self.pad = build_pad(self.chip.path, 0, dict(code="k6", device_type=150, firmware="9.0.8.6"))
+        if self.apex:
+            self.pad = build_pad(self.chip.path, 0, dict(code="k6", device_type=self.chip.sku, firmware="9.0.8.6"))
         else:
             self.pad = FakeVader5()
         self.pad.auto_advance = False
@@ -52,11 +52,11 @@ class _Pair:
         # Compare effective records. An absent key reads back as the board's
         # initial value. RAM 1's prefix and the live half of RAM 6 are volatile.
         storage = self.chip.store
-        index, system = (21, 31) if self.pro else (b"fdg_cfg_index", b"sys.gcfg")
+        index, system = (21, 31) if self.apex else (b"fdg_cfg_index", b"sys.gcfg")
         assert storage.get(index, b"\0") == bytes([self.pad._stored_slot])
         assert storage.get(system, self.initial[1][2:]) == self.pad._stored_globals
         for n, config in enumerate(self.pad.stored_configs):
-            light, mapping, motor = ((12 + n, 3 + n, 22 + n) if self.pro else
+            light, mapping, motor = ((12 + n, 3 + n, 22 + n) if self.apex else
                                      (f"dev_lit_{n}".encode(), f"dev_map_{n}".encode(), f"dev_aud_{n}".encode()))
             assert storage.get(light, self.initial[4]) == config[4]
             assert storage.get(mapping, self.initial[5]) == config[5]
@@ -216,14 +216,14 @@ def _mappings(pair, cases):
             pair.drain()
             assert p.slot() == slot
         assert p.read_ram(5) == after, (index, suite)
-    assert results == ({"exact": 483} if pair.pro else {"exact": 473, "normalized": 8, "refused": 2})
+    assert results == ({"exact": 483} if pair.apex else {"exact": 473, "normalized": 8, "refused": 2})
     print(type(pair.pad).__name__, "matched firmware receipts, RAM and deferred storage, original XMUL", dict(results))
 
 
 def run(apex, vader):
     replay = runpy.run_path(str(Path(__file__).resolve().parents[1] / "replay-vader5"))
     cases = list(replay["mappings"]())
-    for chip in (ApexProfiles(apex), Firmware(vader)):
+    for chip in (ApexProfiles(apex, sku=149), ApexProfiles(apex), Firmware(vader)):
         pair = _Pair(chip)
         settings(pair)
         _abort(pair)
@@ -231,5 +231,5 @@ def run(apex, vader):
         _staging(pair)
         _motors(pair)
         _mappings(pair, cases)
-        if not pair.pro:
+        if not pair.apex:
             _vader_gyro(pair)

@@ -381,8 +381,7 @@ class GyroWorkerTests(unittest.TestCase):
         self.pad.change_profile(1)
         self._refuse_stale_edit()
 
-    def test_lost_commit_ack_rolls_back_and_retry_retains_edits(self):
-        before = self.pad.ram(5)
+    def test_lost_commit_retains_the_draft_until_reload(self):
         self.editor.target = 2
         self.editor.key = KEYS.index("rt")
         wanted = bytes(self.profile.gpa6Config.mapping.blob)
@@ -391,11 +390,14 @@ class GyroWorkerTests(unittest.TestCase):
         self.apply()
         self.assertTrue(self.errors)
         self.assertTrue(self.profile.dirty)
-        self.assertEqual(self.pad.ram(5), before)
-        self.errors.clear()
-        self.apply()
-        self.assertFalse(self.errors)
         self.assertEqual(self.pad.ram(5), wanted)
+        self.assertTrue(self.profile.reloadRequired)
+        self.assertFalse(self.profile.canApply)
+        self.app.reload()
+        until(lambda: self.profile.loaded and not self.profile.reloadRequired)
+        self.assertFalse(self.profile.dirty)
+        self.assertEqual(self.profile.gpa6Config.mapping.blob, wanted)
+        self.assertEqual(sum(cmd == 0xa4 and data[0] == 2 for cmd, data in self.pad.history), 1)
 
     def test_reconnect_keeps_gyro_edits_and_reload_follows_active_slot(self):
         self.editor.target = 2

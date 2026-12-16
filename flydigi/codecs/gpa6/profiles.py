@@ -174,7 +174,7 @@ class ProfileConfig(Gpa6Config):
 
     def playback_issues(self) -> tuple[Issue, ...]:
         """Offline Apex library previews use the measured Pro engine."""
-        return self.issues_for(rules.APEX_PRO_9086)
+        return self.issues_for(rules.APEX_9086)
 
 
 def validate_source(source: dict[str, Any]) -> None:

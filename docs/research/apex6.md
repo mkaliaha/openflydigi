@@ -61,8 +61,8 @@ returned identical responses for DeviceTypes 150, 152 and 153. With app
 5.0.0 and main firmware 9.0.4.1, all three offered the same main (9.0.8.6),
 receiver (0.5.0.9), RF (1.0.6.3) and SI (0.1.1.3) images.
 
-The driver applies the same mapping rules to all Pro editions on matching
-firmware and preserves the reported DeviceType in backups. The 9.0.8.6
+The driver applies the same mapping rules to all Apex 6 editions on
+matching firmware and preserves the reported DeviceType in backups. The 9.0.8.6
 [firmware replay](../../tools/firmware_acceptance/apex.py) uses simulated
 Pro board flags for all three. A [wired PBZ on 9.0.4.1](https://github.com/mkaliaha/openflydigi/issues/2)
 reported feature byte `0x9f` and format versions `22/19/10`. The equivalent
@@ -242,8 +242,9 @@ with macros and zones; tests compare complete edited bytes for both versions.
 A0 writes global fields. A4 writes RAM 4/5. Saved trigger scenes use
 area-0 motor commands, separate from A4. UUID/model/format checks,
 slot fingerprints and advisory claims prevent common targeting mistakes.
-After an ambiguous error, rollback is attempted only if the same device/slot
-still contains our exact candidate bytes. An external edit is not overwritten.
+After an ambiguous single edit, reload before writing again. During a
+multi-step operation, rollback requires the exact intermediate bytes on
+the same controller and slot.
 A7 is explicit and addresses the current profile as a whole, but **A4 edits can
 already persist without it**: the user restarted the controller and receiver,
 and an A-to-B edit made without A7 was still present. Exact flash-write timing

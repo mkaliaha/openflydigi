@@ -70,9 +70,10 @@ profile, use **Back up from pad** before editing.
 Open **Profile library** from **Controller** or **Devices**. Choose
 **Back up active slot**, switch to the destination and review **Restore
 selected profile…**. Check any format conversion and playback warnings.
-Apex 6 and Pro share a library. You can copy profiles between Pro editions
+Apex 6 and Pro share a library. You can copy profiles across the family
 with [compatible features and formats](../reference/apex6-cli.md#back-up-and-restore).
-Base Apex 6 profiles stay on base models. GPA6 Vader has its own library.
+Transfers between rotary and haptic models keep the destination's grip
+motor settings. GPA6 Vader has its own library.
 With no pad selected, choose a family to import, export or remove saved profiles.
 
 Library operations use the profile only, even when you import a full
@@ -111,7 +112,7 @@ Vader recording and vibration tests used simulated Linux input and output.
 
 ### Button actions, Shift and zones
 
-On **Vader 5 Pro 7.2.2.8** and **Apex 6 Pro 9.0.8.6**, long
+On **Vader 5 Pro 7.2.2.8** and **Apex 6 and Pro 9.0.8.6**, long
 press takes 300 ms regardless of the stored value. For each button in a
 layer, use at most one Toggle and one of each timed action. Two Toggles can
 leave a button held. Remove the extra Toggle before changing the target.
@@ -162,8 +163,9 @@ Existing copies from earlier profile switches, profile edits and lighting edits 
   `restore --full` for the same operation.
 - For an older settings-only record in `apex6/settings-recovery/`, find the field
   under `setting` and re-enter its old value from `settings` on **Device**.
-  If the app cannot verify a settings rollback, reload the controller before
-  editing any slot.
+
+If the app cannot confirm a write, select **Reload** and check the value
+before editing again. The controller may already have applied it.
 
 ### GPA6 factory reset
 

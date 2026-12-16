@@ -44,7 +44,7 @@ def cancellation(check: Check | None, retired: Event | None) -> Check:
 class MutationGate:
     """Check cancellation through staging, then finish verification and rollback.
 
-    Both drivers call this after the last identity check. A4 Begin and
+    Both drivers call this after checking the destination. A4 Begin and
     chunks still permit cancellation. Abort bypasses the gate entirely.
     Only a commit, direct command or Save may change the reviewed state.
     """

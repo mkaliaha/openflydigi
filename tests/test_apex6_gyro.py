@@ -3,7 +3,6 @@
 # SPDX-License-Identifier: MIT
 
 """Independent gyro encoder fixtures, lossless edits and guarded transactions."""
-from collections import deque
 from contextlib import redirect_stdout, redirect_stderr
 import io
 import json
@@ -227,15 +226,6 @@ class TransactionTests(unittest.TestCase):
         apex_profiles.edit_ram(pad, 5, lambda _: before[5], save=True)
         pad.power_cycle()
         self.assertEqual({ram: pad.ram(ram) for ram in before}, before)
-
-    def test_lost_commit_ack_rolls_back_every_gyro_field(self):
-        pad = captured_pad(); before = pad.ram(5)
-        chunks = (len(self.edit(before)) + 15) // 16
-        pad.faults[0xa4] = deque([None] * (1 + chunks) + ['drop'])
-        with self.assertRaises(gpa6.ReplyTimeout):
-            apex_profiles.edit_ram(pad, 5, self.edit)
-        self.assertEqual(pad.ram(5), before)
-        self.assertIsNone(pad.transfer)
 
     def test_invalid_edit_and_wrong_uuid_never_write(self):
         pad = captured_pad()

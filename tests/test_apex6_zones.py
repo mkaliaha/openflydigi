@@ -3,7 +3,6 @@
 # SPDX-License-Identifier: MIT
 
 """Independent zone encoder fixtures, preservation and guarded-write tests."""
-from collections import deque
 import json
 import os
 from pathlib import Path
@@ -248,16 +247,6 @@ class TransactionTests(unittest.TestCase):
             self.assertEqual(pad.ram(ram), before[ram])
         apex_profiles.edit_ram(pad, 5, lambda _: before[5], save=True)
         self.assertEqual({ram: pad.ram(ram) for ram in before}, before)
-
-    def test_lost_commit_ack_restores_whole_original_profile(self):
-        pad = captured_pad()
-        before = pad.ram(5)
-        chunks = (len(self.edit(before)) + 15) // 16
-        pad.faults[0xa4] = deque([None] * (1 + chunks) + ["drop"])
-        with self.assertRaises(gpa6.ReplyTimeout):
-            apex_profiles.edit_ram(pad, 5, self.edit)
-        self.assertEqual(pad.ram(5), before)
-        self.assertIsNone(pad.transfer)
 
     def test_invalid_zone_never_sends_write(self):
         pad = captured_pad()

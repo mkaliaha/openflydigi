@@ -9,7 +9,7 @@ from enum import Enum
 from types import MappingProxyType
 from typing import Any, Mapping
 
-from ...domain.models import APEX6_PRO_SKUS, APEX6_SKUS
+from ...domain.models import APEX6_SKUS
 from .wire import FEATURES
 
 
@@ -71,28 +71,25 @@ class BuildRules:
 
 
 APEX = BuildRules(Loader.APEX, "docs/protocol/gpa6.md")
-APEX_PRO_9068 = BuildRules(Loader.APEX, "docs/research/apex6.md", verify_mapping_crc=True, verify_global_crc=True)
-APEX_PRO_9086 = BuildRules(Loader.APEX, "tests/test_apex6_playback.py", 300,
-                           verify_mapping_crc=True, verify_global_crc=True, retained_mapping=(110, "1.9"),
-                           verify_staged=True)
+APEX_9068 = BuildRules(Loader.APEX, "docs/research/apex6.md", verify_mapping_crc=True, verify_global_crc=True)
+APEX_9086 = BuildRules(Loader.APEX, "tests/test_apex6_playback.py", 300,
+                       verify_mapping_crc=True, verify_global_crc=True, retained_mapping=(110, "1.9"),
+                       verify_staged=True)
 VADER_7228 = BuildRules(Loader.VADER, "docs/research/vader5.md", 300, TriggerSamples.SCALED,
                         verify_mapping_crc=True, verify_global_crc=True, verify_staged=True,
                         edit_layout="1.10", factory_mapping=(110, "1.8"))
-QUALIFIED_BUILDS = MappingProxyType({
-    **{(sku, 0x9068): APEX_PRO_9068 for sku in APEX6_PRO_SKUS},
-    **{(sku, 0x9086): APEX_PRO_9086 for sku in APEX6_PRO_SKUS},
-    (130, 0x7228): VADER_7228,
-})
+# One mapping engine per Apex firmware. DeviceType still identifies the
+# controller in backups. Grip capabilities come from the live feature bits.
+APEX_BUILDS = MappingProxyType({0x9068: APEX_9068, 0x9086: APEX_9086})
+VADER_BUILDS = MappingProxyType({(130, 0x7228): VADER_7228})
 
 
-def from_info(info: Mapping[str, Any], *,
-              builds: Mapping[tuple[int, int], BuildRules] | None = None) -> BuildRules:
-    """Match the exact SKU and main firmware. Other Apex builds stay inspectable."""
-    if builds is None:
-        builds = QUALIFIED_BUILDS
+def from_info(info: Mapping[str, Any]) -> BuildRules:
+    """Resolve the family before selecting the loader and playback rules."""
     sku, firmware = info["device_type"], info["firmware"][0]
-    if (sku, firmware) in builds:
-        return builds[sku, firmware]
     if sku in APEX6_SKUS:
-        return APEX
-    raise ValueError("No qualified GPA6 mapping rules for this controller firmware.")
+        return APEX_BUILDS.get(firmware, APEX)
+    try:
+        return VADER_BUILDS[sku, firmware]
+    except KeyError:
+        raise ValueError("No qualified GPA6 mapping rules for this controller firmware.") from None

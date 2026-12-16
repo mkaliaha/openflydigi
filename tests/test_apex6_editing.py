@@ -164,15 +164,12 @@ class EditingTests(unittest.TestCase):
                 set_field(self.pad, name, value)
             self.assertEqual(len(self.pad.history), history)
 
-    def test_global_lost_ack_rolls_back(self):
-        before = bytes(self.pad.global_data)
+    def test_global_timeout_requires_reload_without_an_inverse_write(self):
         self.pad.faults[0xa0] = deque(["drop"])
-        with self.assertRaises(gpa6.ReplyTimeout):
+        with self.assertRaises(gpa6.ReloadRequired):
             set_setting(SettingChange(self.pad.uid, "sleep_time", 30), settings_port(self.pad))
-        self.assertEqual(bytes(self.pad.global_data), before)
-        writes = [data for cmd, data in self.pad.history if cmd == 0xa0]
-        self.assertEqual(len(writes), 2)
-        self.assertNotEqual(writes[0], writes[1])  # One edit, one rollback.
+        self.assertEqual(self.pad.ram(1)[5], 30)
+        self.assertEqual([data for cmd, data in self.pad.history if cmd == 0xa0], [bytes((32, 30))])
 
     def test_selected_identity_and_field_are_required_before_global_write(self):
         driver = settings_port(self.pad)
@@ -317,14 +314,15 @@ class EditingTests(unittest.TestCase):
         with self.assertRaises(gpa6.ReplyTimeout):
             self.protocol.select_slot(0)
 
-    def test_commit_ack_loss_rolls_back_exact_candidate(self):
+    def test_commit_timeout_leaves_the_applied_mapping_alone(self):
         before = self.pad.ram(5)
         wanted = profile.remap(before, "m1", "b")
         chunks = (len(wanted) + 15) // 16
         self.pad.faults[0xa4] = deque([None] * (1 + chunks) + ["drop"])
         with self.assertRaises(gpa6.ReplyTimeout):
             apex_profiles.edit_ram(self.pad, 5, lambda _: wanted)
-        self.assertEqual(self.pad.ram(5), before)
+        self.assertEqual(self.pad.ram(5), wanted)
+        self.assertEqual([p[0] for cmd, p in self.pad.history if cmd == 0xa4 and p[0] != 1], [0, 2])
         self.assertIsNone(self.pad.transfer)
 
     def test_lost_begin_aborts_without_commit(self):

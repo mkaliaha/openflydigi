@@ -167,15 +167,20 @@ def _apex_transfer(current: profiles.ProfileConfig, wanted: profiles.ProfileConf
     if "mock" in origin and origin["mock"] != target.get("mock"):
         raise ProtocolError("Cannot transfer profiles between mock and physical controllers")
     source_type, target_type = origin["device_type"], target["device_type"]
-    siblings = source_type in models.APEX6_PRO_SKUS and target_type in models.APEX6_PRO_SKUS
+    siblings = source_type in models.APEX6_SKUS and target_type in models.APEX6_SKUS
     if source_type != target_type and not (portable and siblings):
         raise ProtocolError("backup device_type is incompatible with the selected controller")
     old, new = origin["format_versions"], target["format_versions"]
     if old != new and not (old == [22, 19, 10] and new == [25, 110, 10]):
         raise ProtocolError("backup format_versions is incompatible with the selected controller")
-    # IMU, lighting, trigger haptics/vibration and grip technology affect profiles.
-    if (origin["features_raw"] ^ target["features_raw"]) & 0xb3:
+    # Portable profiles can cross between rotary and linear grips. Keep
+    # the destination's two grip records in both halves of motor RAM.
+    changed = origin["features_raw"] ^ target["features_raw"]
+    if changed & 0x33 or (not portable and changed & 0x80):
         raise ProtocolError("backup capabilities are incompatible with the selected controller")
+    if changed & 0x80:
+        for offset in (23, 55):
+            wanted.motors.blob[offset:offset + 4] = current.motors.blob[offset:offset + 4]
 
 
 def plan_profile(scope: RestoreScope, baseline: Snapshot, candidate: Snapshot, *,

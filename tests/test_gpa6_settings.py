@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
 # SPDX-License-Identifier: MIT
 
-"""Verify the full GPA6 recovery backup and guarded rollback for a single global field."""
+"""Verify the GPA6 recovery backup and verification for a single global field."""
 from collections import deque
 import json
 import os
@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from flydigi import gpa6, identity
 from flydigi.application.settings import PendingSettings, SettingChange, set_setting
 from flydigi.domain.devices import SettingsRoute
-from flydigi.drivers import journal
+from flydigi.drivers import apex_profiles
 from tests.apex6_cli import settings_port
 from flydigi.mock.apex6 import FakeApex6
 from flydigi.storage import apex6, packages
@@ -132,7 +132,7 @@ class GlobalRecoveryTests(unittest.TestCase):
         self.assertFalse(self.mutations())
 
     def test_publication_does_not_authorize_another_target_or_overwrite_a_later_edit(self):
-        for reason in ("setting", "unrelated", "firmware", "slot", "retired"):
+        for reason in ("setting", "unrelated", "slot", "retired"):
             with self.subTest(reason=reason):
                 self.pad = FakeApex6()
                 self.retired.clear()
@@ -143,8 +143,6 @@ class GlobalRecoveryTests(unittest.TestCase):
                         self.pad.global_data[6] = 0
                     elif reason == "unrelated":
                         self.pad.global_data[5] = 19
-                    elif reason == "firmware":
-                        self.pad.main_firmware ^= 1
                     elif reason == "slot":
                         self.pad.change_profile(1)
                     else:
@@ -160,8 +158,13 @@ class GlobalRecoveryTests(unittest.TestCase):
                 self.assertFalse(self.mutations())
 
     def test_unknown_switch_is_preserved_byte_for_byte_in_recovery(self):
-        self.pad.global_data[41] = 2
-        record = self.change().recovery_path
+        # A file can contain unknown bytes even when boolean A0 commands
+        # on supported firmware only produce zero or one.
+        config = apex_profiles.read_config(self.pad)
+        raw = bytearray(config.observed_global)
+        raw[41] = 2
+        config.observed_global = bytes(raw)
+        record = apex6.publish_recovery(config)
         self.assertEqual(apex6.load_backup(record).observed_global[41], 2)
 
     def test_invalid_global_prefix_refuses_the_record_and_write(self):
@@ -172,34 +175,6 @@ class GlobalRecoveryTests(unittest.TestCase):
                     with self.assertRaises(gpa6.ReloadRequired):
                         self.change()
                 self.assertFalse(self.mutations() or self.root.exists())
-
-    def test_late_edit_prevents_rollback_after_lost_reply(self):
-        self.pad.faults[0xa0] = deque(["drop"])
-        original = gpa6.Protocol.set_global
-
-        def race(protocol, field, data, **kwargs):
-            if self.mutations():
-                self.pad.global_data[5] = 23
-            return original(protocol, field, data, **kwargs)
-
-        with patch.object(gpa6.Protocol, "set_global", race), self.assertRaisesRegex(gpa6.ProtocolError, "rollback"):
-            self.change()
-        self.assertEqual(len(list(self.root.glob("*.json"))), 1)
-        self.assertEqual(self.mutations(), [(0xa0, b"\x14\0")])
-        self.assertEqual(self.pad.global_data[5], 23)
-
-    def test_external_change_during_lost_reply_is_not_a_verified_rollback(self):
-        send = self.pad.send
-        def race(packet, **kwargs):
-            result = send(packet, **kwargs)
-            if packet[3] == 0xa0:
-                self.pad.global_data[5] = 28
-                return []
-            return result
-        with patch.object(self.pad, "send", race), self.assertRaises(journal.RollbackIncomplete):
-            self.change()
-        self.assertEqual(self.mutations(), [(0xa0, b"\x14\0")])
-        self.assertEqual(self.pad.global_data[5], 28)
 
     def test_qualified_build_checks_global_crc_during_final_readback(self):
         self.pad = FakeApex6(versions=(25, 110, 10))
@@ -213,14 +188,14 @@ class GlobalRecoveryTests(unittest.TestCase):
             self.change()
         self.assertEqual(self.mutations(), [(0xa0, b"\x14\0")])
 
-    def test_lost_reply_keeps_one_recovery_and_only_reverses_the_exact_change(self):
+    def test_lost_reply_keeps_recovery_without_reversing_the_edit(self):
         before = self.pad.ram(1)
         self.pad.faults[0xa0] = deque(["drop"])
         with self.assertRaises(gpa6.ReplyTimeout):
             self.change()
         self.assertEqual(len(list(self.root.glob("*.json"))), 1)
-        self.assertEqual(self.mutations(), [(0xa0, b"\x14\0"), (0xa0, b"\x14\1")])
-        self.assertEqual(self.pad.ram(1), before)
+        self.assertEqual(self.mutations(), [(0xa0, b"\x14\0")])
+        self.assertEqual(self.pad.ram(1), before[:6] + b"\0" + before[7:])
 
 
 if __name__ == "__main__":

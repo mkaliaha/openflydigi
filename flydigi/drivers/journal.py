@@ -12,6 +12,13 @@ from ..codecs.gpa6.motors import MotorConfig, SIDES
 from .gpa6_write import check_active, check_ram, read_retry
 
 
+class WriteTimeout(gpa6.ReplyTimeout, gpa6.ReloadRequired):
+    """One edit may have landed. Never repeat or undo it on a timeout."""
+
+    def __init__(self, cause):
+        super().__init__(f"Write unconfirmed. Reload before editing again. {cause}")
+
+
 class RolledBack(gpa6.ProtocolError):
     """The operation failed and the original RAM was verified again."""
 
@@ -48,12 +55,10 @@ class SaveTimeout(gpa6.ReplyTimeout, SaveUnconfirmed):
     """A missing Save reply still counts as a timeout for protocol callers."""
 
 
-def _save_slot(protocol, slot, *, verify, expected_mapping):
+def _save_slot(protocol, slot, *, expected_mapping):
     # This stage is outside the rollback journal. Even a refused Save can
     # follow changes that are already active in RAM.
     try:
-        if verify is not None:
-            verify()
         protocol.save_slot(slot, expected_mapping=expected_mapping)
     except (OperationCancelled, gpa6.ReloadRequired):
         # Keep the more specific stale-state or cancellation report.
@@ -77,11 +82,10 @@ def write_profile_steps(protocol, initial, steps, *, save=False):
         raise ValueError("A full-slot dispatch guard is required for Save")
 
     def read_state():
-        protocol.verify_identity()
         state = {ram: read_retry(protocol.read_ram, ram) for ram in initial}
         # A local remap can finish while RAM 6 is being read. Use the
         # guard's A1 reply to catch it on builds with a known checksum.
-        active = protocol.verify_identity()
+        active = protocol.verify_slot()
         if verify_mapping_crc:
             gpa6.check_mapping_crc(active, state[5], "during profile verification")
         return state
@@ -90,7 +94,7 @@ def write_profile_steps(protocol, initial, steps, *, save=False):
         if protocol.bound:
             # Verify every block by slot, length and CRC32.
             check_ram(protocol, slot, expected, motors_first=True)
-            check_active(protocol.verify_identity(), slot, expected, protocol.rules)
+            check_active(protocol.verify_slot(), slot, expected, protocol.rules)
             return
         observed = read_state()
         changed = [RAM_BLOCKS[ram] for ram, value in expected.items() if observed[ram] != value]
@@ -137,9 +141,15 @@ def write_profile_steps(protocol, initial, steps, *, save=False):
                 verified_ram = ram
             else:
                 verify(expected)
-        if not steps and (not protocol.bound or (protocol.cached_review and not save)):
+        if not steps and not save and (not protocol.bound or protocol.cached_review):
             verify(expected)
     except BaseException as exc:
+        # A standalone edit has no earlier steps to repair. In particular
+        # a lost reply can mean the requested bytes are already active.
+        if len(steps) == 1:
+            if journal and isinstance(exc, gpa6.ReplyTimeout):
+                raise WriteTimeout(exc) from exc
+            raise
         try:
             for ram, selector, prior, after in reversed(journal):
                 current = read_state()
@@ -159,5 +169,4 @@ def write_profile_steps(protocol, initial, steps, *, save=False):
         # A7 stays outside rollback. The desktop checks all fingerprints
         # and the active slot in save_slot immediately before dispatch.
         protocol.arm_step_guard(expected, verified_ram=verified_ram)
-        _save_slot(protocol, slot, verify=None if protocol.bound else lambda: verify(expected),
-                   expected_mapping=expected[5] if verify_mapping_crc else None)
+        _save_slot(protocol, slot, expected_mapping=expected[5] if verify_mapping_crc else None)

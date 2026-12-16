@@ -5,6 +5,8 @@
 """Claim-bound GPA6 editor and last-moment checks for persistent commands."""
 from __future__ import annotations
 
+import zlib
+
 from .. import identity, gpa6
 from ..codecs.gpa6 import rules
 from ..codecs.gpa6.blocks import RAM_BLOCKS
@@ -39,7 +41,6 @@ class Gpa6Editor(gpa6.Protocol):
         self.device_info = info
         self.build = build_id(info)
         self.expected_slot = None
-        self._other_slots = {}
         self._domains = None
         self.rules = rules.from_info(info)
         self.arm_step_guard(None)
@@ -52,7 +53,6 @@ class Gpa6Editor(gpa6.Protocol):
     def bind(self, capture):
         """Freeze authority for a whole-slot transaction on this handle."""
         self._bind(source(capture))
-        self._other_slots = {i: crc for i, crc in enumerate(capture["slot_crc16"]) if i != self.expected_slot}
 
     def bind_review(self, origin):
         """A routine desktop edit has the active blocks and a qualified handle."""
@@ -77,33 +77,20 @@ class Gpa6Editor(gpa6.Protocol):
         return self.check_state(self.config_state(), when)
 
     def check_state(self, state, when):
-        if state[0] != self.expected_slot or any(state[i + 1] != crc for i, crc in self._other_slots.items()):
-            raise gpa6.ReloadRequired(f"active profile changed {when} or another slot changed")
+        if state[0] != self.expected_slot:
+            raise gpa6.ReloadRequired(f"Active profile changed {when}")
         return state
 
-    def verify_identity(self):
-        # The journal brackets each full readback with a coherent identity.
-        # A timeout here may repeat the reads, never the command itself.
-        def verify():
-            state = self._checked_state("during write")
-            if self.bound:
-                self.ctrl.check_connected()
-                return state
-            if self.versions() != self.formats:
-                raise gpa6.ReloadRequired("Configuration formats changed during write")
-            if build_id(self.info()) != self.build or self.uid() != self.selected_uid:
-                raise identity.WrongDevice("Controller or firmware changed during write")
-            return state
-        return read_retry(verify)
+    def verify_slot(self):
+        # The full identity is qualified on this claimed handle. Only the
+        # active slot and the profile contents can change in place.
+        self.ctrl.check_connected()
+        return read_retry(self._checked_state, "during write")
 
     def check_abort(self):
-        # Discard staging after local edits, but never on a different peer.
+        # Staging belongs to the interface even after a slot shortcut.
         self.arm_step_guard(None)
-        if self.expected_slot is not None:
-            self._checked_state("before abort")
-        if not self.bound and self.versions() != self.formats:
-            raise gpa6.ReloadRequired("Configuration formats changed before abort")
-        self.check_destination(staging=True)
+        self.ctrl.check_connected()
 
     def arm_step_guard(self, blocks, record=None, *, verified_ram=None):
         """Guard the start of one operation and record only the mutation.
@@ -123,8 +110,19 @@ class Gpa6Editor(gpa6.Protocol):
 
     def check_begin(self, ram_id, expected):
         if not self.cached_review:
-            return super().check_begin(ram_id, expected)
-        # Refuse stale lighting, mapping or motors before starting an upload.
+            # check_destination includes the target's fingerprint.
+            if self._fingerprints is None or ram_id not in self._fingerprints:
+                raise gpa6.ProtocolError("Missing reviewed upload target")
+            data = self._fingerprints[ram_id]
+            if expected != (self.expected_slot, len(data), zlib.crc32(data)):
+                raise gpa6.ReloadRequired("Upload differs from the reviewed target")
+            self.check_destination()
+            return
+        # Begin and data packets affect staging only. On qualified builds
+        # check the target, globals and mapping once, immediately before Commit.
+        if self.rules.verify_staged and self._fingerprints is not None:
+            self._fingerprints = {ram: data for ram, data in self._fingerprints.items()
+                                  if ram not in (ram_id, 1, 5)} or None
         self.check_destination(staging=True)
 
     def _check_reviewed_ram(self, blocks):
@@ -144,8 +142,7 @@ class Gpa6Editor(gpa6.Protocol):
         if self.rules.verify_staged and self._expected_blocks is not None:
             blocks = self._expected_blocks
             if self.cached_review:
-                # Check the upload target again, plus both payloads that
-                # A1 would cover. For a mapping upload this takes two A3s.
+                # Mapping is last so a local remap during staging is visible.
                 self._check_reviewed_ram({ram: blocks[ram] for ram in (ram_id, 1, 5)})
                 return
             check_ram(self, self.expected_slot, blocks)
@@ -172,19 +169,12 @@ class Gpa6Editor(gpa6.Protocol):
         self._fingerprints = None
 
     def check_destination(self, when="before dispatch", *, staging=False):
-        if not self.bound and not staging and self.versions() != self.formats:
-            raise gpa6.ReloadRequired("Configuration formats changed before dispatch")
         if self._fingerprints is not None:
             check_ram(self, self.expected_slot, self._fingerprints, motors_first=self.bound)
-        if not self.bound and build_id(self.info()) != self.build:
-            raise identity.WrongDevice("Controller model, capabilities or firmware changed before dispatch")
         state = self._checked_state(when) if self.expected_slot is not None and not staging else None
         if state is not None and self._expected_blocks is not None:
             check_active(state, self.expected_slot, self._expected_blocks, self.rules)
-        if self.bound:
-            self.ctrl.check_connected()
-        elif self.uid() != self.selected_uid:
-            raise identity.WrongDevice("selected controller UUID changed before dispatch")
+        self.ctrl.check_connected()
         self._slot_checked = state is not None
         return state
 
@@ -203,5 +193,5 @@ class ApexEditor(Gpa6Editor):
             raise ValueError("Expected a fresh lighting, mapping or feedback editor")
         self.expected_slot, blocks = read_domains(self, domains, expected_slot=expected_slot)
         self._domains = blocks.keys()
-        self.verify_identity()
+        self.verify_slot()
         return blocks

@@ -18,11 +18,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from flydigi import identity
 from flydigi.application.gpa6_profiles import BatchWrite, EditorWrite, plan_profile
 from flydigi.codecs.gpa6 import blocks, feedback, profile, wire
-from flydigi.drivers import apex_profiles, journal
-from flydigi.drivers.gpa6_editor import ApexEditor
+from flydigi.drivers import apex_profiles
 from flydigi.domain.devices import OperationCancelled
 from flydigi.storage.apex6 import Library, load_backup
-from tests.apex6_cli import invoke, set_field
+from tests.apex6_cli import invoke
 from test_apex6_backup import candidate, captured_pad
 from test_apex6_firmware import pad_for
 from flydigi.domain.gpa6_profile import Plan, RestoreScope, Snapshot, Step
@@ -240,108 +239,17 @@ class Gpa6Plans(unittest.TestCase):
             apex_profiles.write_config(pad, before, expected_config=changed, save=True)
         self.assertFalse(any(command in (0x53, 0xa2, 0xa4, 0xa7) for command, _ in pad.history))
 
-    def test_lost_commit_distinguishes_verified_rollback_from_external_edit(self):
-        for external in (False, True):
-            pad = pad_for(19)
-            before = pad.ram(5)
-            third = profile.timing(before, double_ms=280)
-            send = pad.send
-            commits = []
-
-            def lose_first_commit(report, **kwargs):
-                replies = send(report, **kwargs)
-                if report[3] == 0xa4 and report[5] == 2:
-                    commits.append(pad.ram(5))
-                    if len(commits) == 1:
-                        if external:
-                            pad.configs[0][5] = third
-                        return []
-                return replies
-
-            error = journal.RollbackIncomplete if external else journal.RolledBack
-            with patch.object(pad, "send", lose_first_commit), self.assertRaises(error) as failure:
-                apex_profiles.edit_ram(pad, 5, lambda data: profile.timing(data, double_ms=170), save=True)
-            self.assertIsInstance(failure.exception, wire.ReplyTimeout)
-            self.assertEqual(len(commits), 1 if external else 2)
-            self.assertEqual(pad.ram(5), third if external else before)
-            self.assertFalse(any(command == 0xa7 for command, _ in pad.history))
-
-    def test_publication_and_transforms_cannot_bypass_build_checks(self):
-        for key, replacement in (("features", 0), ("device_type", 130),
-                                 ("main_firmware", 0x7228), ("versions", (22, 18, 10))):
-            for operation in ("restore", "edit", "save"):
-                with self.subTest(key=key, operation=operation):
-                    pad = pad_for(19)
-                    uid = pad.uid
-
-                    def swap(old):
-                        setattr(pad, key, replacement)
-                        return old if operation != "edit" else profile.timing(old, double_ms=170)
-
-                    with self.assertRaises((identity.WrongDevice, wire.ProtocolError)):
-                        if operation == "restore":
-                            before = apex_profiles.read_config(pad)
-                            wanted = before.copy()
-                            wanted.mapping.blob[:] = profile.timing(pad.ram(5), double_ms=170)
-                            apex_profiles.write_config(pad, wanted, save=True, publish_recovery=swap,
-                                                       expected_uid=uid, expected_config=before)
-                        else:
-                            apex_profiles.edit_ram(pad, 5, swap, save=True, expected_uid=uid)
-                    self.assertFalse(any(c in (0x53, 0xa0, 0xa2, 0xa4, 0xa7) for c, _ in pad.history))
-
-    def test_invalid_build_during_staging_or_lost_commit_blocks_abort_or_rollback(self):
-        for phase in (0, 1, 2):
-            for name, value in (("features", 0), ("main_firmware", 0x7228)):
-                with self.subTest(phase=phase, changed=name):
-                    pad = pad_for(19)
-                    send = pad.send
-                    after_swap = []
-                    replaced = False
-
-                    def disconnect(report, **kwargs):
-                        nonlocal replaced
-                        if replaced and report[3] in (0x53, 0xa0, 0xa2, 0xa4, 0xa7):
-                            after_swap.append(report[3])
-                        replies = send(report, **kwargs)
-                        if report[3] == 0xa4 and report[5] == phase and not replaced:
-                            replaced = True
-                            setattr(pad, name, value)
-                            if phase == 2:
-                                return []
-                        return replies
-
-                    with patch.object(pad, "send", disconnect), self.assertRaises(wire.ReloadRequired):
-                        apex_profiles.edit_ram(pad, 5, lambda data: profile.timing(data, double_ms=170),
-                                               expected_uid=pad.uid, save=True)
-                    self.assertTrue(replaced)
-                    self.assertFalse(after_swap)
-
-    def test_a_failed_final_guard_cannot_own_an_identical_external_edit(self):
-        for setting in (False, True):
-            pad = captured_pad()
-            before = apex_profiles.read_config(pad)
-            wanted = candidate(before)
-            original = ApexEditor.check_destination
-            first = True
-
-            def guard(editor, *args, **kwargs):
-                nonlocal first
-                if first:
-                    first = False
-                    if setting:
-                        pad.global_data[blocks.global_field("sleep_time")[1].start] = 23
-                    else:
-                        pad.maps[0][1:12] = bytes(11)
-                    raise wire.ReplyTimeout("lost final identity read")
-                return original(editor, *args, **kwargs)
-
-            with patch.object(ApexEditor, "check_destination", guard), self.assertRaises(wire.ReplyTimeout):
-                if setting:
-                    set_field(pad, "sleep_time", 23)
-                else:
-                    apex_profiles.write_config(pad, wanted, expected_config=before)
-            self.assertFalse(first)
-            self.assertFalse(any(c in (0x53, 0xa0, 0xa4, 0xa7) for c, _ in pad.history))
+    def test_lost_commit_never_replays_or_saves_an_unconfirmed_mapping(self):
+        pad = pad_for(19)
+        wanted = profile.timing(pad.ram(5), double_ms=170)
+        chunks = (len(wanted) + 15) // 16
+        pad.faults[0xa4] = deque([None] * (chunks + 1) + ["drop"])
+        with self.assertRaises(wire.ReplyTimeout) as failure:
+            apex_profiles.edit_ram(pad, 5, lambda _: wanted, save=True)
+        self.assertIsInstance(failure.exception, wire.ReloadRequired)
+        self.assertEqual(pad.ram(5), wanted)
+        self.assertEqual([body[0] for cmd, body in pad.history if cmd == 0xa4 and body[0] != 1], [0, 2])
+        self.assertFalse(any(command == 0xa7 for command, _ in pad.history))
 
 
 class ApexSwitchTests(unittest.TestCase):
@@ -414,7 +322,7 @@ class ApexSwitchTests(unittest.TestCase):
         self.assertFalse(self.mutations())
 
     def test_publication_cannot_authorize_concurrent_changes(self):
-        for field in ("lighting", "motors", "mapping", "settings", "slot", "firmware", "versions"):
+        for field in ("lighting", "motors", "mapping", "settings", "slot"):
             with self.subTest(field=field):
                 pad = self.reset_pad()
 
@@ -429,17 +337,13 @@ class ApexSwitchTests(unittest.TestCase):
                         pad.global_data[5] += 1
                     elif field == "slot":
                         pad.change_profile(1)
-                    elif field == "firmware":
-                        pad.main_firmware = 0x9068
-                    else:
-                        pad.versions = (22, 19, 10)
 
                 with self.assertRaises((identity.WrongDevice, wire.ReloadRequired)):
                     self.switch(publish=changed)
                 self.assertFalse(self.mutations())
 
     def test_local_remap_at_dispatch_or_changed_destination_is_uncertain(self):
-        for change in ("remap", "remap_after_ack", "firmware", "settings", "read_failure"):
+        for change in ("remap", "remap_after_ack", "settings", "read_failure"):
             with self.subTest(change=change):
                 pad = self.reset_pad()
                 if change == "remap_after_ack":
@@ -454,8 +358,6 @@ class ApexSwitchTests(unittest.TestCase):
                         if change == "remap_after_ack":
                             pad.configs[0][5] = profile.timing(pad.ram(5), long_ms=710)
                             pad.run_tasks()
-                        elif change == "firmware":
-                            pad.main_firmware = 0x9068
                         elif change == "settings":
                             pad.global_data[5] += 1
                         elif change == "read_failure":

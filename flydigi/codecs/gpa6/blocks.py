@@ -27,7 +27,7 @@ def require_mapping_features(protocol_version):
 
 
 def can_retain_mapping(info, protocol_version, blob):
-    """Pro 9.0.8.6 can save and replay its original 1.9 bytes on protocol 110.
+    """Apex 6 firmware 9.0.8.6 can save and replay its original 1.9 bytes on protocol 110.
 
     A local Turbo clear can leave an extra button bound to itself. That
     binding loads on 1.9 and fails activation if converted to 1.10.

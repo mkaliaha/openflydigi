@@ -267,14 +267,11 @@ class BackupTests(unittest.TestCase):
                 self.pad.configs[2][5] = original
                 self.pad.history.clear()
                 self.recovery = self.recovery.with_name(stage + ".json")
-                states = 0
 
                 def shortcut(report, **kwargs):
-                    nonlocal states
                     command = report[3]
-                    if command == 0xa1 and self.recovery.exists():
-                        states += 1
-                    if stage == "before" and states == 2 and command == 7:
+                    if (stage == "before" and self.recovery.exists() and command == 0xa3
+                            and report[5:7] == b"\x01\x05"):
                         self.pad.configs[2][5] = remap
                     if command == 0xa2 and stage == "ack":
                         self.pad.configs[2][5] = remap
@@ -500,29 +497,15 @@ class BackupTests(unittest.TestCase):
                               blocks.RAM_BLOCKS)
         self.assertEqual([data[:2] for data in queries[-4:]], [bytes([1, i]) for i in (4, 6, 1, 5)])
 
-    def test_global_edit_after_ram1_read_stops_apply_and_rollback(self):
+    def test_lost_single_setting_reply_keeps_recovery_without_replaying(self):
         wanted = self.current.copy()
         wanted.set_setting("sleep_time", 17)
-        send = self.pad.send
-        for rollback in (False, True):
-            with self.subTest(rollback=rollback):
-                self.pad.global_data[5] = 15
-                self.pad.history.clear()
-                path = self.recovery.with_name(f"sleep-{rollback}.json")
-                if rollback:
-                    self.pad.faults[0xa0] = deque(["drop"])
-
-                def change(report, **kwargs):
-                    if (path.exists() and report[3] == 0xa3 and report[5:7] == b"\x01\x06"
-                            and bool(self.mutations()) == rollback):
-                        self.pad.global_data[5] = 28
-                    return send(report, **kwargs)
-
-                with patch.object(self.pad, "send", change), self.assertRaises(gpa6.ReloadRequired):
-                    self.write(wanted, path=path, save=True)
-                self.assertEqual(self.mutations(), [(0xa0, bytes([32, 17]))] if rollback else [])
-                self.assertEqual(self.pad.global_data[5], 28)
-                self.assertEqual(backup.load_config(path).blocks(), self.current.blocks())
+        self.pad.faults[0xa0] = deque(["drop"])
+        with self.assertRaises(gpa6.ReloadRequired):
+            self.write(wanted, save=True)
+        self.assertEqual(self.mutations(), [(0xa0, bytes([32, 17]))])
+        self.assertEqual(self.pad.global_data[5], 17)
+        self.assertEqual(backup.load_config(self.recovery).blocks(), self.current.blocks())
 
     def test_abort_only_if_our_a4_begin_may_have_reached_the_pad(self):
         wanted = self.current.copy()
@@ -544,90 +527,6 @@ class BackupTests(unittest.TestCase):
         self.assertEqual([(cmd, data[0]) for cmd, data in self.mutations()], [(0xa4, 0), (0xa4, 3)])
         self.assertIsNone(self.pad.transfer)
 
-    def test_late_changes_before_trigger_write_save_or_switch(self):
-        for action in ("trigger", "save", "switch"):
-            for ram in ((6,) if action == "trigger" else blocks.RAM_BLOCKS):
-                with self.subTest(action=action, ram=ram):
-                    self.prepare_pad()
-                    self.recovery = self.recovery.with_name(f"{action}-{ram}.json")
-                    send = self.pad.send
-                    other = self.wanted.blocks()[ram]
-                    armed = changed = False
-
-                    def change(report, **kwargs):
-                        nonlocal armed, changed
-                        if self.recovery.exists() and report[3] == 0xa3 and report[5:7] == b"\x01\x06":
-                            armed = True
-                        # The last identity read follows the full RAM scan.
-                        if armed and not changed and report[3] == 1:
-                            changed = True
-                            if ram == 1:
-                                self.pad.global_data[2:] = other[2:]
-                            elif ram == 6:
-                                self.pad.maps[2][:] = other
-                            else:
-                                self.pad.configs[2][ram] = other
-                        return send(report, **kwargs)
-
-                    with patch.object(self.pad, "send", change), self.assertRaises(gpa6.ReloadRequired):
-                        if action == "switch":
-                            self.switch()
-                        elif action == "trigger":
-                            # The external writer just made our exact edit.
-                            wanted = self.current.copy()
-                            wanted.set_vibration("left", enabled=False)
-                            self.write(wanted)
-                        else:
-                            self.write(self.current, save=True)
-                    self.assertTrue(changed)
-                    self.assertEqual(self.mutations(), [])
-                    self.assertEqual(self.pad.ram(ram), other)
-                    self.assertEqual(backup.load_config(self.recovery).blocks(), self.current.blocks())
-
-    def test_build_change_during_final_ram_checks_blocks_effects_and_rollback(self):
-        for action in ("global", "trigger", "save", "switch", "begin", "commit", "rollback"):
-            for field, value in (("main_firmware", 0x7229), ("features", 0x20)):
-                with self.subTest(action=action, field=field):
-                    self.prepare_pad()
-                    self.recovery = self.recovery.with_name(f"{action}-{field}.json")
-                    send = self.pad.send
-                    if action == "rollback":
-                        self.pad.faults[0xa0] = deque(["drop"])
-                    before_swap = None
-
-                    def replace_during_check(report, **kwargs):
-                        nonlocal before_swap
-                        result = send(report, **kwargs)
-                        # Only the last fingerprint pass reads RAM 6 immediately
-                        # after RAM 4. Leave the RAM itself unchanged.
-                        history = self.pad.history
-                        if (before_swap is None and len(history) > 1
-                                and history[-2] == (0xa3, b"\x01\x04")
-                                and history[-1] == (0xa3, b"\x01\x06")
-                                and bool(self.mutations()) == (action in ("commit", "rollback"))):
-                            before_swap = self.mutations()
-                            setattr(self.pad, field, value)
-                        return result
-
-                    with patch.object(self.pad, "send", replace_during_check), self.assertRaises(
-                            (gpa6.ProtocolError, identity.WrongDevice)):
-                        if action == "switch":
-                            self.switch()
-                        elif action == "save":
-                            self.write(self.current, save=True)
-                        elif action == "trigger":
-                            wanted = self.current.copy()
-                            wanted.set_vibration("left", enabled=False)
-                            self.write(wanted)
-                        elif action in ("begin", "commit"):
-                            wanted = self.current.copy()
-                            wanted.lighting = self.wanted.lighting
-                            self.write(wanted)
-                        else:
-                            self.write()
-                    self.assertIsNotNone(before_swap)
-                    self.assertEqual(self.mutations(), before_swap)
-
     def test_disconnect_during_staging_blocks_later_chunks_and_abort(self):
         for when in ("chunk", "abort"):
             with self.subTest(when=when):
@@ -636,25 +535,25 @@ class BackupTests(unittest.TestCase):
                 send = self.pad.send
                 if when == "abort":
                     self.pad.faults[0xa4] = deque(["drop"])
-                before_swap = None
+                at_disconnect = None
 
-                def replace_during_transfer(report, **kwargs):
-                    nonlocal before_swap
+                def disconnect(report, **kwargs):
+                    nonlocal at_disconnect
                     result = send(report, **kwargs)
-                    if before_swap is None and (
+                    if at_disconnect is None and (
                             (when == "chunk" and report[3] == 0xa4 and report[5] == 1)
-                            or (when == "abort" and report[3] == 7 and self.mutations())):
-                        before_swap = self.mutations()
+                            or (when == "abort" and report[3] == 0xa4 and report[5] == 0)):
+                        at_disconnect = self.mutations()
                         self.pad.present = False
                     return result
 
                 wanted = self.current.copy()
                 wanted.lighting = self.wanted.lighting
-                with patch.object(self.pad, "send", replace_during_transfer), self.assertRaises(
+                with patch.object(self.pad, "send", disconnect), self.assertRaises(
                         (gpa6.ProtocolError, OSError)):
                     self.write(wanted)
-                self.assertIsNotNone(before_swap)
-                self.assertEqual(self.mutations(), before_swap)
+                self.assertIsNotNone(at_disconnect)
+                self.assertEqual(self.mutations(), at_disconnect)
 
     def test_writes_avoid_consecutive_identical_control_queries(self):
         # GPA6 handles wait 100 ms before repeating an identical request.
@@ -672,35 +571,21 @@ class BackupTests(unittest.TestCase):
                     self.assertEqual(len(commits), 2)
                 history = list(self.pad.history)
                 self.assertEqual([a for a, b in zip(history, history[1:]) if a == b], [])
-                for index, (command, payload) in enumerate(history):
-                    if command not in READS:
-                        # Chunks and abort only touch staging. Actual changes
-                        # and A4 Begin must also reject late slot/remap drift.
-                        commands = [1, 4] if command == 0xa4 and payload[0] in (1, 3) else [1, 0xa1, 4]
-                        self.assertEqual(history[index - len(commands):index], [(cmd, b"") for cmd in commands])
+                # No per-chunk firmware or identity probes on the claimed handle.
+                for i, (command, payload) in enumerate(history):
+                    if command == 0xa4 and payload[0] == 1:
+                        self.assertEqual(history[i - 1][0], 0xa4)
+                    elif command not in READS:
+                        self.assertEqual(history[i - 1], (0xa1, b""))
 
-    def test_third_party_edit_during_staging_is_never_overwritten(self):
-        send = self.pad.send
-        other = blocks.encode_lighting({"base": {"mode": 4, "config": {"brightness": 70, "speed": 5}}})
-        def change(report, **kwargs):
-            result = send(report, **kwargs)
-            if report[3] == 0xa4 and report[5] == 1:
-                self.pad.configs[2][4] = other
-            return result
-        with patch.object(self.pad, "send", change), self.assertRaisesRegex(gpa6.ProtocolError, "rollback incomplete"):
-            self.write(save=True)
-        self.assertEqual(self.pad.ram(4), other)
-        self.assertIsNone(self.pad.transfer)
-        self.assertFalse(any(cmd == 0xa7 or (cmd == 0xa4 and data[0] == 2) for cmd, data in self.mutations()))
-
-    def test_local_shortcut_after_mapping_read_stops_commit_rollback_or_save(self):
+    def test_local_shortcut_after_mapping_read_stops_commit_or_save(self):
         wanted = self.current.copy()
         wanted.mapping = self.wanted.mapping
         external = wanted.copy()
         external.mapping.set_activators("m2", [{"type": "simple", "target": "a"}])
         remap = bytes(external.mapping.blob)
         send = self.pad.send
-        for stage in ("staging", "applied", "rollback", "save-only"):
+        for stage in ("staging", "applied", "save-only"):
             with self.subTest(stage=stage):
                 self.pad.configs[2][5] = self.current.blocks()[5]
                 self.pad.history.clear()
@@ -711,12 +596,10 @@ class BackupTests(unittest.TestCase):
                     nonlocal phase, commits
                     if report[3] == 0xa4:
                         if report[5] == 0:
-                            phase = "rollback" if commits else "staging"
+                            phase = "staging"
                         elif report[5] == 2:
                             phase = "applied"
                             commits += 1
-                            if stage == "rollback" and commits == 1:
-                                self.pad.faults[0xa4] = deque(["drop"])
                     # The whole-profile check has already read RAM 5.
                     if (phase == stage or (stage == "save-only" and path.exists())) and (
                             report[3] == 0xa3 and report[5:7] == b"\x01\x06"):
@@ -728,7 +611,7 @@ class BackupTests(unittest.TestCase):
                 with patch.object(self.pad, "send", shortcut), self.assertRaises(gpa6.ReloadRequired):
                     self.write(self.current if stage == "save-only" else wanted, path=path, save=True)
                 self.assertEqual(self.pad.ram(5), remap)
-                self.assertEqual(commits, int(stage in ("applied", "rollback")))
+                self.assertEqual(commits, int(stage == "applied"))
                 self.assertIsNone(self.pad.transfer)
                 self.assertNotIn(0xa7, [command for command, _ in self.mutations()])
 
@@ -737,7 +620,7 @@ class BackupTests(unittest.TestCase):
         wanted = self.current.copy()
         wanted.mapping.set_activators("m1", [{"type": "simple", "target": "a"}])
         send = self.pad.send
-        expected_ops = {"before": [], "chunk": [0, 3], "guard": [0, 3], "lost-ack": [0, 2, 3, 0, 2]}
+        expected_ops = {"before": [], "chunk": [0, 3], "guard": [0, 3], "lost-ack": [0, 2]}
         for stage, operations in expected_ops.items():
             with self.subTest(stage=stage):
                 self.pad.configs[2][5] = self.current.blocks()[5]
@@ -765,23 +648,11 @@ class BackupTests(unittest.TestCase):
                 with patch.object(self.pad, "send", shortcut), self.assertRaises(
                         gpa6.ReplyTimeout if lost else gpa6.ReloadRequired):
                     self.write(wanted, path=path, save=True)
-                self.assertEqual(self.live(), (self.current if lost else wanted).blocks())
+                self.assertEqual(self.live(), wanted.blocks())
                 self.assertIsNone(self.pad.transfer)
                 self.assertEqual([data[0] for cmd, data in self.mutations() if cmd == 0xa4 and data[0] != 1],
                                  operations)
                 self.assertNotIn(0xa7, [cmd for cmd, _ in self.mutations()])
-
-    def test_identity_change_after_write_prevents_further_mutations_including_rollback(self):
-        send = self.pad.send
-        def replace(report, **kwargs):
-            result = send(report, **kwargs)
-            if report[3] == 0xa0:
-                self.pad.main_firmware = 0x7229
-            return result
-        with patch.object(self.pad, "send", replace), self.assertRaisesRegex(gpa6.ProtocolError, "rollback incomplete"):
-            self.write(save=True)
-        self.assertEqual(len(self.mutations()), 1)
-        self.assertEqual(backup.load_config(self.recovery).blocks(), self.current.blocks())
 
 
 if __name__ == "__main__":
