@@ -33,10 +33,10 @@ class TransferEstimate:
     startup_seconds: float = 0
 
 
-# The wired Apex 5 handles roughly 19 exchanges per second, including
-# 466 writes and a share of the erases per frame. Pro timings include entry.
+# Allow for USB handover. Apex 5 took 11.16 s over serial for 14 frames
+# (PROTOCOL.md §8d). The Apex 6 Pro measurements already include entry.
 _ESTIMATES = {
-    LEGACY_PANEL: TransferEstimate("Writing this takes ", 25),
+    LEGACY_PANEL: TransferEstimate("Writing this takes ", 0.8, 5.5),
     APEX6_PANEL: TransferEstimate("Estimated on the Pro: ", 1.75, 5.5),
 }
 

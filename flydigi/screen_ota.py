@@ -9,8 +9,8 @@
 every field, and never changes the display, because on this pad the panel is
 driven by a separate Freq chip that the main chip does not forward to. Space
 Station's older `upload_pic2screen` branches `deviceCode == "k5"` to here.
-The newer Apex 6 engine also uses this transport, with GPA6-specific upgrade
-entry in `drivers/screens.py` and `Driver.APEX6` for its newer packet/ACK behavior.
+Both families use the newer serial updater once `drivers/screens.py` has
+verified the selected controller and switched it to the screen bootloader.
 
 The shape of it, traced through all four of their layers:
 
@@ -35,17 +35,14 @@ upload has a documented repair rather than only a power cycle.
 That is the argument for this one operation. It does not extend to flashing
 anything else, and `enter_upgrade_mode` deliberately takes no chip argument.
 """
-from dataclasses import dataclass
 import glob
 import os
 import select
 import struct
 import time
-from typing import Callable
 
 from . import blobs
-from .application.screens import OtaError, apex6_frame_rate
-from .domain.devices import Driver
+from .application.screens import OtaError, ResetUncertain, frame_rate
 from .codecs import panel
 
 CMD_SWITCH_USB = 31
@@ -73,21 +70,18 @@ BAUD_ATTR = "B921600"
 ERASE_BLOCK = 4096
 WRITE_CHUNK = 55
 
-# Their timer ticks every 300 ms and gives up after 60 of them.
-REPLY_TIMEOUT = 18.0
+REPLY_TIMEOUT = 3.0
+MAX_RETRIES = 3
+BASE_DELAY = 0.2
 PORT_TIMEOUT = 30.0
 SWITCH_SETTLE = 5.0            # Space Station's own hard-coded wait
 
-# The length field is a per-opcode constant and **not** the length of what
-# follows. Three of the five disagree with their own payloads: PicGetVersion
-# says 6 and sends none, EraseSector says 6 and sends 4, WriteData says 64 --
-# the whole packet -- and sends 61. Copied rather than computed, because a
-# derived length would be right twice and wrong three times.
+# Only WriteData counts the entire packet. Version and erase declare 6
+# despite carrying zero and four bytes respectively.
 LENGTH_FIELD = {
     OP_PIC_GET_BASE: 4,
     OP_PIC_GET_VERSION: 6,
     OP_ERASE: 6,
-    OP_WRITE: 64,
     OP_PIC_RESET: 8,
 }
 
@@ -308,38 +302,8 @@ class OtaLink:
                 raise OtaError("screen serial port stopped accepting data")
             pending = pending[written:]
 
-    def read_reply(self, timeout=REPLY_TIMEOUT):
-        """One reply, or None on timeout.
-
-        Replies are short and arrive whole, but a tty can hand them over in
-        pieces, so this keeps reading until it has a header's worth or the
-        stream goes quiet -- the end-of-session reply is under five bytes and
-        would be discarded by a rule that insisted on a full header.
-        """
-        deadline = time.monotonic() + timeout
-        buf = b""
-        while time.monotonic() < deadline:
-            ready, _, _ = select.select([self.fd], [], [],
-                                        max(0.0, deadline - time.monotonic()))
-            if not ready:
-                continue
-            chunk = os.read(self.fd, 64)
-            if not chunk:
-                continue
-            buf += chunk
-            # Give a fragmented reply a moment to finish, then take what we have.
-            ready, _, _ = select.select([self.fd], [], [], 0.05)
-            if ready:
-                continue
-            return buf
-        return None
-
     def read_chunk(self, timeout=REPLY_TIMEOUT):
-        """Read available bytes; the newer protocol parser assembles replies.
-
-        Unlike the legacy quiet-period reader, this does not add 50 ms to every
-        acknowledged write in a multi-megabyte animation.
-        """
+        """Return available bytes immediately, or None on timeout."""
         deadline = time.monotonic() + timeout
         while True:
             remaining = deadline - time.monotonic()
@@ -355,16 +319,8 @@ class OtaLink:
 
 
 def build(opcode, payload=b""):
-    return bytes([opcode]) + struct.pack("<H", LENGTH_FIELD[opcode]) + payload
-
-
-def parse(reply):
-    """(result, opcode, payload). A short reply carries only result and opcode."""
-    if reply is None or len(reply) < 2:
-        return None, None, b""
-    if len(reply) < 5:
-        return reply[0], reply[1], b""
-    return reply[0], reply[1], reply[4:]
+    length = 3 + len(payload) if opcode == OP_WRITE else LENGTH_FIELD[opcode]
+    return struct.pack("<BH", opcode, length) + payload
 
 
 # -- the upload -----------------------------------------------------------
@@ -374,125 +330,85 @@ def picture_type(frame_count):
     return PIC_TYPE_PNG if frame_count == 1 else PIC_TYPE_GIF
 
 
-def frame_rate(interval_ms):
-    """Their `Math.round(frameInterval / 10)` -- hundredths of a second.
-
-    Not the `/100` the HID start packet uses. The two paths disagree, and this
-    is the one that reaches the screen.
-    """
-    # Picture reserves explicit zero for Apex 5 stock restores. Positive
-    # intervals still round to at least one tick.
-    if interval_ms == 0:
-        return 0
-    return max(1, min(255, int(round(interval_ms / 10.0))))
-
-
 # Success replies have fixed bodies. A rejected command and the final
 # reset acknowledgement can be just the result and opcode.
 _REPLY_SIZES = {OP_PIC_GET_BASE: 8, OP_PIC_GET_VERSION: 8,
                 OP_ERASE: 8, OP_WRITE: 10, OP_PIC_RESET: 2}
 
 
-@dataclass(frozen=True)
-class _PictureTransfer:
-    """Serial updater behavior independent of the HID protocol used to enter it."""
-    variable_tail: bool
-    read_chunks: int
-    timeout: float
-    attempts: int
-    base_delay: float
-    frame_rate: Callable[[int], int]
+class _SerialSession:
+    """One outstanding request at a time on a stream of bootloader replies."""
 
+    def __init__(self, link):
+        self.link = link
+        self.buffer = b""
 
-_APEX5 = _PictureTransfer(variable_tail=False, read_chunks=1, timeout=REPLY_TIMEOUT, attempts=1, base_delay=0,
-                          frame_rate=frame_rate)
-_APEX6 = _PictureTransfer(variable_tail=True, read_chunks=32, timeout=3.0, attempts=4, base_delay=0.2,
-                          frame_rate=apex6_frame_rate)
-
-
-def _read_ack(link, opcode, payload, transfer):
-    """Match one command without letting stale replies extend the deadline."""
-    # Keep the Apex 5 quiet period. Apex 6 can finish an ACK immediately.
-    read = getattr(link, "read_chunk", link.read_reply) if transfer.read_chunks > 1 else link.read_reply
-    deadline = time.monotonic() + transfer.timeout
-    buffered = b""
-    for _ in range(transfer.read_chunks):
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            break
-        chunk = read(timeout=remaining)
-        if not chunk:
-            break
-        buffered += chunk
-        while len(buffered) >= 2:
-            result, got = buffered[:2]
-            if got not in _REPLY_SIZES:
-                # The frame boundary is unknown. Never scan its contents
-                # byte by byte for something resembling a successful ACK.
-                return None
-            if got != opcode and transfer.read_chunks == 1:
-                raise OtaError(f"expected a reply for screen opcode {opcode}, got {got}")
-            size = 2 if result else _REPLY_SIZES[got]
-            if len(buffered) < size:
+    def _read_ack(self, opcode, payload):
+        # A late duplicate can straddle two reads, even across a command
+        # boundary. Finish parsing it, but never accept bytes seen before
+        # this request as its acknowledgement.
+        stale = len(self.buffer)
+        deadline = time.monotonic() + REPLY_TIMEOUT
+        while (remaining := deadline - time.monotonic()) > 0:
+            chunk = self.link.read_chunk(timeout=remaining)
+            if chunk is None:
                 break
-            reply, buffered = buffered[:size], buffered[size:]
-            if got != opcode:
-                continue
-            result, _, body = parse(reply)
-            if result:
+            self.buffer += chunk
+            while len(self.buffer) >= 2:
+                result, got = self.buffer[:2]
+                if got not in _REPLY_SIZES:
+                    # Unknown boundary. Never scan inside an unrecognized frame.
+                    return None
+                size = 2 if result else _REPLY_SIZES[got]
+                if len(self.buffer) < size:
+                    break
+                reply, self.buffer = self.buffer[:size], self.buffer[size:]
+                if stale > 0:
+                    stale -= size
+                    continue
+                if got != opcode:
+                    continue
+                if result:
+                    return result, b""
+                body = reply[4:]
+                if opcode != OP_PIC_RESET and int.from_bytes(reply[2:4], "little") != len(body):
+                    continue
+                if opcode in (OP_ERASE, OP_WRITE) and body != payload[:len(body)]:
+                    continue
                 return result, body
-            # Both writers declare the length they expect the chip to echo.
-            # For a short Apex 5 tail this is still WRITE_CHUNK.
-            if opcode in (OP_ERASE, OP_WRITE) and body != payload[:len(body)]:
-                continue
-            return result, body
-    return None
+        return None
 
-
-def _exchange_checked(link, opcode, payload, transfer):
-    """Check every ACK. Only the newer updater retries identical packets."""
-    if transfer.variable_tail and opcode == OP_WRITE:
-        packet = struct.pack("<BH", opcode, 3 + len(payload)) + payload
-    else:
+    def exchange(self, opcode, payload=b""):
+        """Retry only an unacknowledged pre-reset packet, never the whole image."""
         packet = build(opcode, payload)
-    reset = opcode == OP_PIC_RESET
-    attempts = 1 if reset else transfer.attempts
-    for _ in range(attempts):
-        try:
-            link.write(packet)
-            ack = _read_ack(link, opcode, payload, transfer)
-        except (OSError, OtaError) as exc:
-            if reset:
-                raise OtaError(f"screen reset completion is uncertain: {exc}") from exc
-            raise
-        if ack is not None:
+        reset = opcode == OP_PIC_RESET
+        attempts = 1 if reset else 1 + MAX_RETRIES
+        for _ in range(attempts):
+            try:
+                self.link.write(packet)
+                ack = self._read_ack(opcode, payload)
+            except (OSError, OtaError) as exc:
+                if reset:
+                    raise ResetUncertain(str(exc)) from exc
+                raise
+            if ack is None:
+                # A timed-out fragment cannot be joined to a new attempt.
+                self.buffer = b""
+                continue
             result, body = ack
             if result:
                 raise OtaError(f"screen opcode {opcode}: device result {result}")
             return body
-    if reset:
-        raise OtaError("screen reset acknowledgement missing; completion is uncertain")
-    if transfer.attempts == 1:
-        raise OtaError(f"no reply matching screen opcode {opcode}")
-    raise OtaError(f"no matching screen acknowledgement for opcode {opcode} after {attempts} attempts")
+        if reset:
+            raise ResetUncertain("acknowledgement missing")
+        raise OtaError(f"no matching screen acknowledgement for opcode {opcode} after {attempts} attempts")
 
 
 def transfer(link, picture, progress=None):
-    """Write a picture set over an open link. Returns the base address used.
-
-    The sequence is `OtaNewUpdater`'s, flattened from its 300 ms timer into
-    straight line code -- every step here waits for the reply that step's state
-    transition waited for.
-    """
-    rules = _APEX6 if picture.driver is Driver.APEX6 else _APEX5
+    """Write a validated picture over the open bootloader link and return its base."""
+    session = _SerialSession(link)
     frames = picture.frames
-    interval_ms = picture.interval_ms
-    restore_default = picture.restore_default
     data = panel.join_frames(frames)
-
-    def exchange(opcode, payload=b""):
-        return _exchange_checked(link, opcode, payload, rules)
-
     erases = (len(data) + ERASE_BLOCK - 1) // ERASE_BLOCK
     writes = (len(data) + WRITE_CHUNK - 1) // WRITE_CHUNK
     total = erases + writes
@@ -501,22 +417,21 @@ def transfer(link, picture, progress=None):
     if progress:
         progress(done, total)
 
-    body = exchange(OP_PIC_GET_BASE, bytes([
+    body = session.exchange(OP_PIC_GET_BASE, bytes([
         picture_type(len(frames)),
         len(frames) & 0xFF,
-        rules.frame_rate(interval_ms),
-        1 if restore_default else 0,
+        frame_rate(picture.interval_ms),
+        1 if picture.restore_default else 0,
     ]))
     base, = struct.unpack("<I", body)
     if base % ERASE_BLOCK or base + erases * ERASE_BLOCK > 0x100000000:
         raise OtaError("screen returned an unaligned or overflowing picture address")
-    if rules.base_delay:
-        time.sleep(rules.base_delay)
+    time.sleep(BASE_DELAY)
 
-    exchange(OP_PIC_GET_VERSION)
+    session.exchange(OP_PIC_GET_VERSION)
 
     for index in range(erases):
-        exchange(OP_ERASE, struct.pack("<I", base + index * ERASE_BLOCK))
+        session.exchange(OP_ERASE, struct.pack("<I", base + index * ERASE_BLOCK))
         done += 1
         if progress:
             progress(done, total)
@@ -524,13 +439,10 @@ def transfer(link, picture, progress=None):
     for index in range(writes):
         offset = index * WRITE_CHUNK
         chunk = data[offset:offset + WRITE_CHUNK]
-        # Preserve the old Apex 5 writer's 55-byte declaration; the newer
-        # engine declares the actual tail length in both length fields.
-        declared = len(chunk) if rules.variable_tail else WRITE_CHUNK
-        exchange(OP_WRITE, struct.pack("<IH", base + offset, declared) + chunk)
+        session.exchange(OP_WRITE, struct.pack("<IH", base + offset, len(chunk)) + chunk)
         done += 1
         if progress:
             progress(done, total)
 
-    exchange(OP_PIC_RESET, struct.pack("<II", len(data), checksum(data)))
+    session.exchange(OP_PIC_RESET, struct.pack("<II", len(data), checksum(data)))
     return base

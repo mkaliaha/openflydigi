@@ -34,9 +34,10 @@ reconnect the USB cable to the same port. Leave the cable connected throughout
 writing and synchronization.
 
 After a successful upload the screen syncs for about 15 seconds and the pad
-**reboots itself**; do not cut power during that. If an upload fails, the pad is
-possibly still in upgrade mode. Retry with --port PATH instead of --device,
-or power-cycle the pad. Check the tty carefully. Both models use FFAA:5555.
+**reboots itself**. Keep it powered even if the reset reply is lost. Wait for
+synchronization and check the display before attempting recovery. If the
+pad remains in upgrade mode, verify the tty carefully and retry with
+--port PATH instead of --device. Both models use FFAA:5555.
 
 `test` is stickier than it sounds: it floods the RGB LEDs as well as the screen,
 and `test off` does not undo it. The power switch does.
@@ -53,7 +54,7 @@ from .common import Effect, register, resolve, run
 from flydigi.codecs import panel
 from flydigi import device, gpa6, identity, registry, screen, settings
 from flydigi.application.screens import (APEX6_MAX_FRAMES, LEGACY_MAX_FRAMES,
-                                         OtaError, Picture, upload_screen)
+                                         OtaError, Picture, ResetUncertain, frame_rate, upload_screen)
 from flydigi.domain.devices import Driver, RecoveryPort
 from flydigi.drivers.screens import ScreenTransport
 from flydigi.application.settings import SettingChange, set_setting
@@ -295,8 +296,9 @@ def upload(args, frames, interval):
     if interval == 0 and (args.command != "send" or args.via != "serial"):
         raise ValueError("--interval 0 requires a serial Apex 5 .bin upload with --restore-default")
     picture = Picture(driver, frames, interval, args.restore_default)
+    playback_ms = 10 * frame_rate(interval) if args.via == "serial" else interval
     timing = ("Space Station stock frame_rate 0 (playback speed unverified)"
-              if interval == 0 else f"{interval} ms per frame")
+              if interval == 0 else f"{playback_ms} ms per frame")
     print(f"{len(picture.frames)} frame(s), {len(picture.frames) * panel.FRAME_LEN} bytes, {timing}")
     if args.via == "hid":
         return upload_over_hid(args, picture.frames, interval)
@@ -466,6 +468,9 @@ def command(argv, context):
     resolve(parser, args)
     try:
         return args.handler(args)
+    except ResetUncertain as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
     except (ValueError, OSError, settings.SettingsError, screen.ScreenError, OtaError, gpa6.ProtocolError,
             identity.WrongDevice, device.DeviceNotFound, device.DeviceBusy) as exc:
         print(f"error: {exc}", file=sys.stderr)

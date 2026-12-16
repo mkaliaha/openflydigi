@@ -1047,7 +1047,7 @@ class FakeScreenChip:
             self._ota.OP_PIC_RESET: self._reset,
         }.get(opcode, lambda _p: None)(payload)
 
-    def read_reply(self, timeout=None):
+    def read_chunk(self, timeout=None):
         out, self._out = self._out, None
         return out
 
@@ -1072,7 +1072,7 @@ class FakeScreenChip:
     @staticmethod
     def _reply(opcode, payload=b""):
         import struct
-        return bytes([0, opcode]) + struct.pack("<H", len(payload) + 4) + payload
+        return bytes([0, opcode]) + struct.pack("<H", len(payload)) + payload
 
     def _get_base(self, payload):
         import struct

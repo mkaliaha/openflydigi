@@ -67,7 +67,7 @@ Command 175 resets **all four XInput profiles and names**. Use the
 | Profiles | Button mapping, Turbo, inline v3.1 macros, gyro-to-stick, grip vibration, lighting and six adaptive trigger effects work on the pad. |
 | Sticks | Presets and circular range work. Custom curve editing is unavailable. The firmware uses the [nine-point bank](docs/protocol/profiles.md#sticks-dead-zones-curves-and-circularity-at-offset-109-j1). |
 | [Device settings](docs/guides/controllers.md#apex-5-device-settings) | The effects of report-rate writes and Xbox Home need measurement. Restart remains untested. |
-| [Display](docs/guides/screen.md) | Wired serial uploads take about 25 seconds per frame. The limit is 255 frames. |
+| [Display](docs/guides/screen.md) | The [wired Apex 5 test](PROTOCOL.md#8d-the-serial-path--uart-ota-over-usb-cdc-the-route-that-drives-the-panel) confirmed playback after 14 frames in 11.2 seconds over serial with zero retries. The limit is 255 frames. |
 | Game detection | Launch and exit tests use mock hardware. End-to-end Proton detection while Steam stays open and multi-pad daemon routing still need physical checks. |
 
 ### Vader 5 boundaries

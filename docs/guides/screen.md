@@ -28,6 +28,8 @@ controller cannot return it.
 
 Keep the cable connected and the controller powered throughout writing,
 synchronization and restart. Allow about 15 seconds after the last write.
+If the reset reply is lost, the screen may already be synchronizing.
+Wait for the restart and check playback before attempting recovery.
 
 ### Serial uploads are limited to 255 frames
 
@@ -103,7 +105,10 @@ your password)** if offered. Reconnect the pad and choose **Check again**.
 The checkout CLI equivalent is `tools/apex5-setup install-rules`.
 
 If permission fails after the switch, correct the rules and retry with
-`--port`. The app never retries a whole upload automatically.
+`--port`. The uploader waits up to three seconds for each acknowledgement.
+Before reset it can retry an unacknowledged packet up to three times.
+A rejection or disconnect stops the upload. The app sends reset once and
+never retries a whole upload automatically.
 
 ## Restore the Apex 5 stock animation
 
@@ -139,19 +144,26 @@ set a positive value in milliseconds.
 tools/flydigi-screen send STOCK_FILE.bin --device uid:YOUR_UID --restore-default --interval 0
 ~~~
 
-Allow about an hour for 137 frames. Keep the pad powered and connected
-through synchronization and restart. For [recovery](#safety-requirements),
-retain both flags and replace `--device uid:YOUR_UID` with the verified `--port`.
+Allow roughly two minutes for 137 frames on a typical handover. This is an
+estimate from the [14-frame test](../../PROTOCOL.md#8d-the-serial-path--uart-ota-over-usb-cdc-the-route-that-drives-the-panel).
+Keep the pad powered and connected through synchronization and restart.
+For [recovery](#safety-requirements), retain both flags and replace
+`--device uid:YOUR_UID` with the verified `--port`.
 
 ## GUI behavior
 
 Preview shows the encoded frames. Wait for the crop and preview to finish
 before sending. **Uploads cannot be cancelled once started.**
 
-| Screen | Estimated upload time before final synchronization | Preview interval |
+| Screen | Estimated upload time before final synchronization | Interval control |
 |---|---|---|
-| Apex 5 | 25 seconds per frame | 10–2550 ms |
-| Apex 6 and Pro | 5.5 seconds plus 1.75 seconds per frame | 1–2500 ms, rounded to the nearest 10 ms with a 10 ms minimum |
+| Apex 5 | 5.5 seconds plus 0.8 seconds per frame | 10–2550 ms |
+| Apex 6 and Pro | 5.5 seconds plus 1.75 seconds per frame, based on the Pro | 1–2500 ms |
+
+The estimates assume a normal USB handover. Preview and serial upload
+round positive intervals to the nearest 10 ms, with a minimum of 10 ms.
+Halfway values round up, so 25 ms becomes 30 ms. The Apex 5 CLI clamps
+positive values to its range. Apex 6 rejects values outside its range.
 
 ## HID picture family
 

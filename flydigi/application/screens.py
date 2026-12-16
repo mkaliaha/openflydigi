@@ -22,9 +22,20 @@ class OtaError(Exception):
     """Invalid picture, unsafe handover or failed screen transfer."""
 
 
-def apex6_frame_rate(interval_ms: float) -> int:
-    """Convert milliseconds to the rounded hundredths used by the panel."""
-    return max(1, int((interval_ms + 5) // 10))
+class ResetUncertain(OtaError):
+    """The screen may already be synchronizing even though the reset ACK was lost."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(f"Screen reset completion is uncertain ({reason}). "
+                         "Keep the controller connected and allow time for synchronization "
+                         "and restart before checking the display.")
+
+
+def frame_rate(interval_ms: float) -> int:
+    """Round half up to 10 ms ticks. Only an Apex 5 stock restore can request zero."""
+    if interval_ms == 0:
+        return 0
+    return max(1, min(255, int((interval_ms + 5) // 10)))
 
 
 class AfterUpload(Enum):
@@ -40,7 +51,6 @@ class PanelFormat:
     minimum_ms: int
     maximum_ms: int
     step_ms: int
-    preview_ms: Callable[[int], int]
     after_upload: AfterUpload
     accepts_stock: bool
     idle_settings: bool
@@ -50,17 +60,19 @@ class PanelFormat:
     def bound_interval(self, value: int) -> int:
         return max(self.minimum_ms, min(self.maximum_ms, int(value)))
 
+    def preview_ms(self, value: int) -> int:
+        return 10 * frame_rate(self.bound_interval(value))
+
     @property
     def overflow_error(self) -> str:
         return f"Apex 6 supports up to {self.max_frames} frames." if self.strict_limits else ""
 
 
-# The legacy transport rounds and clamps any positive delay. The newer
-# format rejects out-of-range delays and oversized animations up front.
-LEGACY_PANEL = PanelFormat(Driver.LEGACY, LEGACY_MAX_FRAMES, 10, 2550, 10, int,
+# Apex 5 clamps positive delays. Apex 6 rejects out-of-range delays before handover.
+LEGACY_PANEL = PanelFormat(Driver.LEGACY, LEGACY_MAX_FRAMES, 10, 2550, 10,
                            after_upload=AfterUpload.REFRESH_SETTINGS,
                            accepts_stock=False, idle_settings=True, requires_report=False, strict_limits=False)
-APEX6_PANEL = PanelFormat(Driver.APEX6, APEX6_MAX_FRAMES, 1, 2500, 1, lambda ms: 10 * apex6_frame_rate(ms),
+APEX6_PANEL = PanelFormat(Driver.APEX6, APEX6_MAX_FRAMES, 1, 2500, 1,
                           after_upload=AfterUpload.RECONNECT,
                           accepts_stock=True, idle_settings=False, requires_report=True, strict_limits=True)
 _PANELS = {"k5": LEGACY_PANEL, "k6": APEX6_PANEL}

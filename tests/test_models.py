@@ -3349,6 +3349,9 @@ def test_gpa6_screen_limits_and_stock_resource():
     check("legacy panel uses 10 ms increments and idle controls",
           (model.intervalMin, model.intervalMax, model.intervalStep) == (10, 2550, 10)
           and model.idleSettings and not model.acceptsStock)
+    model.interval = 25
+    check("Apex 5 preview rounds half up like the upload", model.previewInterval == 30)
+    check("Apex 5 estimate includes handover and the faster serial writes", model.estimate == "about 9 seconds")
     model.infoReceived(gpa6_pad)
     check("a changed panel updates the existing animation's limits and estimate",
           (model.intervalMin, model.intervalMax, model.intervalStep) == (1, 2500, 1)
@@ -4488,7 +4491,7 @@ def test_the_screen_page_reads_fields_rather_than_recomputing_them():
     urls = model.previewFrames
     check("and it is the list of previews", len(urls) == 1
           and urls[0].startswith("file:"), str(urls))
-    check("the estimate is a field too", model.estimate == "about 25 seconds",
+    check("the estimate is a field too", model.estimate == "about 6 seconds",
           model.estimate)
 
 
