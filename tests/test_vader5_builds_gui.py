@@ -78,8 +78,8 @@ class ActiveLightingTests(MockBusTests):
             app.selection.poll_pad()
             until(lambda: not editor._checking and not editor.busy)
             self.assertEqual([cmd for cmd, _ in pad.history], [0xa1, 4])
-            editor.setLight("mode", 1)
-            editor.writeLighting(editor.revision, True)
+            editor.gpa6.lights.effect = 1
+            editor.gpa6Controller.write(lighting=True, save=True, revision=editor.revision)
             until(lambda: not editor.busy)
             self.assertTrue(editor.verifyRequired and editor.lightingDirty)
             self.assertFalse(editor.editable)
@@ -114,7 +114,7 @@ class BuildExtension(unittest.TestCase):
         self.devices = DevicesModel(settings=prefs.Prefs(str(self.root / "games.json")),
                                     desktop=QSettings(str(self.root / "desktop.ini"), QSettings.IniFormat))
         self.editor = Vader5Model(self.devices)
-        stack.callback(self.editor.shutdown)
+        stack.callback(self.editor.gpa6Controller.shutdown)
 
     def enable_playback(self):
         table = MappingProxyType({**rules.QUALIFIED_BUILDS, REVISION: PLAYBACK})
@@ -176,9 +176,9 @@ class BuildExtension(unittest.TestCase):
         self.enable_configuration()
         self.enable_playback()
         self.scan()
-        self.editor.reload(self.editor.revision)
+        self.editor.gpa6Controller.reload(self.editor.revision)
         self.editor.gpa6Controller.finished(self.editor._pending, self.read().freeze(), "")
-        self.editor.setLight("mode", 1)
+        self.editor.gpa6.lights.effect = 1
         self.assertTrue(self.editor.dirty)
         previous = self.editor.revision
         self.pad.main_firmware = 0x7228
@@ -186,7 +186,7 @@ class BuildExtension(unittest.TestCase):
         self.assertGreater(self.editor.revision, previous)
         self.assertTrue(self.editor.dirty and self.editor.verifyRequired)
         self.assertFalse(self.editor.gpa6Controller.canWriteLighting)
-        self.editor.writeLighting(previous, True)
+        self.editor.gpa6Controller.write(lighting=True, save=True, revision=previous)
         self.assertIsNone(self.editor._pending)
 
     def read(self):
@@ -206,12 +206,12 @@ class BuildExtension(unittest.TestCase):
         self.assertIn("450 ms", self.command("show", "--preview", edits, status=1))
         pending = []
         self.editor.gpa6Controller.requested.connect(pending.append)
-        self.editor.reload(self.editor.revision)
+        self.editor.gpa6Controller.reload(self.editor.revision)
         self.editor.gpa6Controller.finished(pending.pop(), self.read().freeze(), "")
         self.assertTrue(self.editor.loaded)
-        self.assertEqual(self.editor.buttons.fixedLongPress, 450)
-        self.assertEqual(self.editor.buttons.longPress, 300)  # stored bytes did not change
-        self.editor.buttons.longPress = 335
+        self.assertEqual(self.editor.gpa6.buttons.fixedLongPress, 450)
+        self.assertEqual(self.editor.gpa6.buttons.longPress, 300)  # stored bytes did not change
+        self.editor.gpa6.buttons.longPress = 335
         self.assertFalse(self.editor.dirty)
 
     def test_final_readback_must_match_the_reviewed_build_even_with_identical_ram(self):

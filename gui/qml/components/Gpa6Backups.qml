@@ -12,9 +12,8 @@ import OpenFlydigi
 
 ColumnLayout {
     id: root
-    required property Vader5Model pad
     required property Gpa6Controller controller
-    readonly property bool restoring: pad.restoreInfo !== ""
+    readonly property bool restoring: controller.restoreInfo !== ""
     spacing: Kirigami.Units.largeSpacing
 
     Dialogs.FileDialog {
@@ -22,33 +21,33 @@ ColumnLayout {
         property int revision
         property bool restore
         function choose(forRestore: bool) {
-            revision = root.pad.revision
+            revision = root.controller.revision
             restore = forRestore
             open()
         }
-        title: restore ? "Open a Vader 5 Pro backup" : "Back up the active profile to a new file"
-        nameFilters: ["Vader 5 Pro backups (*.json)"]
+        title: restore ? "Open a GPA6 backup" : "Back up the active profile to a new file"
+        nameFilters: ["GPA6 backups (*.json)"]
         defaultSuffix: "json"
         fileMode: restore ? Dialogs.FileDialog.OpenFile : Dialogs.FileDialog.SaveFile
-        onAccepted: root.pad.chooseFile(revision, selectedFile, restore)
+        onAccepted: root.controller.chooseFile(revision, selectedFile, restore)
     }
 
     Flow {
         Layout.fillWidth: true
         spacing: Kirigami.Units.smallSpacing
         visible: !root.restoring
-        enabled: root.pad.canReload
+        enabled: root.controller.connected && root.controller.canReload
         Controls.Button {
-            objectName: "vaderBackup"
-            enabled: !root.pad.reloadRequired
+            objectName: "gpa6Backup"
+            enabled: !root.controller.reloadRequired
             text: "Back up from pad…"
             icon.name: "document-save-as"
             onClicked: file.choose(false)
         }
         Controls.Button {
-            objectName: "vaderRestore"
+            objectName: "gpa6Restore"
             text: "Restore…"
-            enabled: root.pad.editable && !root.pad.dirty
+            enabled: root.controller.editable && !root.controller.reloadRequired && !root.controller.dirty
             icon.name: "document-open"
             onClicked: file.choose(true)
         }
@@ -57,41 +56,40 @@ ColumnLayout {
     ColumnLayout {
         Layout.fillWidth: true
         visible: root.restoring
-        enabled: !root.pad.busy
+        enabled: !root.controller.busy
         Controls.Label {
             Layout.fillWidth: true
             textFormat: Text.PlainText
             wrapMode: Text.Wrap
-            text: root.pad.restoreInfo + "\nRestore to profile " + root.pad.slot
-                + (root.pad.restoreProfileOnly ? " and keep the current controller settings? "
-                                              : " and replace the controller-wide settings? ")
+            text: root.controller.restoreInfo + "\nRestore to profile " + root.controller.slot
+                + " and replace the controller-wide settings? "
                 + "A recovery copy will be saved first. Restore can persist without an explicit Save."
         }
         RowLayout {
             Controls.Button {
-                objectName: "vaderCancelRestore"
+                objectName: "gpa6CancelRestore"
                 text: "Cancel"
-                onClicked: root.pad.cancelRestore()
+                onClicked: root.controller.cancelRestore()
             }
             Controls.Button {
                 id: restoreButton
-                objectName: "vaderConfirmRestore"
+                objectName: "gpa6ConfirmRestore"
                 property int review
                 function reviewPreview(revision: int) {
-                    if (visible && root.restoring && root.pad.revision === revision)
+                    if (visible && root.restoring && root.controller.revision === revision)
                         review = App.navigation.reviewGpa6Restore(root.controller, revision)
                 }
                 function updateReview() {
                     // Finish notifying the draft coordinator before capturing
                     // the preview. Returning to this page can start visible.
                     if (visible && root.restoring)
-                        Qt.callLater(restoreButton.reviewPreview, root.pad.revision)
+                        Qt.callLater(restoreButton.reviewPreview, root.controller.revision)
                     else
                         App.navigation.cancel(review)
                 }
                 Component.onCompleted: updateReview()
                 onVisibleChanged: updateReview()
-                text: root.pad.restoreProfileOnly ? "Restore profile" : "Restore profile and settings"
+                text: "Restore profile and settings"
                 enabled: review > 0 && review === App.navigation.validReview
                 onClicked: App.navigation.proceed(review)
             }

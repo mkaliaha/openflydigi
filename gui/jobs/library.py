@@ -6,12 +6,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from flydigi import gpa6
+from flydigi.application.restore import preview
+from flydigi.storage.catalog import Catalog
 from flydigi.runtime.library import LibraryRequest, LibraryTransaction
 
 from . import reports
 from .base import Task
 from .executor import DeviceExecutor
+from .requests import BackupPreview
 
 
 def _refresh(transaction: LibraryTransaction, message: str) -> reports.LibraryFinished:
@@ -51,32 +53,20 @@ class LocalLibrary(Task):
 
 
 @dataclass(frozen=True)
-class SelectedLibrary(Task):
-    """A backup or reviewed restore must stay bound to the selected pad."""
-    drain_on_retirement = True
-    request: LibraryRequest
+class PreviewBackup(Task):
+    """Review a full backup against the immutable destination without opening a device."""
+    request: BackupPreview
+    needs_ready = False
 
     def reject(self, publish):
-        publish(reports.LibraryFinished(self.request, [], "The selected controller changed."))
+        publish(reports.BackupPreviewed(self.request, None, "Backup preview cancelled."))
 
     def run(self, io: DeviceExecutor):
         request = self.request
-        transaction = LibraryTransaction(request)
-        pad = None
         try:
-            pad = io._gpa6_target(request.selector)
-            if request.action == "restore":
-                io._require_verified_gpa6(pad.uid)
-            verified = transaction.selected(pad, io.check_cancelled)
-            if request.action == "backup":
-                message = f"Profile {request.slot + 1} backed up."
-            else:
-                message = f"Restored {request.preview.package.contents.name} to Profile {request.slot + 1}."
-                io.publish(reports.LibraryRestored(request.selector, verified))
-        except Exception as exc:
-            if pad is not None and request.action == "restore" and isinstance(exc, gpa6.ReloadRequired):
-                io._gpa6_uncertain(pad.uid, request.slot)
-            message = f"Profile library: {exc}"
-        if transaction.recovery.path is not None:
-            message += f" Recovery copy: {transaction.recovery.path}"
-        io.publish(_refresh(transaction, message))
+            package = Catalog(request.driver).load_backup(request.filename)
+            reviewed = preview(package, request.baseline)
+        except (ValueError, OSError) as exc:
+            io.publish(reports.BackupPreviewed(request, None, f"Could not preview backup. {exc}"))
+        else:
+            io.publish(reports.BackupPreviewed(request, reviewed, ""))

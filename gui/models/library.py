@@ -1,14 +1,20 @@
 # SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Profile storage adapters and the cached handle’s restore transaction."""
+"""Profile files and single-use restore approvals for one GPA6 controller."""
 from dataclasses import dataclass
 
 from flydigi.application.restore import preview
-from flydigi.domain.devices import Driver
+from flydigi.runtime.gpa6_jobs import Backup, Restore
 from flydigi.runtime.library import LibraryRequest
 
 from PySide6.QtCore import QObject, Property, QUrl, Signal, Slot
+
+
+@dataclass(frozen=True)
+class RestoreReview:
+    operation: Restore
+    revision: int
 
 
 class LibraryModel(QObject):
@@ -16,13 +22,14 @@ class LibraryModel(QObject):
     entriesChanged = Signal()
     requested = Signal(object)
 
-    def __init__(self, driver, parent):
-        super().__init__(parent)
-        self._driver = driver
+    def __init__(self, controller):
+        super().__init__(controller)
+        self._controller = controller
+        self._review = None
+        self._review_id = 0
         self._pending = None
         self._packages = {}
         self._entries = []
-        self._busy = False
         self._message = ""
 
     @Property("QVariantList", notify=entriesChanged)
@@ -31,23 +38,20 @@ class LibraryModel(QObject):
 
     @Property(bool, notify=changed)
     def busy(self):
-        return self._busy
+        return self._pending is not None
 
     @Property(str, notify=changed)
     def message(self):
         return self._message
 
     def _submit(self, action, **args):
-        if not self._busy:
-            self._send(LibraryRequest(self._driver, action, **args))
-
-    def _send(self, request):
-        self._pending = request
-        self._busy = True
-        if request.action != "list":
-            self._message = ""
-        self.changed.emit()
-        self.requested.emit(request)
+        if not self.busy:
+            request = LibraryRequest(self._controller.driver, action, **args)
+            self._pending = request
+            if action != "list":
+                self._message = ""
+            self.changed.emit()
+            self.requested.emit(request)
 
     @Slot()
     def refresh(self):
@@ -67,23 +71,40 @@ class LibraryModel(QObject):
 
     @Slot(str, int, str)
     def backup(self, selector, slot, name):
-        self._submit("backup", selector=selector, slot=slot, name=name.strip())
+        if not self.busy and self._destination(selector, slot) is not None:
+            self._start(Backup(slot, name=name.strip()))
+
+    def _start(self, operation):
+        self._pending = operation
+        self._message = ""
+        submit = self._controller.backup if isinstance(operation, Backup) else self._controller.submit_restore
+        if submit(operation) is None:
+            self._pending = None
+            self._message = "The selected controller changed or is busy."
+        self.changed.emit()
+
+    @Slot(object, object, str, bool)
+    def settled(self, job, snapshot, message, reload_required):
+        if job.operation is not self._pending:
+            return
+        self._pending = None
+        owner = self._controller
+        if snapshot is not None and owner.session.uid == job.uid and owner.reloadRequired:
+            message = owner.message or message
+        self._message = message or "Profile library operation cancelled."
+        self.refresh()
 
     @Slot(object, list, str)
     def receive(self, request, entries, message):
         if request is not self._pending or request is None:
             return
         self._pending = None
-        self.finished(entries, message)
-
-    def finished(self, entries, message):
         entries = self._rows(entries)
         if self._entries != entries:
             self._entries = entries
             self.entriesChanged.emit()
         if message:
             self._message = message
-        self._busy = False
         self.changed.emit()
 
     def _rows(self, entries):
@@ -97,44 +118,14 @@ class LibraryModel(QObject):
 
     @property
     def restoring(self):
-        return False
-
-    def reviewRestore(self, selector, slot, entry):
-        raise NotImplementedError
-
-
-@dataclass(frozen=True)
-class RestoreReview:
-    request: LibraryRequest
-    profile_revision: int
-    lighting_revision: int
-
-
-class ApexLibraryModel(LibraryModel):
-    """The prompt reviews a specific entry, destination and playback issues."""
-
-    def __init__(self, parent=None):
-        super().__init__(Driver.APEX6, parent)
-        self._review = None
-        self._review_id = 0
-        self._active = None
-        self._profile = self._lighting = None
-
-    def bind(self, profile, lighting):
-        self._profile = profile
-        self._lighting = lighting
-
-    @property
-    def restoring(self):
-        return self._active is not None
+        return isinstance(self._pending, Restore)
 
     def _destination(self, selector, slot):
-        profile, lights = self._profile, self._lighting
-        if (profile is None or not profile.gpa6Controller.ready
-                or profile.dirty or lights.dirty or not lights.canWrite):
+        owner = self._controller
+        if not owner.ready:
             return None
-        snapshot = profile.reviewedSnapshot
-        if snapshot is None or (selector, slot) != ("uid:" + snapshot.uid, snapshot.slot):
+        snapshot = owner.session.baseline
+        if (selector, slot) != ("uid:" + snapshot.uid, snapshot.slot):
             return None
         return snapshot
 
@@ -142,10 +133,10 @@ class ApexLibraryModel(LibraryModel):
     def reviewRestore(self, selector, slot, entry):
         self._review = None
         package = self._packages.get(entry)
-        if self._busy or package is None:
+        if self.busy or package is None:
             return 0
         destination = self._destination(selector, slot)
-        if destination is None:
+        if destination is None or self._controller.dirty:
             self._message = "The selected controller changed or is busy. Reload the profile before restoring."
             self.changed.emit()
             return 0
@@ -156,8 +147,8 @@ class ApexLibraryModel(LibraryModel):
             self.changed.emit()
             return 0
         self._review_id += 1
-        request = LibraryRequest(self._driver, "restore", selector=selector, slot=slot, entry=entry, preview=reviewed)
-        self._review = RestoreReview(request, self._profile.generation, self._lighting.revision)
+        owner = self._controller
+        self._review = RestoreReview(Restore(reviewed, entry), owner.revision)
         notes = ["The mapping will be converted to the destination format."] if reviewed.converted else []
         self._review_text = "\n".join(notes + [issue.message for issue in reviewed.issues])
         return self._review_id
@@ -170,51 +161,21 @@ class ApexLibraryModel(LibraryModel):
         if self._review_id == review_id:
             self._review = None
 
-    def _same_revision(self, review):
-        return (review.profile_revision == self._profile.generation
-                and review.lighting_revision == self._lighting.revision)
-
     def validReview(self, review_id):
-        if self._busy or self._review is None or self._review_id != review_id:
+        review = self._review
+        if self.busy or review is None or self._review_id != review_id:
             return False
-        request = self._review.request
-        return (self._same_revision(self._review)
-                and self._packages.get(request.entry) == request.preview.package
-                and self._destination(request.selector, request.slot) is request.preview.plan.before)
+        owner = self._controller
+        op = review.operation
+        return (owner.ready and not owner.dirty
+                and owner.session.baseline is op.baseline
+                and owner.revision == review.revision
+                and self._packages.get(op.entry) == op.review.package)
 
     @Slot(int)
     def restore(self, review_id):
-        # Consume only the original review. Close the other editor write
-        # gates before any request can reach the ordered device queue.
         if not self.validReview(review_id):
             self.cancelReview(review_id)
             return
-        self._active, self._review = self._review, None
-        self._profile.setRestoreActive(True)
-        self._lighting.setRestoreActive(True)
-        self._send(self._active.request)
-
-    @Slot(str, object)
-    def restored(self, selector, snapshot):
-        review = self._active
-        if review is None or (selector, snapshot.slot) != (review.request.selector, review.request.slot):
-            return
-        profile, lights = self._profile, self._lighting
-        if profile.reviewedSnapshot is not review.request.preview.plan.before:
-            return
-        if not self._same_revision(review) or profile.dirty or lights.dirty:
-            profile.requireReload(snapshot.slot)
-            self._message = "New edits were kept. Reload the restored profile before applying them."
-            return
-        # Install both verified domains before unlocking. A queued reload
-        # would leave a window for Save against the previous controller bytes.
-        profile.profileLoaded(snapshot.slot, snapshot, snapshot.name)
-
-    def finished(self, entries, message):
-        if self._active is not None:
-            if self._message:
-                message = (message + " " + self._message).strip()
-            self._active = None
-            self._profile.setRestoreActive(False)
-            self._lighting.setRestoreActive(False)
-        super().finished(entries, message)
+        review, self._review = self._review, None
+        self._start(review.operation)

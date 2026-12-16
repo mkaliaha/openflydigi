@@ -56,14 +56,13 @@ def preview(package: Package, destination: Snapshot, *, save: bool = False) -> P
                             restore=True, save=save, full=package.scope.full)
         profile = ProfileConfig.thaw(plan.wanted)
     else:
-        current = vader5.Config.thaw(destination)
         if package.scope is RestoreScope.VADER_PROFILE:
-            candidate = Profile.thaw(package.contents).for_destination(current)
+            candidate = Profile.thaw(package.contents).for_destination(vader5.Config.thaw(destination))
         elif package.scope is RestoreScope.VADER_FULL:
             candidate = vader5.Config.thaw(package.contents)
         else:
             raise ValueError("Unknown GPA6 restore scope")
-        plan = vader5.plan(current, candidate, save=save)
+        plan = vader5.plan(destination, candidate, save=save)
         profile = candidate
     issues = profile.issues_for(build) if build.measured else ()
     return Preview(package, plan, tuple(issues))

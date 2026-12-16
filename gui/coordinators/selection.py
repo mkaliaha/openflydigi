@@ -8,7 +8,6 @@ from functools import partial
 from PySide6.QtCore import QObject, QTimer, Signal, Slot
 
 from flydigi.application.screens import AfterUpload, panel_for
-from flydigi.domain.devices import Connection
 
 INFO_INTERVAL_MS = 30_000
 SEARCH_INTERVAL_MS = 2_000
@@ -303,7 +302,7 @@ class Selection(QObject):
         # Both GPA6 editors own a selected handle. Only the main device
         # model requests separate telemetry and publishes legacy readiness.
         target = self._devices.selected_target()
-        self.requested_pad = selector if target and target.driver.connection is Connection.SELECTION else ""
+        self.requested_pad = selector if target and target.driver.uses_device_info else ""
         self.pending_selections += 1
         self.set_ready(False)
         self.selectionChanged.emit()

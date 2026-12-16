@@ -20,7 +20,8 @@ from flydigi.domain.devices import Driver
 from flydigi.drivers import apex_profiles, vader5
 from flydigi.storage import apex6, vader5 as backup, vader5_library
 from flydigi.runtime.library import LibraryRequest
-from gui.models.library import ApexLibraryModel
+from gui.models.library import LibraryModel
+from PySide6.QtCore import QObject
 from gui.worker import DeviceWorker
 
 
@@ -76,7 +77,9 @@ class LocalLibraryTests(MockBusTests):
             LibraryRequest(Driver.VADER5, "restore")
 
     def test_only_the_original_submission_can_settle_the_library(self):
-        library = ApexLibraryModel()
+        owner = QObject()
+        owner.driver = Driver.APEX6
+        library = LibraryModel(owner)
         sent = []
         library.requested.connect(sent.append)
         library.refresh()
@@ -206,7 +209,7 @@ class VaderLibraryTests(MockBusTests):
 
     def stale_preview(self, *, portable):
         self.app.devices.select(1)
-        self.editor.reload(self.editor.revision)
+        self.editor.gpa6Controller.reload(self.editor.revision)
         self.wait()
         source = vader5_edit.edited(self.before, {
             "lighting": {"mode": 4, "config": {"brightness": 20, "speed": 42}},
@@ -217,22 +220,25 @@ class VaderLibraryTests(MockBusTests):
             path = library.path(entry)
             self.library.refresh()
             self.wait()
-            self.library.restore(self.selector, 1, entry)
+            review = self.library.reviewRestore(self.selector, 1, entry)
+            self.assertTrue(self.library.validReview(review))
         else:
             path = self.bus.with_name("full.json")
             backup.export_config(path, source)
-            self.editor.chooseFile(self.editor.revision, QUrl.fromLocalFile(str(path)), True)
+            self.editor.gpa6Controller.chooseFile(self.editor.revision, QUrl.fromLocalFile(str(path)), True)
         self.wait()
-        self.assertTrue(self.editor.restoreInfo)
-        self.assertEqual(self.editor.restoreProfileOnly, portable)
+        self.assertEqual(bool(self.editor.gpa6Controller.restoreInfo), not portable)
         self.pad.history = deque()
         path.write_bytes(b" " + path.read_bytes())
-        self.editor.restore(self.editor.revision)
+        if portable:
+            self.library.restore(review)
+        else:
+            self.editor.gpa6Controller.restore(self.editor.revision)
         self.wait()
         self.assertEqual(self.pad.ram(4), self.before.blocks()[4])
         self.assertFalse(any(c in (0x53, 0xa0, 0xa2, 0xa4, 0xa7) for c, _ in self.pad.history))
         self.assertIn("changed", self.editor.message)
-        self.assertFalse(self.editor.restoreInfo)
+        self.assertFalse(self.editor.gpa6Controller.restoreInfo)
         self.assertTrue(self.editor.editable)
 
     def test_replaced_full_backup_expires_the_open_preview(self):
@@ -248,7 +254,7 @@ class VaderLibraryTests(MockBusTests):
         })
         self.pad.configs[1].update({k: source.blocks()[k] for k in (4, 5)})
         self.app.devices.select(1)
-        self.editor.reload(self.editor.revision)
+        self.editor.gpa6Controller.reload(self.editor.revision)
         self.wait()
         self.assertTrue(self.editor.editable, self.editor.message)
         self.library.backup(self.selector, 1, "Game")
@@ -258,33 +264,34 @@ class VaderLibraryTests(MockBusTests):
         self.pad.change_profile(2)
         self.pad.global_data[5] = 15
         self.pad.maps[2][-4:] = b"dest"
-        self.editor.reload(self.editor.revision)
+        self.editor.gpa6Controller.reload(self.editor.revision)
         self.wait()
         self.assertEqual(self.editor.slot, 3)
         destination = self.editor.gpa6Config.blocks()
         self.pad.history = deque()
-        self.library.restore(self.selector, 1, entry["id"])
-        self.library.restore("uid:" + "f" * 32, 2, entry["id"])
+        self.assertFalse(self.library.reviewRestore(self.selector, 1, entry["id"]))
+        self.assertFalse(self.library.reviewRestore("uid:" + "f" * 32, 2, entry["id"]))
         self.assertFalse(self.editor.busy)
-        self.editor.setLight("mode", 1)
+        self.editor.gpa6.lights.effect = 1
         self.assertTrue(self.editor.dirty)
-        self.library.restore(self.selector, 2, entry["id"])
+        self.assertFalse(self.library.reviewRestore(self.selector, 2, entry["id"]))
         self.assertFalse(self.editor.busy)
-        self.editor.reload(self.editor.revision)
+        self.editor.gpa6Controller.reload(self.editor.revision)
         self.wait()
-        self.library.restore(self.selector, 2, entry["id"])
-        self.wait()
-        self.assertIn("Game", self.editor.restoreInfo)
-        self.assertTrue(self.editor.restoreProfileOnly)
+        catalog = self.app.library
+        review = catalog.reviewRestore(catalog.epoch, entry["id"])
+        consent = self.app.navigation.reviewRestore(review)
+        self.assertTrue(consent)
+        self.assertTrue(catalog.validReview(review))
         self.assertEqual(self.editor.gpa6Config.blocks(), destination)
         self.assertFalse(any(cmd in (0xa0, 0xa2, 0xa4, 0xa7, 0x53) for cmd, _ in self.pad.history))
-        self.editor.restore(self.editor.revision)
+        self.app.navigation.proceed(consent)
         self.wait()
         self.assertEqual(self.pad.ram(1), destination[1])
         self.assertEqual(self.pad.ram(6), destination[6])
         self.assertEqual(self.pad.ram(4), source.blocks()[4])
         self.assertEqual(self.pad.ram(5), source.blocks()[5])
-        self.assertFalse(self.editor.restoreProfileOnly)
+        self.assertFalse(catalog.validReview(review))
         recovery, = (self.bus.parent / "openflydigi/vader5/recovery").glob("*.json")
         self.assertEqual(backup.load_config(recovery).blocks(), destination)
         self.assertFalse(any(cmd in (0xa0, 0xa2, 0xa7, 0x53) for cmd, _ in self.pad.history))

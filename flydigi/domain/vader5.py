@@ -172,7 +172,7 @@ def validate(config: Config) -> None:
         blocks.restorable_global(config.global_data, name)
 
 
-def plan(before: Config, wanted: Config, *, save: bool = False) -> Plan:
+def plan(before: Config | Snapshot, wanted: Config, *, save: bool = False) -> Plan:
     """Build reversible steps, refusing changes outside known writable fields.
 
     Any write, including a standalone Save, needs a restorable copy of all
@@ -180,13 +180,15 @@ def plan(before: Config, wanted: Config, *, save: bool = False) -> Plan:
     """
     if type(save) is not bool:
         raise ValueError("expected a boolean save flag")
-    validate(before)
+    baseline = before if isinstance(before, Snapshot) else before.freeze()
+    current = Config.thaw(before) if isinstance(before, Snapshot) else before
+    validate(current)
     validate(wanted)
     for key in SOURCE_FIELDS - {"captured_at"}:
-        if before.source[key] != wanted.source[key]:
+        if current.source[key] != wanted.source[key]:
             raise wire.ProtocolError(f"Vader backup {key} differs from the active controller or slot")
 
-    return plan_blocks(before.freeze(), wanted.freeze(), save=save,
+    return plan_blocks(baseline, wanted.freeze(), save=save,
                        triggers=Triggers.VIBRATION, allow_globals=True)
 
 

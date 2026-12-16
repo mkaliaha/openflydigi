@@ -45,11 +45,6 @@ Kirigami.Dialog {
             if (library.visible)
                 App.library.refresh()
         }
-        function onPreviewOpened() {
-            // Some packages need an asynchronous preview on Controller.
-            if (library.visible)
-                library.close()
-        }
     }
 
     ColumnLayout {
@@ -250,10 +245,11 @@ Kirigami.Dialog {
         title: "Restore " + chosenName + "?"
         subtitle: "Replace Profile " + slot + " on " + destinationLabel
                   + " (" + destination + "). A recovery copy will be saved before writing. "
-                  + "The controller may retain these changes after a restart."
+                  + "Controller settings will stay unchanged. The controller may retain these changes after a restart."
                   + (chosenWarnings ? "\n\n" + chosenWarnings : "")
         standardButtons: Kirigami.Dialog.Cancel
         customFooterActions: Kirigami.Action {
+            objectName: "libraryConfirmRestore"
             text: "Restore"
             enabled: restorePrompt.review > 0 && restorePrompt.review === App.navigation.validReview
             onTriggered: {

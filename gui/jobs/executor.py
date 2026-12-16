@@ -11,7 +11,7 @@ from flydigi.application import legacy_profiles as profiles
 from flydigi.domain.devices import Driver, OperationCancelled
 from flydigi.drivers.legacy_sessions import LegacyProfiles
 from flydigi.runtime import controller, inventory
-from flydigi.runtime.gpa6_sessions import lost_connection, require_verified
+from flydigi.runtime.gpa6_sessions import lost_connection
 from flydigi.runtime.settings import settings_failure
 from ..apex6 import Backend as Apex6Backend
 from . import reports
@@ -130,18 +130,6 @@ class DeviceExecutor:
         self.publish(reports.ProfileWriteRefused("Controller changed. Reload before applying the profile."))
         return False
 
-    def _gpa6_uncertain(self, uid, slot):
-        # The UI cannot revoke requests that already reached this thread.
-        self._unverified_profiles.add(uid)
-        self.publish(reports.Gpa6ReloadRequired(uid, slot))
-
-    def _require_verified_gpa6(self, uid):
-        require_verified(uid, self._unverified_profiles)
-
-    def _gpa6_target(self, selector):
-        uid = controller.require_selection(selector, current=self._selector)
-        return self.connection().apex(uid)
-
     def _cached_backend(self, binding, uid=None):
         if self._apex6_backend is None:
             backend = Apex6Backend(self, binding.ctrl, binding.uid)
@@ -156,10 +144,7 @@ class DeviceExecutor:
         """Lend the original handle only to the editor that selected it."""
         if not controller.matches_uid(self._selector, uid):
             raise identity.WrongDevice("Controller changed. Reload before applying the profile.")
-        binding = self.connection()
-        if binding.driver is not driver or binding.uid != uid or (path and path != binding.ctrl.path):
-            raise identity.WrongDevice("Controller or interface changed. Reload before editing.")
-        return binding.ctrl
+        return self.connection().editor_handle(driver, uid, path)
 
     def gpa6_failure(self, exc, *, probe=False):
         if lost_connection(exc):
@@ -181,7 +166,7 @@ class DeviceExecutor:
             binding = self.connection()
             if binding.driver is Driver.LEGACY:
                 return False
-            binding.require_editor(binding.uid)
+            binding.editor_handle(Driver.APEX6, binding.uid)
             backend = self._cached_backend(binding)
             self.check_cancelled()
             run(backend)

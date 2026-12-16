@@ -12,12 +12,6 @@ from . import builds, models
 from .selectors import is_hex
 
 
-class Connection(Enum):
-    """Who retires queued work. Both GPA6 editors reuse the selected handle."""
-    SELECTION = "selection"
-    REQUEST = "request"
-
-
 class SettingsRoute(Enum):
     COMMAND = "command"
     INDEPENDENT = "independent-profile-review"
@@ -31,8 +25,9 @@ class Driver(Enum):
     DOCK = "cd2"
 
     @property
-    def connection(self) -> Connection:
-        return Connection.SELECTION if self in (Driver.LEGACY, Driver.APEX6) else Connection.REQUEST
+    def uses_device_info(self) -> bool:
+        """The main device page publishes readiness after its separate information poll."""
+        return self in (Driver.LEGACY, Driver.APEX6)
 
     @property
     def settings(self) -> SettingsRoute:

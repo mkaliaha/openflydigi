@@ -27,8 +27,8 @@ slot change and restart without an explicit Save. To undo an edit, reapply
 the original values or restore your backup.
 
 1. Choose the pad under **Devices**. Open **Controller → Profile library →
-   Back up active slot**. To include global settings, make a
-   [full backup](#apex-6-command-line) instead.
+   Back up active slot**. To include global settings, choose **Controller →
+   Back up from pad…** and a new filename.
 2. **Device** applies global settings immediately. **Lighting** offers
    six effects and up to eight colours. It has its own **Apply** action.
    The other profile editors apply mappings and feedback together.
@@ -118,7 +118,9 @@ The library is also available under **Devices** while disconnected. Select
 **Apex 6** to import, export or remove saved profiles. Check the destination,
 any conversion and playback warnings before restoring. A switch or restore
 that changes the pad creates a verified [recovery copy](controllers.md#gpa6-recovery-files).
-Library restores leave global settings unchanged.
+Library restores leave global settings unchanged. For [full recovery](controllers.md#gpa6-recovery-files),
+use **Controller → Restore…** with the original full backup on the same
+controller, firmware and slot.
 
 [Device → Factory Reset…](controllers.md#gpa6-factory-reset)
 resets the entire controller. Back up each profile you want to keep first.

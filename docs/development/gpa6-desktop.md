@@ -16,16 +16,20 @@ For user instructions see the [desktop comparison](../guides/controllers.md#apex
    retains its original controller even after another pad takes its place.
 3. Put physical inputs, labels and the choice of feedback editor in
    [gpa6_layouts.py](../../gui/models/gpa6_layouts.py). Bind optional components
-   such as Apex trigger scenes and Vader full recovery per adapter.
+   such as Apex trigger scenes per adapter.
    Keep firmware gates in the [backend](controller-families.md).
 4. Stage edits in [Gpa6Profile](../../gui/models/gpa6_profile.py). Its
    [ProfileSession](../../flydigi/application/gpa6_draft.py) tracks the
    baseline, draft and revisions. Publish complete changes before sending
    notifications so all views see the same mapping, lighting and motor state.
 5. Route reads, writes and recovery through
-   [Gpa6Controller](../../gui/coordinators/gpa6.py). Use
+   [Gpa6Controller](../../gui/coordinators/gpa6.py). Both families bind
+   queued work to the selected controller. Changing the selection retires
+   queued jobs even when the same UUID returns on a different node. Use
    [Gpa6Live](../../gui/coordinators/gpa6_live.py) for recording and vibration
-   tests. Leaving the page or hiding the window requests a stop.
+   tests. Both use the selected handle. Verify the UUID and slot before
+   starting vibration and poll the open descriptor for disconnects during
+   a hold. Leaving the page or hiding the window requests a stop.
 
 ## Mapping controls
 
@@ -96,8 +100,12 @@ approval to the exact destination.
 
 [File tasks](../../gui/jobs/library.py) run without a device handle. A late
 listing updates only its original collection. Changing collection, controller
-or connection retires file dialogs and approvals. Apex uses the immutable
-package from the listing. Vader previews the restore on the worker and opens
-Controller for confirmation. Both recheck the file and destination under
-the claim. Importing a full Vader backup into the library extracts its
-portable profile. **Controller → Restore…** also restores global settings.
+or connection retires file dialogs and approvals. Both editors show a
+portable restore preview using the immutable package from the listing.
+Importing a full backup into the library extracts its portable profile.
+
+[Full backup and restore](../../gui/qml/components/Gpa6Backups.qml) on
+Controller includes global settings. The worker opens the chosen file for
+preview against the reviewed snapshot. Both restore paths submit the same
+GPA6 job, which rechecks the file, scope and destination under the claim.
+Only the original submission can install the verified readback.

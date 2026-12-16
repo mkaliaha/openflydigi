@@ -418,6 +418,7 @@ class SelectedRecordingTests(MockBusTests):
         self.launch()
         self.legacy = mock.instance("mock:pad0")
         self.gpa6_pad = mock.instance("mock:pad1")
+        self.live = self.app.profile.gpa6Controller.live
 
     def test_selected_id_and_layer_are_retained_and_collision_never_starts(self):
         self.select(1, self.gpa6_pad)
@@ -426,13 +427,13 @@ class SelectedRecordingTests(MockBusTests):
         editor.newId = 7
         pair = [dict(key="x", event=1, delay=0), dict(key="x", event=0, delay=50)]
         with patch.object(macros, "record_from_pad", return_value=pair) as capture:
-            self.app.recordGpa6Macro()
-            self.assertFalse(self.app.macroRecording)
+            self.live.begin("record")
+            self.assertFalse(self.live.running)
             self.assertIn("already used", self.app.device.error)
             capture.assert_not_called()
             editor.newId = 33
-            self.app.recordGpa6Macro()
-            until(lambda: not self.app.macroRecording)
+            self.live.begin("record")
+            until(lambda: not self.live.running)
             capture.assert_called_once()
         self.assertEqual(editor.macroId, 33)
         self.assertTrue(editor.draftDirty)
@@ -460,10 +461,14 @@ class SelectedRecordingTests(MockBusTests):
         self.select(1, self.gpa6_pad)
         self.gpa6_pad.change_profile(1)
         with patch.object(macros, "record_from_pad") as capture:
-            self.app.recordGpa6Macro()
-            until(lambda: not self.app.macroRecording)
+            self.live.begin("record")
+            until(lambda: not self.live.running)
             capture.assert_not_called()
+        controller = self.app.profile.gpa6Controller
+        self.assertTrue(controller.verifyRequired)
         self.gpa6_pad.change_profile(0)
+        controller.checkAgain()
+        until(lambda: controller.ready)
 
         def capture(ctrl, seconds, should_stop, ready, step_limit):
             ready()
@@ -471,8 +476,8 @@ class SelectedRecordingTests(MockBusTests):
             return [dict(key="x", event=1, delay=0), dict(key="x", event=0, delay=50)]
 
         with patch.object(macros, "record_from_pad", capture):
-            self.app.recordGpa6Macro()
-            until(lambda: not self.app.macroRecording)
+            self.live.begin("record")
+            until(lambda: not self.live.running)
         self.assertFalse(self.app.profile.gpa6Macros.draftDirty)
         self.assertEqual(self.gpa6_pad.slot, 1)
         self.assertIn("Reload", self.app.device.error)
@@ -491,8 +496,8 @@ class SelectedRecordingTests(MockBusTests):
                 return [dict(key="x", event=1, delay=0), dict(key="x", event=0, delay=50)]
 
             with patch.object(macros, "record_from_pad", capture):
-                self.app.recordGpa6Macro()
-                until(lambda: not self.app.macroRecording)
+                self.live.begin("record")
+                until(lambda: not self.live.running)
         self.assertIn("UUID changed", self.app.device.error)
         self.assertFalse(self.app.profile.gpa6Macros.draftDirty)
 
@@ -522,10 +527,10 @@ class SelectedRecordingTests(MockBusTests):
             editor.layer = 2
             editor.createLayer()
             before = profile._snapshot()
-            self.app.recordGpa6Macro()
-            until(lambda: entered.is_set() and self.app.macroRecordingReady)
-            self.app.stopMacroRecording()
-            until(lambda: not self.app.macroRecording)
+            self.live.begin("record")
+            until(lambda: entered.is_set() and self.live.ready)
+            self.live.stop(self.live.operation)
+            until(lambda: not self.live.running)
             self.assertIs(recorder.call_args.args[0], self.gpa6_pad)
             self.assertEqual(profile._snapshot(), before)
             self.assertTrue(editor.canCommit)
@@ -559,25 +564,25 @@ class SelectedRecordingTests(MockBusTests):
              patch.object(evdev, "input_belongs_to", return_value=True) as matches:
             self.app.profile.write(True)
             until(busy.is_set)
-            self.app.recordGpa6Macro()
-            self.assertTrue(self.app.macroRecording)
-            self.assertFalse(self.app.macroRecordingReady)
-            old = self.app.recording.macro_stop
-            self.app.stopMacroRecording()
-            self.assertFalse(self.app.macroRecording)
-            self.app.recordGpa6Macro()
+            self.live.begin("record")
+            self.assertTrue(self.live.running)
+            self.assertFalse(self.live.ready)
+            old = self.live._stop
+            self.live.stop(self.live.operation)
+            self.assertFalse(self.live.running)
+            self.live.begin("record")
             self.app.thread.worker.macro_recording_ready.emit(old)
-            self.assertFalse(self.app.macroRecordingReady)
+            self.assertFalse(self.live.ready)
             matches.assert_not_called()
             release.set()
-            until(lambda: self.app.macroRecordingReady)
+            until(lambda: self.live.ready)
             self.assertEqual(matches.call_count, 2)
             for i in range(34):
                 sec, usec = divmod(i * 125000, 1000000)
                 os.write(write_fd, struct.pack(evdev._EVENT_FMT, sec, usec, evdev.EV_KEY, evdev.BTN_X, 1 - i % 2))
                 os.write(write_fd, struct.pack(evdev._EVENT_FMT, sec, usec, evdev.EV_SYN, evdev.SYN_REPORT, 0))
-            until(lambda: not self.app.macroRecording)
-        self.assertFalse(self.app.macroRecordingReady)
+            until(lambda: not self.live.running)
+        self.assertFalse(self.live.ready)
         editor = self.app.profile.gpa6Macros
         self.assertTrue(editor.recordingFull and editor.canCommit, editor.error)
         self.assertFalse(self.app.profile.gpa6Config.mapping.macros())
@@ -596,10 +601,10 @@ class SelectedRecordingTests(MockBusTests):
 
         self.select(1, self.gpa6_pad)
         with patch.object(macros, "record_from_pad", side_effect=capture):
-            self.app.recordGpa6Macro()
+            self.live.begin("record")
             until(entered.is_set)
             self.app.devices.select(0)
-            self.assertFalse(self.app.macroRecording)
+            self.assertFalse(self.live.running)
             release.set()
             until(lambda: self.app.padReady and self.app.profile.loaded and self.app.profile.activeController is None)
             self.assertFalse(self.app.profile.config.macros())

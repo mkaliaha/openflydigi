@@ -30,6 +30,7 @@ class Editing(QObject):
                             available=profile.gpa6Available, rescan=devices.refresh)
         profile.gpa6Controller.snapshotChanged.connect(self.gpa6_snapshot)
         profile.gpa6Controller.notice.connect(self.gpa6_notice)
+        profile.gpa6Controller.live.failed.connect(self.live_failed)
         for owner in (profile.gpa6Controller, vader5.gpa6Controller):
             owner.resetFinished.connect(self.refresh_after_reset)
         self._vader5 = vader5
@@ -81,12 +82,15 @@ class Editing(QObject):
     def connect_worker(self, worker, library):
         for controller in (self._profile.gpa6Controller, self._vader5.gpa6Controller):
             controller.settings.connect_worker(worker)
+            controller.live.connect_worker(worker)
             controller.requested.connect(worker.gpa6_job)
+            controller.previewRequested.connect(worker.preview_backup)
+            worker.backup_previewed.connect(controller.previewed)
             worker.gpa6_finished.connect(controller.finished)
         for collection in (library, self._vader5.library):
             collection.requested.connect(worker.profile_library)
             worker.library_finished.connect(collection.receive)
-        worker.library_restored.connect(library.restored)
+            worker.gpa6_finished.connect(collection.settled)
         self._profile.loadRequested.connect(worker.load_profile)
         self._profile.loadCurrentRequested.connect(worker.load_current_profile)
         self._worker = worker
@@ -94,9 +98,6 @@ class Editing(QObject):
         self._profile.resetRequested.connect(worker.reset_profile)
         self._profile.switchCopyRequested.connect(worker.copy_to_switch)
         self._lighting.writeRequested.connect(self.submit_legacy_lighting)
-        self._vader5.requested.connect(worker.vader_config)
-        worker.vader_recording_ready.connect(self._vader5.recordingReady)
-        worker.vader_config_finished.connect(self._vader5.finished)
         worker.active_changed.connect(self.active_changed)
         worker.gpa6_status.connect(self.gpa6_status)
         worker.legacy_status.connect(self.legacy_status)
@@ -249,6 +250,9 @@ class Editing(QObject):
             profile.requireReload(slot)
         elif slot != profile.slots.active:
             self.active_changed(slot)
+
+    def live_failed(self, message):
+        self._device.error = message
 
     def gpa6_notice(self, message):
         if message:

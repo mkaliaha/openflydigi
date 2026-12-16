@@ -1,10 +1,13 @@
 # SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""One live-control projection over the worker's two handle lifetimes."""
+"""Recording and rumble for the selected GPA6 editor."""
 from __future__ import annotations
 
 from itertools import count
+from threading import Event
+
+from flydigi.runtime import gpa6_jobs as jobs
 
 from PySide6.QtCore import QObject, Property, Signal, Slot
 from PySide6.QtQml import QmlElement, QmlUncreatable
@@ -18,43 +21,64 @@ QML_IMPORT_MAJOR_VERSION = 1
 class Gpa6Live(QObject):
     changed = Signal()
     targetChanged = Signal()
+    requested = Signal(object, object)
+    failed = Signal(str)
 
     def __init__(self, controller):
         super().__init__(controller)
         self._controller = controller
         self._macros = controller.profile.macros
         self._macros.changed.connect(self.targetChanged)
-        self._editor = self._recording = None
+        self._stop = None
+        self._recipient = None
         self._numbers = count(1)
         self._review = None
         self._operation = 0
         self._running = ""
         self._ready = False
 
-    def bind_recording(self, recording):
-        """The selected handle also owns legacy recordings in other pages."""
-        self._recording = recording
-        recording.macroRecordingChanged.connect(self._sync)
-        recording.vibrationTestChanged.connect(self._sync)
+    def connect_worker(self, worker):
+        self.requested.connect(worker.gpa6_effect)
+        worker.macro_recording_ready.connect(self.recording_ready)
+        worker.gpa6_effect_finished.connect(self.finished)
 
-    def bind_editor(self, editor):
-        """The per-operation handle belongs to the editor until completion."""
-        self._editor = editor
-        editor.liveChanged.connect(self._sync)
+    @Slot(object)
+    def recording_ready(self, stop):
+        if stop is self._stop and self._running == "record" and not stop.is_set():
+            self._ready = True
+            self.changed.emit()
 
-    @Slot()
-    def _sync(self):
-        if self._editor is not None:
-            action, ready = self._editor.liveAction, self._editor.recording
-        else:
-            capture = self._recording
-            action = ("record" if capture.macroRecording and self._controller.active else
-                      "vibration" if capture.vibrationTesting else "")
-            ready = action == "record" and capture.macroRecordingReady
-        if (action, ready) != (self._running, self._ready):
-            if action != self._running:
-                self._operation = next(self._numbers) if action else 0
-            self._running, self._ready = action, ready
+    @Slot(object, object, str, bool)
+    def finished(self, stop, steps, error, reload_required):
+        if stop is not self._stop:
+            return
+        action, recipient = self._running, self._recipient
+        self._clear()
+        if reload_required:
+            self._controller.session.failed()
+            self._controller.stateChanged.emit()
+        if not error and action == "record" and steps is not None:
+            if not self._macros.recorded(*recipient, steps):
+                error = f"Recording rejected. {self._macros.error}"
+        if error:
+            self.failed.emit(error)
+        elif action == "vibration":
+            self._controller.notice.emit("Vibration test finished.")
+        elif steps is None:
+            self._controller.notice.emit("Recording cancelled before capture started.")
+        self.changed.emit()
+
+    def _clear(self):
+        self._stop = self._recipient = None
+        self._operation = 0
+        self._running = ""
+        self._ready = False
+
+    def retire(self):
+        self._review = None
+        if self._stop is not None:
+            self._stop.set()
+            self._clear()
             self.changed.emit()
 
     @Property(str, notify=changed)
@@ -79,8 +103,7 @@ class Gpa6Live(QObject):
 
     def _available(self):
         controller = self._controller
-        return ((self._editor is not None or self._recording is not None)
-                and controller.editable and controller.ready and not controller.busy and not controller.restoring)
+        return controller.editable and controller.ready
 
     def _record_target(self):
         session = self._controller.session
@@ -113,25 +136,42 @@ class Gpa6Live(QObject):
             return 0
         if not self._available():
             return 0
-        if self._editor is not None:
-            self._editor.startLive(self._controller.revision, action)
-        elif action == "record":
-            self._recording.recordGpa6Macro()
+        return self.begin(action)
+
+    def begin(self, action):
+        owner = self._controller
+        if self._stop is not None or not owner.connected or not owner.loaded or owner.reloadRequired:
+            return 0
+        slot = owner.session.slot
+        if action == "record":
+            try:
+                self._recipient = self._macros.recordingTarget()
+            except ValueError as exc:
+                self.failed.emit(str(exc))
+                self.changed.emit()
+                return 0
+            operation = jobs.Record(slot)
+        elif action == "vibration":
+            operation = jobs.Vibration(slot)
         else:
-            self._recording.startVibrationTest()
-        return self.operation if self.running == action else 0
+            return 0
+        owner.cancel_probe()
+        self._operation = next(self._numbers)
+        self._running = action
+        self._stop = Event()
+        self.requested.emit(jobs.Gpa6Request(owner.driver, owner.session.uid, operation), self._stop)
+        self.changed.emit()
+        return self.operation
 
     @Slot(int)
     def stop(self, operation):
         # A leaving page can be destroyed after a new capture has started.
         if not operation or self.operation != operation:
             return
-        if self._editor is not None:
-            self._editor.stopLive()
-        elif self.running == "record":
-            self._recording.stopMacroRecording()
-        elif self.running == "vibration":
-            self._recording.stopVibrationTest()
+        self._stop.set()
+        if self._running == "record" and not self._ready:
+            self._controller.notice.emit("Recording cancelled before capture started.")
+            self.retire()
 
     def leave(self):
         self._review = None
