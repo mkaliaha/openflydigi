@@ -1917,7 +1917,7 @@ def test_native_colour_dialog_belongs_to_the_loaded_profile(qt_app):
 
 def test_vader5_sleep_input(qt_app):
     from threading import Event
-    from flydigi.storage import vader5 as vader_packages
+    from flydigi.storage.gpa6_packages import Backup
 
     with isolated_pad_bus({"kind": "pad", "code": "f5", "dialect": "gpa6"}):
         app, engine, window = load_shell(qt_app)
@@ -1937,13 +1937,13 @@ def test_vader5_sleep_input(qt_app):
         vader.gpa6Controller.requested.connect(lambda req: requested.append(req.setting.value)
                                        if req.action == "setting" else None)
         resume = Event()
-        save = vader_packages.publish_recovery
+        save = Backup.publish_recovery
 
         def pause(*args, **kwargs):
             resume.wait(3)
             return save(*args, **kwargs)
 
-        with patch.object(vader_packages, "publish_recovery", pause):
+        with patch.object(Backup, "publish_recovery", pause):
             try:
                 type_number(window, field, 42)
                 check("typing minutes sends no prefix to the pad", not requested and not vader.busy)
@@ -3335,7 +3335,7 @@ def test_legacy_memory_only_switch(qt_app):
 
 def test_vader5_write_blocks_quit(qt_app):
     from threading import Event
-    from flydigi.storage import vader5 as vader_packages
+    from flydigi.storage.gpa6_packages import Backup
 
     with (isolated_pad_bus({"kind": "pad", "code": "f5", "dialect": "gpa6"}, "k6"),
           patch.object(host_client, "sessions", return_value={}),
@@ -3349,7 +3349,7 @@ def test_vader5_write_blocks_quit(qt_app):
         quits = []
         tray.quitRequested.connect(lambda: quits.append(True))
         started, resume = Event(), Event()
-        save_recovery = vader_packages.publish_recovery
+        save_recovery = Backup.publish_recovery
 
         def pause(*args, **kwargs):
             started.set()
@@ -3361,7 +3361,7 @@ def test_vader5_write_blocks_quit(qt_app):
             editor.gpa6.buttons.addAction()
             owner.write(lighting=False, save=False, revision=owner.revision)
             wait_for_vader(qt_app, editor)
-            with patch.object(vader_packages, "publish_recovery", pause):
+            with patch.object(Backup, "publish_recovery", pause):
                 page = root.property("openPage")
                 QMetaObject.invokeMethod(page.findChild(QObject, "saveButton"), "click")
                 QMetaObject.invokeMethod(page.findChild(QObject, "gpa6ConfirmWrite"), "trigger")

@@ -7,7 +7,7 @@ from __future__ import annotations
 from pathlib import Path
 import uuid
 
-from ..codecs.gpa6.profiles import DOMAINS, ProfileConfig, validate, validate_source
+from ..codecs.gpa6.profiles import DOMAINS, Gpa6Config, ProfileConfig, validate_source
 from ..domain.gpa6_profile import RestoreScope
 from . import gpa6_packages
 from .packages import MAX_PACKAGE_SIZE
@@ -25,10 +25,10 @@ def _config(document: gpa6_packages.Document) -> ProfileConfig:
 
 BACKUP = gpa6_packages.Backup(
     RestoreScope.APEX_FULL, ProfileConfig, "an Apex controller backup", _config,
-    lambda config: config.name, validate=validate, family="apex6", thaw=ProfileConfig.thaw)
+    lambda config: config.name, family="apex6")
 PROFILE = gpa6_packages.Portable(
     RestoreScope.APEX_PROFILE, ProfileConfig, "an Apex profile package", _config,
-    lambda config: config.name, validate=validate, backup=BACKUP)
+    lambda config: config.name, backup=BACKUP)
 
 pack_config = PROFILE.pack
 load_config = PROFILE.load
@@ -51,17 +51,17 @@ def unpack_config(data: bytes | str, cfg_id: int | None = None, *, allow_backup:
 
 def publish_recovery(before: ProfileConfig, *, path: Path | str | None = None) -> Path:
     """Keep automatic editor copies separate from the user's named library."""
-    destination = recovery_path() if path is None else path
-    return BACKUP.publish_recovery(destination, before)
+    return BACKUP.publish_recovery(path, before)
 
 
 class Library(gpa6_packages.Library[ProfileConfig, ProfileConfig]):
     profile = PROFILE
 
-    def __init__(self, directory: Path | str | None = None) -> None:
-        super().__init__(directory,
-                         publish=lambda current, path: publish_recovery(current, path=path),
-                         publish_entry=lambda current, op: self.publish_recovery(current, operation=op))
+    def recover(self, before: Gpa6Config, operation: str, destination: Path | str | None) -> tuple[Path, str | None]:
+        if destination is None and operation in ("switch", "restore"):
+            entry = self.publish_recovery(self.backup.require(before), operation=operation)
+            return self.path(entry), entry
+        return super().recover(before, operation, destination)
 
     def publish_recovery(self, current: ProfileConfig, *, operation: str = "restore") -> str:
         """Store a full recovery file. Library previews and exports stay profile-only."""

@@ -23,6 +23,7 @@ from flydigi.application.settings import SettingChange
 from flydigi.codecs.gpa6.lighting import LightingConfig
 from flydigi.domain.devices import Driver
 from flydigi.storage import apex6, vader5
+from flydigi.storage.gpa6_packages import Backup
 from flydigi.runtime import gpa6_jobs as gpa6
 from gui.jobs.requests import Gpa6Job, SettingsRequest, SettingsTarget
 from gui.worker import DeviceWorker
@@ -201,8 +202,7 @@ class Gpa6QueueTests(MockBusTests):
             before = self.read()
             original = self.pad.ram(1)
             request = self.setting(before)
-            publication = apex6 if driver is Driver.APEX6 else vader5
-            publish = publication.publish_recovery
+            publish = Backup.publish_recovery
 
             def retire(*args, **kwargs):
                 path = publish(*args, **kwargs)
@@ -210,7 +210,7 @@ class Gpa6QueueTests(MockBusTests):
                 return path
 
             self.pad.history.clear()
-            with patch.object(publication, "publish_recovery", retire):
+            with patch.object(Backup, "publish_recovery", retire):
                 job, result, message, recovery = self.apply_setting(request)
             self.assertTrue(job.cancelled.is_set() and not job.dispatched.is_set(), message)
             self.assertTrue(Path(recovery).is_file())

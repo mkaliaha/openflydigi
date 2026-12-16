@@ -10,37 +10,26 @@ rollback. This is separate from the native engine's area-1 streaming lifecycle.
 import contextlib
 import select
 
-from .. import gpa6, identity
+from .. import gpa6
 from ..application.apex_profiles import plan_feedback
 from ..codecs.gpa6.blocks import mapping_header
 from ..codecs.gpa6.feedback import HapticConfig
 from ..codecs.gpa6.motors import SIDES
 from . import apex_profiles, gpa6_live
 from .gpa6_editor import ApexEditor
-from .journal import write_profile_steps
 
 
-def _read(protocol, mapping_version):
-    fingerprints = {ram: protocol.ram_info(ram) for ram in (5, 6)}
-    if fingerprints[5][0] != fingerprints[6][0]:
-        raise gpa6.ProtocolError("profile changed while reading haptic settings")
-    blobs = {ram: protocol.read_ram(ram, expected=fingerprints[ram]) for ram in (5, 6)}
-    mapping_header(blobs[5], protocol_version=mapping_version)
-    if any(protocol.ram_info(ram) != fingerprints[ram] for ram in (5, 6)):
-        raise gpa6.ProtocolError("haptic settings changed during read")
-    info = protocol.info()
-    return HapticConfig(blobs[5], blobs[6], haptic_grip=info["haptic_grip"],
-                        trigger_haptic=info["trigger_haptic"], cfg_id=fingerprints[5][0]), info
+def _read(editor):
+    blocks = editor.read_domains(5, 6)
+    mapping_header(blocks[5], protocol_version=editor.formats[1])
+    info = editor.device_info
+    return HapticConfig(blocks[5], blocks[6], haptic_grip=info["haptic_grip"],
+                        trigger_haptic=info["trigger_haptic"], cfg_id=editor.expected_slot), blocks
 
 
 def read(ctrl, *, expected_uid=None):
     with ctrl.claim(timeout=0):
-        protocol = ApexEditor(ctrl, expected_uid)
-        uid = protocol.selected_uid
-        config, _ = _read(protocol, protocol.formats[1])
-        if protocol.uid() != uid or protocol.slot() != config.cfg_id:
-            raise gpa6.ProtocolError("device/profile changed during haptic read")
-        return config
+        return _read(ApexEditor(ctrl, expected_uid))[0]
 
 
 def edit(ctrl, transform, *, save=False, expected_uid=None, expected_slot=None, publish_recovery=None):
@@ -55,28 +44,13 @@ def edit(ctrl, transform, *, save=False, expected_uid=None, expected_slot=None, 
         return apex_profiles.edit_feedback(ctrl, transform, expected_uid=expected_uid, expected_slot=expected_slot,
                                            save=save, publish_recovery=publish_recovery)
     with ctrl.claim(timeout=0):
-        protocol = ApexEditor(ctrl, expected_uid)
-        uid = protocol.selected_uid
-        version = protocol.formats[1]
-        config, info = _read(protocol, version)
-        protocol.expected_slot = config.cfg_id
-        expected = {5: bytes(config.mapping.blob), 6: bytes(config.motors.blob)}
+        editor = ApexEditor(ctrl, expected_uid)
+        config, expected = _read(editor)
         transform(config)
-        steps, mapping = plan_feedback(config, expected[5], info, version, save)
+        steps, mapping = plan_feedback(config, expected[5], editor.device_info, editor.formats[1], save)
         config.mapping.blob[:] = mapping
-
-        def check_identity():
-            if protocol.uid() != uid:
-                raise identity.WrongDevice("UUID changed during haptic edit")
-            state = protocol.config_state()
-            if state[0] != config.cfg_id:
-                raise gpa6.ProtocolError("profile changed during haptic edit")
-            return state
-
         if steps:
-            write_profile_steps(protocol, config.cfg_id, expected, steps,
-                check_identity=check_identity, read_ram=protocol.read_ram,
-                verify_mapping_crc=protocol.rules.verify_mapping_crc)
+            editor.apply_steps(expected, steps)
         return config
 
 

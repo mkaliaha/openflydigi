@@ -20,6 +20,7 @@ from flydigi import device, gpa6, identity, mock, registry
 from flydigi.application.gpa6_profiles import FactoryReset
 from flydigi.cli import apex6, vader5
 from flydigi.cli.common import Context
+from flydigi.codecs.gpa6.lighting import LightingConfig
 from flydigi.domain.devices import OperationCancelled
 from flydigi.drivers.apex_profiles import Apex6
 from flydigi.drivers import bus
@@ -145,6 +146,24 @@ class ResetTests(unittest.TestCase):
             with self.assertRaisesRegex(OSError, "disk full"):
                 self.reset(publish=unittest.mock.Mock(side_effect=OSError("disk full")))
             self.assertFalse(self.dispatched.is_set() or self.mutations())
+
+    def test_backup_cannot_hide_a_lighting_change_from_the_final_review(self):
+        for sku in (150, 130):
+            with self.subTest(sku=sku):
+                ctrl = self.prepare(sku)
+                original = ctrl.ram(4)
+
+                def change_lighting(before):
+                    lights = LightingConfig(original)
+                    lights.mode = 2 if lights.mode != 2 else 1
+                    # A1 has no lighting checksum. Even a matching change to
+                    # the published copy must leave the original review intact.
+                    before.lighting = ctrl.configs[0][4] = lights.encode()
+
+                with self.assertRaises(gpa6.ReloadRequired):
+                    self.reset(publish=change_lighting)
+                self.assertNotEqual(ctrl.ram(4), original)
+                self.assertFalse(self.dispatched.is_set() or self.mutations())
 
     def test_wait_for_the_task_even_if_already_on_profile_one(self):
         for sku in (150, 130):

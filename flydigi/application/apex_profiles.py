@@ -5,30 +5,22 @@
 """Preflight GPA6 Apex writes using captured facts only."""
 from __future__ import annotations
 
-from dataclasses import dataclass
 from typing import Any, Callable
 
 from ..codecs.gpa6 import blocks, inspection, migration, profile
 from ..codecs.gpa6.feedback import HapticConfig
-from ..codecs.gpa6.profiles import ProfileConfig, validate
+from ..codecs.gpa6.profiles import ProfileConfig
 from ..domain.gpa6_profile import Plan, Snapshot, Step
 
 
-@dataclass(frozen=True)
-class RamEdit:
-    data: bytes
-    required_reads: tuple[int, ...]
-
-
-def plan_edit(ram_id: int, before: bytes, version: int, transform: Callable[[bytes], bytes], *,
-              save: bool, require_v110: bool = False, prepare_analog: bool = False) -> RamEdit:
-    """Apply targets one domain. Save must review every domain even without migration."""
-    required_reads = (1, 4, 5, 6) if save else (ram_id,)
+def edit_block(ram_id: int, before: bytes, version: int, transform: Callable[[bytes], bytes], *,
+               require_v110: bool = False, prepare_analog: bool = False) -> bytes:
+    """Validate the exact bytes for a direct Apex lighting or mapping edit."""
     if ram_id == 4:
         blocks.lighting_config(before)
         wanted = bytes(transform(before))
         blocks.lighting_config(wanted)
-        return RamEdit(wanted, required_reads)
+        return wanted
     if ram_id != 5:
         raise ValueError("only lighting and mapping can be edited")
     inspection.describe(before, protocol_version=version)
@@ -36,7 +28,7 @@ def plan_edit(ram_id: int, before: bytes, version: int, transform: Callable[[byt
     if prepare_analog and blocks.supports_mapping_features(version):
         require_v110 = require_v110 or not migration.zone_migration_conflicts(profile.MappingConfig(before))
     base = migration.mapping_feature_config(before, version).blob if require_v110 else before
-    return RamEdit(migration.mapping_for_write(transform(base), version), required_reads)
+    return migration.mapping_for_write(transform(base), version)
 
 
 def plan_feedback(config: HapticConfig, original: bytes, info: dict[str, Any],
@@ -57,11 +49,13 @@ def plan_feedback(config: HapticConfig, original: bytes, info: dict[str, Any],
     return tuple(steps), mapping
 
 
-def plan_feedback_edit(baseline: Snapshot, config: HapticConfig, info: dict[str, Any], *, save: bool) -> Plan:
+def plan_feedback_edit(baseline: Snapshot, transform: Callable[[HapticConfig], None], *, save: bool) -> Plan:
     """Bind the haptic editor's ordered effects to the entire reviewed slot."""
     wanted = ProfileConfig.thaw(baseline)
-    steps, mapping = plan_feedback(config, baseline.block(5), info, wanted.source["format_versions"][1], save)
+    config = wanted.feedback()
+    transform(config)
+    steps, mapping = plan_feedback(config, baseline.block(5), wanted.source, wanted.source["format_versions"][1], save)
     wanted.mapping.blob[:] = mapping
     wanted.motors.blob[:] = config.motors.blob
-    validate(wanted)
+    wanted.validate()
     return Plan(baseline, wanted.freeze(), steps, save, (1, 4, 5, 6))

@@ -83,7 +83,6 @@ def write_config(ctrl, config: Config, *, expected_uid: str, expected_slot: int,
     proposal = plan_profile(RestoreScope.VADER_FULL, expected_config.freeze(), config.freeze(), save=save)
     if proposal.before.slot != expected_slot or proposal.before.uid != expected_uid:
         raise gpa6.ProtocolError("selected Vader UUID or slot differs from the reviewed configuration")
-    with ctrl.claim(timeout=0):
-        pad = Gpa6Vader5(ctrl, expected_uid)
-        return pad._execute(pad.snapshot(), proposal, publish_recovery=publish_recovery,
-                            check_cancelled=check_cancelled, cancelled=cancelled, dispatched=dispatched)
+    pad = Gpa6Vader5(ctrl, expected_uid)
+    return pad._write(lambda _: proposal, publish_recovery=publish_recovery,
+                      check_cancelled=check_cancelled, cancelled=cancelled, dispatched=dispatched)

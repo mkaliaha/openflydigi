@@ -149,7 +149,6 @@ class Format(Generic[C]):
     label: str
     construct: Callable[[Document], C]
     title: Callable[[C], str]
-    validate: Callable[[C], None] | None
 
     def require(self, value: object) -> C:
         # A portable type can inherit another model's editing operations.
@@ -159,9 +158,7 @@ class Format(Generic[C]):
         return value
 
     def checked(self, config: C) -> C:
-        self.require(config)
-        if self.validate:
-            self.validate(config)
+        self.require(config).validate()
         return config
 
     def _encode(self, config: C) -> tuple[Snapshot, bytes]:
@@ -200,7 +197,6 @@ class Format(Generic[C]):
 class Backup(Format[C]):
     """All four RAM blocks for the original controller and slot."""
     family: str
-    thaw: Callable[[Snapshot], C]
 
     def __post_init__(self) -> None:
         if not self.scope.full:
@@ -220,10 +216,10 @@ class Backup(Format[C]):
     def recovery_path(self) -> Path:
         return recovery_path(self.family)
 
-    def publish_recovery(self, path: Path | str, before: C) -> Path:
+    def publish_recovery(self, path: Path | str | None, before: C) -> Path:
         """Verify both the original file and its interpretation as a full restore."""
         original, content = self._encode(before)
-        path = Path(path)
+        path = self.recovery_path() if path is None else Path(path)
         raw = packages.publish_recovery(path, content, label="GPA6 recovery backup")
         recovered = self.unpack(raw).freeze()
         if (recovered.source() != original.source() or recovered.name != original.name
@@ -267,12 +263,9 @@ class Library(packages.Library, Generic[P, C]):
     """One immutable catalog contract. All public library actions are profile-only."""
     profile: Portable[P, C]
 
-    def __init__(self, directory: Path | str | None, *, publish: Callable[[C, Path | str | None], Path],
-                 publish_entry: Callable[[C, str], str] | None = None) -> None:
+    def __init__(self, directory: Path | str | None = None) -> None:
         self.backup = self.profile.backup
         super().__init__(folder(self.backup.family, "profiles") if directory is None else directory)
-        self._publish = publish
-        self._publish_entry = publish_entry
 
     def _capture(self, snapshot: Snapshot, expected_slot: int | None) -> C:
         """A live catalog operation always starts from the complete selected slot."""
@@ -284,7 +277,7 @@ class Library(packages.Library, Generic[P, C]):
         if (len(snapshot.values) != len(RAM_BLOCKS) or snapshot.blocks().keys() != RAM_BLOCKS.keys()
                 or any(type(ram) is not int for ram, _ in snapshot.values)):
             raise ValueError("A live capture requires all four GPA6 configuration blocks")
-        return self.backup.thaw(snapshot)
+        return self.backup.model.thaw(snapshot)
 
     def add_capture(self, snapshot: Snapshot, *, name: str | None, expected_slot: int | None) -> str:
         return self.add(self.profile.from_capture(self._capture(snapshot, expected_slot)), name=name)
@@ -300,12 +293,8 @@ class Library(packages.Library, Generic[P, C]):
             self.profile.export(path, self.profile.from_capture(config))
 
     def recover(self, before: Gpa6Config, operation: str, destination: Path | str | None) -> tuple[Path, str | None]:
-        """An explicit file takes precedence over an automatic entry or recovery path."""
-        current = self.backup.require(before)
-        if destination is None and operation in ("switch", "restore") and self._publish_entry is not None:
-            entry = self._publish_entry(current, operation)
-            return self.path(entry), entry
-        return self._publish(current, destination), None
+        """Publish a verified backup to the requested or default recovery path."""
+        return self.backup.publish_recovery(destination, self.backup.require(before)), None
 
     def add(self, config: P | C, *, name: str | None = None) -> str:
         profile = (config if type(config) is self.profile.model

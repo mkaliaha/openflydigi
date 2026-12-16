@@ -16,7 +16,6 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from flydigi import identity
-from flydigi.application.apex_profiles import plan_edit
 from flydigi.application.gpa6_profiles import BatchWrite, EditorWrite, plan_profile
 from flydigi.codecs.gpa6 import blocks, profile, wire
 from flydigi.drivers import apex_profiles, journal
@@ -190,11 +189,15 @@ class Gpa6Plans(unittest.TestCase):
 
     def test_every_save_needs_the_entire_slot_and_apply_stays_narrow(self):
         for version in (18, 19, 110):
-            pad = pad_for(version)
             for ram in (4, 5):
                 for save in (True, False):
-                    edit = plan_edit(ram, pad.ram(ram), version, bytes, save=save)
-                    self.assertEqual(edit.required_reads, (1, 4, 5, 6) if save else (ram,))
+                    with self.subTest(version=version, ram=ram, save=save):
+                        pad = pad_for(version)
+                        pad.history = deque()
+                        apex_profiles.edit_ram(pad, ram, bytes, save=save)
+                        reads = {data[1] for cmd, data in pad.history if cmd == 0xa3}
+                        self.assertEqual(reads, {1, 4, 5, 6} if save else {ram})
+                        self.assertEqual(sum(cmd == 0xa7 for cmd, _ in pad.history), int(save))
 
     def test_saved_layout_and_metadata_match_the_exact_proposal(self):
         for firmware, touched in ((0x9068, (5,)), (0x9086, ())):

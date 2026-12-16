@@ -5,15 +5,14 @@
 """Apex GPA6 profile operations on one claimed controller."""
 from __future__ import annotations
 
-from .. import gpa6, identity
-from ..application.apex_profiles import plan_edit, plan_feedback_edit
+from .. import gpa6
+from ..application.apex_profiles import edit_block, plan_feedback_edit
 from ..application.gpa6_profiles import EditorWrite, plan_active, plan_profile
 from ..codecs.gpa6.blocks import RAM_BLOCKS
 from ..codecs.gpa6.profiles import ProfileConfig, integer, validate
 from ..domain.devices import Driver
-from ..domain.gpa6_profile import EditResult, RestoreScope
+from ..domain.gpa6_profile import EditResult, RestoreScope, Step
 from . import gpa6_capture, gpa6_write
-from .journal import report_restored, rollback_error
 from .gpa6_editor import ApexEditor
 from .gpa6_pad import Gpa6Pad
 
@@ -38,6 +37,13 @@ def read_config(ctrl, *, name=None, expected_uid=None, verify_global=False):
     return config
 
 
+def _write(ctrl, expected_uid, prepare, **options):
+    """Direct Apex callers may identify the pad on this claim without discovery."""
+    with ctrl.claim(timeout=0):
+        capture = gpa6_write.read_retry(snapshot, ctrl, expected_uid=expected_uid, recheck_info=True)
+        return Apex6(ctrl, capture["uid"])._execute(capture, prepare, **options)
+
+
 def write_config(ctrl, config, *, save=False, expected_uid=None, expected_slot=None,
                  expected_config=None, publish_recovery=None, restore=False, full=False, edit_globals=False,
                  check_cancelled=None, cancelled=None, dispatched=None):
@@ -60,20 +66,17 @@ def write_config(ctrl, config, *, save=False, expected_uid=None, expected_slot=N
     validate(wanted)
     if expected_slot is not None and not integer(expected_slot, 0, 3):
         raise ValueError("expected slot must be an integer in 0..3")
-    with ctrl.claim(timeout=0):
-        capture = gpa6_write.read_retry(snapshot, ctrl, expected_uid=expected_uid, recheck_info=True)
-        pad = Apex6(ctrl, capture["uid"])
-        before = pad.from_snapshot(capture)
-        slot = before.cfg_id
-        if expected_slot is not None and slot != expected_slot:
+
+    def prepare(baseline):
+        if expected_slot is not None and baseline.slot != expected_slot:
             raise gpa6.ProtocolError("active slot differs from requested restore slot")
-        baseline = before.freeze()
         if expected_config is not None and not baseline.same_baseline(expected_config.freeze()):
             raise gpa6.ProtocolError("profile changed before restore")
         scope = RestoreScope.APEX_FULL if full or edit_globals else RestoreScope.APEX_PROFILE
-        plan = plan_profile(scope, baseline, wanted.freeze(), restore=restore, save=save)
-        return pad._execute(capture, plan, publish_recovery=publish_recovery, check_cancelled=check_cancelled,
-                            cancelled=cancelled, dispatched=dispatched)
+        return plan_profile(scope, baseline, wanted.freeze(), restore=restore, save=save)
+
+    return _write(ctrl, expected_uid, prepare, publish_recovery=publish_recovery, check_cancelled=check_cancelled,
+                  cancelled=cancelled, dispatched=dispatched)
 
 
 class Apex6(Gpa6Pad[ProfileConfig]):
@@ -101,85 +104,51 @@ def edit_ram(ctrl, ram_id, transform, *, save=False, expected_uid=None, require_
         raise ValueError("only lighting and mapping can be edited")
     if (require_v110 or prepare_analog) and ram_id != 5:
         raise ValueError("the XMUL version gate applies to mapping RAM")
+
     with ctrl.claim(timeout=0):
-        protocol = ApexEditor(ctrl, expected_uid, check_cancelled=check_cancelled)
-        uid = protocol.selected_uid
-        versions = protocol.formats
-        fingerprint = protocol.ram_info(ram_id)
-        if expected_slot is not None and fingerprint[0] != expected_slot:
-            raise gpa6.ReloadRequired("profile changed before edit")
-        before = protocol.read_ram(ram_id, expected=fingerprint)
-        slot = protocol.expected_slot = fingerprint[0]
-        reviewed = save or publish_recovery is not None
-        if reviewed:
-            # A7 covers the entire slot. Bind all domains before invoking
-            # the edit, including on builds without an A1 mapping checksum.
-            pad = Apex6(ctrl, uid)
-            capture = pad.snapshot()
-            current = pad.from_snapshot(capture)
-            if current.cfg_id != slot or not protocol.matches_capture(capture):
-                raise gpa6.ReloadRequired("active profile changed before save")
-            if current.blocks()[ram_id] != before:
-                raise gpa6.ReloadRequired(f"{RAM_BLOCKS[ram_id]} changed before save")
-        edit = plan_edit(ram_id, before, versions[1], transform, save=save,
-                         require_v110=require_v110, prepare_analog=prepare_analog)
-        wanted = edit.data
-        if reviewed:
-            candidate = current.copy()
-            if ram_id == 4:
-                candidate.lighting = wanted
-            else:
-                candidate.mapping.blob[:] = wanted
-            edit_request = EditorWrite(current.freeze(), candidate.freeze(), lighting=ram_id == 4, save=save)
-            plan = plan_active(pad.driver, edit_request)
-            result = pad._execute(capture, plan, check_cancelled=check_cancelled, publish_recovery=publish_recovery)
-            return EditResult(result.blocks()[ram_id], slot, save, plan.before, result.freeze())
-        if wanted == before:
+        editor = ApexEditor(ctrl, expected_uid, check_cancelled=check_cancelled)
+        blocks = editor.read_domains(ram_id, expected_slot=expected_slot)
+        old = blocks[ram_id]
+        slot = editor.expected_slot
+
+        def apply():
+            return edit_block(ram_id, old, editor.formats[1], transform,
+                              require_v110=require_v110, prepare_analog=prepare_analog)
+
+        if not save and publish_recovery is None:
+            wanted = apply()
+            if wanted != old:
+                editor.apply_steps(blocks, (Step(ram_id, old, wanted),))
             return EditResult(wanted, slot, False)
-        commit_attempted = False
 
-        def committing():
-            nonlocal commit_attempted
-            commit_attempted = True
+        # A local shortcut can complete on the first A1. Keep the original
+        # A3 bytes when widening this edit to a whole-slot review.
+        reviewed = None
 
-        try:
-            protocol.write_ram(ram_id, wanted, expected=fingerprint,
-                               previous_mapping=before if ram_id == 5 else None, on_commit=committing)
-            if protocol.uid() != uid:
-                raise identity.WrongDevice("UUID changed during configuration write")
-        except BaseException as exc:
-            if not commit_attempted:
-                # The shortcut may have produced our exact proposal. Until
-                # A4 commit is sent those bytes cannot belong to this edit.
-                raise
-            try:
-                if protocol.uid() != uid or protocol.slot() != slot:
-                    raise gpa6.ProtocolError("controller or profile changed")
-                current = protocol.ram_info(ram_id)
-                state = protocol.read_ram(ram_id, expected=current)
-                if current[0] != slot or state not in (before, wanted):
-                    raise gpa6.ProtocolError("another edit replaced the reviewed configuration")
-                if state == wanted:
-                    protocol.write_ram(ram_id, before, expected=current,
-                                       previous_mapping=wanted if ram_id == 5 else None)
-                if protocol.uid() != uid or protocol.slot() != slot:
-                    raise gpa6.ProtocolError("controller or profile changed during rollback")
-            except Exception as cleanup:
-                raise rollback_error(exc, cleanup) from exc
-            report_restored(exc)
-            raise
-        return EditResult(wanted, slot, False)
+        def prepare(baseline):
+            nonlocal reviewed
+            editor.check_source(baseline.source())
+            if baseline.slot != slot or baseline.block(ram_id) != old:
+                raise gpa6.ReloadRequired(f"{RAM_BLOCKS[ram_id]} changed before save")
+            reviewed = baseline
+            candidate = ProfileConfig.thaw(baseline)
+            if ram_id == 4:
+                candidate.lighting = apply()
+            else:
+                candidate.mapping.blob[:] = apply()
+            request = EditorWrite(baseline, candidate.freeze(), lighting=ram_id == 4, save=save)
+            return plan_active(Driver.APEX6, request)
+
+        pad = Apex6(ctrl, editor.selected_uid)
+        result = pad._write(prepare, check_cancelled=check_cancelled, publish_recovery=publish_recovery)
+        return EditResult(result.blocks()[ram_id], slot, save, reviewed, result.freeze())
 
 
 def edit_feedback(ctrl, transform, *, expected_uid, expected_slot, save, publish_recovery):
     """Preserve scene step order while guarding all four blocks for A7."""
-    with ctrl.claim(timeout=0):
-        capture = gpa6_write.read_retry(snapshot, ctrl, expected_uid=expected_uid, recheck_info=True)
-        pad = Apex6(ctrl, capture["uid"])
-        before = pad.from_snapshot(capture)
-        if expected_slot is not None and before.cfg_id != expected_slot:
+    def prepare(baseline):
+        if expected_slot is not None and baseline.slot != expected_slot:
             raise gpa6.ReloadRequired("profile changed before feedback edit")
-        config = before.feedback()
-        transform(config)
-        plan = plan_feedback_edit(before.freeze(), config, capture["info"], save=save)
-        return pad._execute(capture, plan, publish_recovery=publish_recovery).feedback()
+        return plan_feedback_edit(baseline, transform, save=save)
+
+    return _write(ctrl, expected_uid, prepare, publish_recovery=publish_recovery).feedback()

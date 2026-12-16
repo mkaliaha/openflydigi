@@ -398,13 +398,11 @@ class Protocol:
         """A4 editors may recheck the original RAM before the final dispatch."""
         return self.check_destination("before commit")
 
-    def set_global(self, field, data, *, on_dispatch=None):
+    def set_global(self, field, data):
         if not 0 <= field <= 255 or not 1 <= len(data) <= 26:
             raise ValueError("invalid global field or data length")
         self.check_destination()
         self.check_dispatch()
-        if on_dispatch is not None:
-            on_dispatch()
         ack = self.ask(0xa0, 2, bytes([field]) + bytes(data))
         if ack != bytes([0, field]):
             raise ProtocolError(f"global field {field} refused or mismatched: {ack.hex()}")
@@ -456,8 +454,7 @@ class Protocol:
                 raise ProtocolError("profile save was refused")
             verify("during save")
 
-    def write_ram(self, ram_id, data, *, expected, before_commit=None, previous_mapping=None,
-                  on_commit=None):
+    def write_ram(self, ram_id, data, *, expected, before_commit=None, previous_mapping=None):
         """Stage and verify a complete lighting/mapping block, without A7.
 
         The caller supplies the fingerprint it edited. A4 chunks use byte
@@ -465,7 +462,6 @@ class Protocol:
         domains are writable. Firmware and motor RAM are never accepted here.
         A caller providing before_commit performs its own staged check.
         Otherwise use A1 for both the slot and the old wrapped XMUL CRC.
-        on_commit arms rollback only after that check has passed.
         A4 edits can persist across power cycles even without explicit A7 save.
         """
         data = bytes(data)
@@ -515,8 +511,6 @@ class Protocol:
                         raise ReloadRequired("active profile changed before commit")
                     check_mapping_crc(state, previous_mapping, "before commit")
                 self.check_dispatch()
-                if on_commit is not None:
-                    on_commit()
                 if exchange(bytes([2]) + struct.pack("<HI", len(data), crc)) != (len(data), crc):
                     raise ProtocolError("A4 commit length/CRC mismatch")
                 if self.read_ram(ram_id, expected=(slot, len(data), crc)) != data:
@@ -546,10 +540,10 @@ class Protocol:
         if status != 0:
             raise ProtocolError(f"motor configuration refused: status {status}")
 
-    def configure_trigger(self, target, mode, params=b"", *, on_dispatch=None):
+    def configure_trigger(self, target, mode, params=b""):
         """Persistent area-0 trigger settings, distinct from runtime replay.
 
-        Read-back and identity/slot checks belong to drivers.feedback.edit.
+        The GPA6 editor and journal guard identity, slot and read-back.
         RAM 6 is not an A4 write domain. Never use this for stream cleanup.
         """
         if (type(target) is not int or target not in (0, 1, 2)
@@ -558,8 +552,6 @@ class Protocol:
             raise ValueError("invalid persistent trigger configuration")
         self.check_destination()
         self.check_dispatch()
-        if on_dispatch is not None:
-            on_dispatch()
         status = self.ask(0x53, 1, bytes((0, target, mode)) + bytes(params))[0]
         if status:
             raise ProtocolError(f"persistent trigger configuration refused: status {status}")

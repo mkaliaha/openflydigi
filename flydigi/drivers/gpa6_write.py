@@ -1,25 +1,20 @@
 # SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
 # SPDX-License-Identifier: MIT
 
-"""Execute a validated GPA6 plan on one claimed, family-qualified handle."""
+"""Read retries, cancellation and last-moment checks for GPA6 mutations."""
 from __future__ import annotations
 
-from dataclasses import dataclass
 from threading import Event
 import time
-from typing import Any, Callable, Protocol, Sequence, TypeVar
+from typing import Any, Callable, Sequence, TypeVar
 import zlib
 
 from .. import gpa6
 from ..codecs.gpa6.blocks import RAM_BLOCKS
 from ..codecs.gpa6.rules import BuildRules
-from ..domain.gpa6_profile import Plan, Snapshot, matches_active_blocks
-from . import journal
-from .gpa6_capture import Blocks, Capture, active_state, ram
+from ..domain.gpa6_profile import matches_active_blocks
+from .gpa6_capture import Blocks
 
-
-C = TypeVar("C", bound="Configuration")
-C_co = TypeVar("C_co", bound="Configuration", covariant=True)
 Check = Callable[[], None]
 
 
@@ -76,32 +71,6 @@ class MutationGate:
             self._record = None
 
 
-class Configuration(Protocol):
-    def blocks(self) -> Blocks: ...
-    def freeze(self) -> Snapshot: ...
-    def copy(self: C) -> C: ...
-
-
-@dataclass(frozen=True)
-class WriteProtocol:
-    """The family adapter owns the writer's permissions and dispatch guards."""
-    writer: gpa6.Protocol
-    check_identity: Callable[[], Any]
-    read_ram: Callable[[int], bytes]
-    build: BuildRules
-    arm_step_guard: Callable[[Blocks, Check | None], None]
-    recovery_required: bool = False
-
-
-class WritePad(Protocol[C_co]):
-    uid: str
-
-    def snapshot(self) -> Capture: ...
-    def from_snapshot(self, capture: Capture) -> C_co: ...
-    def write_protocol(self, capture: Capture, *, check_cancelled: Check | None,
-                       dispatched: Event | None) -> WriteProtocol: ...
-
-
 def check_active(state: Sequence[int], slot: int, expected: Blocks, build: BuildRules) -> None:
     """A local remap or settings change can complete after the A3 sweep."""
     if not matches_active_blocks(state, slot, expected, mapping_crc=5 in expected and build.verify_mapping_crc,
@@ -111,59 +80,12 @@ def check_active(state: Sequence[int], slot: int, expected: Blocks, build: Build
 
 def check_ram(reader: gpa6.Protocol, slot: int, expected: Blocks) -> None:
     """A1 misses lighting and motor edits. Check XMUL last for late remaps."""
-    # Standalone A0 edits guard just their global block. Full transactions
-    # are checked separately and may never omit a domain.
-    if expected.keys() != RAM_BLOCKS.keys() and expected.keys() != {1}:
-        raise ValueError("Expected complete profile RAM or one global block")
+    # The editor requires the exact set bound by the review at dispatch.
+    if not expected or not expected.keys() <= RAM_BLOCKS.keys():
+        raise ValueError("Expected known profile RAM")
     for ram in (4, 6, 1, 5):
         if ram not in expected:
             continue
         data = expected[ram]
         if reader.ram_info(ram) != (slot, len(data), zlib.crc32(data)):
             raise gpa6.ReloadRequired(f"{RAM_BLOCKS[ram]} changed or active slot changed. Reload the active profile.")
-
-
-def execute(pad: WritePad[C], capture: Capture, plan: Plan, *,
-            publish_recovery: Callable[[C], object] | None = None,
-            check_cancelled: Check | None = None, cancelled: Event | None = None,
-            dispatched: Event | None = None) -> C:
-    """Keep publication, reversible effects, deferred Save and final read under one claim.
-
-    The caller has already checked the model and built a family-specific plan.
-    An Apex portable profile omits globals, but a full-profile transaction
-    still guards them. No profile write is permitted to implicitly select a slot.
-    """
-    before = pad.from_snapshot(capture)
-    slot = plan.before.slot
-    if slot is None or pad.uid != plan.before.uid or not before.freeze().same_baseline(plan.before):
-        raise gpa6.ReloadRequired("Configuration or slot changed before write. No changes were sent.")
-    initial = ram(capture)
-    if initial.keys() != RAM_BLOCKS.keys() or set(plan.required_reads) != initial.keys():
-        raise ValueError("A full profile write requires all four active RAM blocks")
-    expected = {**initial, **plan.wanted.blocks()}
-    port = pad.write_protocol(capture, check_cancelled=cancellation(check_cancelled, cancelled),
-                              dispatched=dispatched)
-    if plan.steps or plan.save:
-        if port.recovery_required and publish_recovery is None:
-            raise ValueError("A recovery backup is required before writing")
-        if publish_recovery is not None:
-            publish_recovery(before.copy())
-
-    journal.write_profile_steps(
-        port.writer, slot, initial, plan.steps, check_identity=port.check_identity,
-        read_ram=port.read_ram, save=plan.save, verify_staged=port.build.verify_staged,
-        arm_step_guard=port.arm_step_guard, verify_mapping_crc=port.build.verify_mapping_crc)
-
-    # A7 may already be queued. A failed or mismatched final read can never
-    # justify repeating it or reversing the preceding verified RAM changes.
-    try:
-        port.check_identity()
-        final = pad.snapshot()
-        verified = pad.from_snapshot(final)
-        state = active_state(final)
-        check_active(state, slot, expected, port.build)
-    except Exception as exc:
-        raise gpa6.ReloadRequired(f"Write verification failed. Reload before continuing. {exc}") from exc
-    if ram(final) != expected or not verified.freeze().same_baseline(plan.wanted):
-        raise gpa6.ReloadRequired("Configuration changed after write. Reload before continuing.")
-    return verified
