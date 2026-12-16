@@ -13,7 +13,8 @@ screen uploads.
 | Back up or restore a profile | [Profile packages and library](#restorable-profile-packages-and-library) |
 | Inspect active RAM without changing slots | [Diagnostic snapshots](#implemented-read-only-configuration-snapshots) |
 | Decode packets or check firmware compatibility | [Configuration formats](../protocol/gpa6.md#configuration-format-reference) and [XMUL 1.10](../protocol/gpa6.md#xmul-110-on-pro-firmware-9086) |
-| Configure motors or upload images | [Vibration and scenes](#gpa6-vibration-and-trigger-scenes) and [screen uploads](../protocol/waveforms.md#screen-upload-compatibility-with-apex-5) |
+| Configure motors or stream waveforms | [Vibration and scenes](#gpa6-vibration-and-trigger-scenes) and [motor packets](../protocol/waveforms.md) |
+| Upload screen images or restore stock animations | [Upload checks and recovery](../protocol/screen.md#upload-checks-and-recovery) and [stock files](../protocol/screen.md#stock-lcd-animations) |
 | Stream effects from a game | [USB DualSense integration](#implemented-usb-dualsense-integration) and [game results](game-detection.md#dualsense-mode) |
 | Check the evidence | [Reference versions](../research/apex6.md#evidence-and-versions) and [Pro hardware tests](../research/apex6.md#apex-6-pro-hardware-findings-2026-11-07) |
 

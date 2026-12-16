@@ -8,7 +8,8 @@ Start with
 [transport](#transport-and-configuration-commands), then check the format versions
 before decoding [global settings](#global-settings-ram-1-formats-22-and-25),
 [XMUL mappings](#mapping-profiles-ram-5-xmul-versions) or [LGHT lighting](#lighting-ram-4-lght-v2).
-For live effects and display transfers see [screen and motor protocols](waveforms.md).
+See [motor waveforms and trigger presets](waveforms.md) for live effects
+and [screen uploads](screen.md) for display transfers.
 
 **Back up before writing.** On Pro firmware 9.0.6.8, a mapping edit persisted
 through a restart without an explicit save. [Backup and recovery](../reference/apex6-cli.md#back-up-and-restore)

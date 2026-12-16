@@ -1,7 +1,7 @@
 # Apex 5 screen
 
 The Apex 5 uses a 160×80 screen. See [protocol section 8](../../PROTOCOL.md#8-the-screen)
-for image encoding and wire formats. [Apex 6 uploads](../protocol/waveforms.md#screen-upload-compatibility-with-apex-5)
+for image encoding and wire formats. [Apex 6 uploads](../protocol/screen.md#screen-upload-compatibility-with-apex-5)
 share the image codec and serial transport but use GPA6 for upgrade entry.
 
 ## Safety requirements
