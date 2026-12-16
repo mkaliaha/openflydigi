@@ -47,8 +47,8 @@ class Gpa6ButtonsModel(QObject):
     def _read(self):
         config = self._config()
         if config is None:
-            return dict(layers=[], activators=None, macros=[], timing={})
-        key = (self._profile.generation, self._layer, self._source)
+            return dict(layers=[], overrides={}, macros=[], timing={})
+        key = (self._profile.generation, self._layer)
         if key != self._cache_generation:
             layers = config.layer_ids()
             try:
@@ -57,12 +57,14 @@ class Gpa6ButtonsModel(QObject):
                 macros = []  # Opaque macro bodies do not block button editing.
             self._cache = dict(
                 layers=layers,
-                activators=config.activators(self._sources[self._source], layer=self._layer)
-                    if self._layer in layers else None,
+                overrides=config.button_overrides(layer=self._layer) if self._layer in layers else {},
                 macros=macros,
                 timing=blocks.mapping_header(config.blob))
             self._cache_generation = key
         return self._cache
+
+    def _activators(self):
+        return self._read()["overrides"].get(self._sources[self._source])
 
     def _edit(self, operation):
         config = self._config()
@@ -79,7 +81,7 @@ class Gpa6ButtonsModel(QObject):
 
     def refresh(self):
         self._cache_generation = -1
-        self._action = max(0, min(self._action, len(self._read()["activators"] or []) - 1))
+        self._action = max(0, min(self._action, len(self._activators() or []) - 1))
         self._error = ""
         self.changed.emit()
 
@@ -118,6 +120,34 @@ class Gpa6ButtonsModel(QObject):
     def sourceNames(self):
         return [self._labels[key] for key in self._sources]
 
+    @Property(str, notify=changed)
+    def overrideSummary(self):
+        overrides = self._read()["overrides"]
+        names = [self._labels[key] for key in self._sources if key in overrides]
+        if not names:
+            return ""
+        count = "1 override" if len(names) == 1 else f"{len(names)} overrides"
+        return count + " · " + ", ".join(names)
+
+    @Property("QStringList", notify=changed)
+    def sourceLabels(self):
+        overrides = self._read()["overrides"]
+        return [self._source_label(self._labels[key], overrides.get(key)) for key in self._sources]
+
+    def _source_label(self, label, entries):
+        if entries is None:
+            return label
+        if not entries:
+            return f"{label} → No actions"
+        if not all(self._editable(entry) for entry in entries):
+            return f"{label} → Unsupported action"
+        if len(entries) > 1:
+            return f"{label} → {len(entries)} actions"
+        entry = entries[0]
+        if entry["type"] != "simple":
+            label += " · " + ACTIVATOR_LABELS[actions.ACTIVATORS.index(entry["type"])]
+        return f"{label} → {self._target_label(entry['target'])}"
+
     @Property(int, notify=changed)
     def source(self):
         return self._source
@@ -130,7 +160,7 @@ class Gpa6ButtonsModel(QObject):
 
     @Property(str, notify=changed)
     def bindingState(self):
-        current = self._read()["activators"]
+        current = self._activators()
         if not self.layerExists:
             return "Create this layer before adding mappings."
         if current is None:
@@ -144,7 +174,7 @@ class Gpa6ButtonsModel(QObject):
         if not self._targets.playbackLimits:
             return ""
         current = self._read()
-        return "\n".join(playback.button_playback_warnings(current["activators"], layer=self._layer,
+        return "\n".join(playback.button_playback_warnings(self._activators(), layer=self._layer,
                                                               macros=current["macros"], rules=self._targets.policy.rules))
 
     def _editable(self, entry):
@@ -158,23 +188,29 @@ class Gpa6ButtonsModel(QObject):
 
     @Property(bool, notify=changed)
     def editable(self):
-        return self.layerExists and all(self._editable(a) for a in self._read()["activators"] or [])
+        return self.layerExists and all(self._editable(a) for a in self._activators() or [])
+
+    def _target_label(self, target):
+        name = target["type"]
+        if name == "btn_gamepad":
+            return self._targets.buttonLabel(target["id"])
+        if name == "turbo_gamepad":
+            return "Turbo " + self._targets.buttonLabel(target["button_id"])
+        if name in ("layer_hold", "layer_toggle"):
+            return f"{TARGET_LABELS[name]} {target['layer_id']}"
+        if name == "macro":
+            return f"Macro {target['macro_id']}"
+        if name in targets.CATALOG:
+            return TARGET_LABELS.get(name, name)
+        return "Unknown target " + target.get("hex", "")
 
     @Property("QStringList", notify=changed)
     def actionNames(self):
         result = []
-        for i, entry in enumerate(self._read()["activators"] or []):
+        for i, entry in enumerate(self._activators() or []):
             kind = entry["type"]
             label = ACTIVATOR_LABELS[actions.ACTIVATORS.index(kind)] if kind in actions.ACTIVATORS else f"Unknown press {kind}"
-            target = entry["target"]
-            name = target["type"]
-            if name == "btn_gamepad":
-                name = self._targets.buttonLabel(target["id"])
-            elif name in targets.CATALOG:
-                name = TARGET_LABELS.get(name, name)
-            else:
-                name = "Unknown target " + target.get("hex", "")
-            result.append(f"{i + 1}. {label} → {name}")
+            result.append(f"{i + 1}. {label} → {self._target_label(entry['target'])}")
         return result
 
     @Property(int, notify=changed)
@@ -183,7 +219,7 @@ class Gpa6ButtonsModel(QObject):
 
     @action.setter
     def action(self, value):
-        if value in range(len(self._read()["activators"] or [])):
+        if value in range(len(self._activators() or [])):
             self._action = value
             self.changed.emit()
 
@@ -199,7 +235,7 @@ class Gpa6ButtonsModel(QObject):
         return self._read()
 
     def target_entry(self):
-        entries = self._read()["activators"] or []
+        entries = self._activators() or []
         return entries[self._action] if self._action in range(len(entries)) else None
 
     def _set_entries(self, entries):
@@ -208,7 +244,7 @@ class Gpa6ButtonsModel(QObject):
 
     @Slot()
     def addAction(self):
-        entries = deepcopy(self._read()["activators"] or [])
+        entries = deepcopy(self._activators() or [])
         if not self.editable or len(entries) >= 5:
             return
         entries.append({"type": "simple", "target": {"type": "btn_gamepad", "id": "a"}})
@@ -220,17 +256,17 @@ class Gpa6ButtonsModel(QObject):
     def removeAction(self):
         if self.editable and self.target_entry() is not None:
             entries = self._targets.policy.without_activator(
-                self._read()["activators"], self._action, v110=self._profile.mappingFeaturesAvailable)
+                self._activators(), self._action, v110=self._profile.mappingFeaturesAvailable)
             self._set_entries(entries)
 
     @Slot()
     def resetButton(self):
-        if self.layerExists and self._read()["activators"] is not None:
+        if self.layerExists and self._activators() is not None:
             self._set_entries(None)
 
     def change_target_entry(self, **changes):
         if self.editable and self.target_entry() is not None:
-            entries = deepcopy(self._read()["activators"])
+            entries = deepcopy(self._activators())
             entries[self._action].update(changes)
             self._set_entries(entries)
 

@@ -46,6 +46,15 @@ class VaderButtonTests(MockBusTests):
         until(lambda: not self.editor.busy)
         self.assertTrue(self.editor.editable, self.owner.message)
 
+    def test_overview_uses_vader_button_names(self):
+        b = self.buttons
+        b.addAction()
+        b.source = b.sourceNames.index("M5")
+        b.addAction()
+        self.assertEqual(b.sourceLabels[14:16], ["C → A", "Z"])
+        self.assertEqual(b.sourceLabels[-2:], ["M5 → A", "M6"])
+        self.assertEqual(b.overrideSummary, "2 overrides · C, M5")
+
     def test_stuck_outputs_refused_in_either_edit_order(self):
         b = self.buttons
         b.layer = 1

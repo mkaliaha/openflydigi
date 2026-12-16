@@ -4105,6 +4105,23 @@ class ButtonModelTests(unittest.TestCase):
         self.assertFalse(set(SOURCES) & {"lt", "rt", "home", "c", "z"})
         self.assertIn("Select", self.editor.sourceNames)
 
+    def test_saved_button_overrides_are_visible_before_selection(self):
+        config = self.package.mapping
+        config.set_activators("m1", [dict(type="simple", target="x")])
+        config.set_activators("m2", [dict(type="simple", target="a"), dict(type="simple", target="b")])
+        config.set_activators("m3", [])
+        config.set_activators("m5", [dict(type="simple", target="none")])
+        self.load(self.package)
+        self.assertEqual(self.editor.source, 0)
+        self.assertEqual(self.editor.overrideSummary, "4 overrides · M1, M2, M3, LM")
+        self.assertEqual(self.editor.sourceLabels[14:], [
+            "M1 → X", "M2 → 2 actions", "M3 → No actions", "M4", "LM → Disabled", "RM"])
+        self.assertFalse(self.model.dirty)
+        self.editor.source = SOURCES.index("m1")
+        self.editor.resetButton()
+        self.assertEqual(self.editor.sourceLabels[14], "M1")
+        self.assertEqual(self.editor.overrideSummary, "3 overrides · M2, M3, LM")
+
     def test_new_trigger_binding_matches_the_recorder_across_mapping_versions(self):
         for pad in (FakeApex6(), FakeApex6(versions=(25, 110, 10))):
             self.load(apex_profiles.read_config(pad))
@@ -4286,6 +4303,7 @@ class ButtonModelTests(unittest.TestCase):
         self.load(self.package)
         self.assertFalse(self.editor.editable)
         self.assertIn("Unknown", self.editor.actionNames[0])
+        self.assertEqual(self.editor.sourceLabels[0], "A → Unsupported action")
         before = self.model._snapshot()
         self.editor.addAction()
         self.editor.removeAction()
