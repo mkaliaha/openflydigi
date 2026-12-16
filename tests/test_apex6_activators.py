@@ -57,6 +57,15 @@ class ActivatorTests(unittest.TestCase):
             copied.set_activators("m1", [binding("toggle")])
             self.assertEqual(config.blob, blob)
 
+    def test_layer_overview_matches_individual_buttons_including_empty_entries(self):
+        self.config.set_activators("m4", [])
+        for layer in self.config.layer_ids():
+            overrides = self.config.button_overrides(layer=layer)
+            for source in actions.BUTTONS:
+                actions_for_source = self.config.activators(source, layer=layer)
+                self.assertEqual(source in overrides, actions_for_source is not None)
+                self.assertEqual(overrides.get(source), actions_for_source)
+
     def test_reserved_entry_and_target_bytes_survive(self):
         parsed = layout.parse(self.original)
         data, layers = parsed.data, parsed.layers

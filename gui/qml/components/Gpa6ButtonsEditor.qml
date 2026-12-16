@@ -37,12 +37,13 @@ ColumnLayout {
             icon.name: "list-add"
             onClicked: root.editor.createLayer()
         }
-        FormComboBox {
+        EditorComboBox {
             objectName: "gpa6Source"
             text: "Button"
+            description: root.editor.overrideSummary
             enabled: root.editor.layerExists
-            model: root.editor.sourceNames
-            currentIndex: root.editor.source
+            labels: root.editor.sourceLabels
+            editorIndex: root.editor.source
             onActivated: (index) => root.editor.source = index
         }
         FormCard.FormTextDelegate {

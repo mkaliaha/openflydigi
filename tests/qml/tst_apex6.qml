@@ -394,6 +394,8 @@ TestCase {
         let page = createTemporaryObject(buttons, suite);
         verify(page);
         waitForRendering(page);
+        const source = findChild(page, "gpa6Source");
+        compare(source.description, "");
         verify(!App.profile.dirty); // Constructing the controls must not edit.
         choose(page, "gpa6Layer", 1);
         verify(findChild(page, "gpa6CreateLayer").visible);
@@ -402,10 +404,18 @@ TestCase {
         choose(page, "gpa6Source", 0);
         findChild(page, "gpa6AddAction").clicked();
         choose(page, "gpa6FieldChoice0", 3); // Shift A -> Y
+        compare(source.description, "1 override · A");
+        compare(source.model[0], "A → Y");
         choose(page, "gpa6Layer", 0);
+        compare(source.description, "");
+        compare(source.model[0], "A");
         choose(page, "gpa6Source", 17); // M4
         findChild(page, "gpa6AddAction").clicked();
+        compare(source.currentIndex, 17);
+        compare(source.model[17], "M4 → A");
         choose(page, "gpa6Target", 5); // Hold Shift
+        compare(source.currentIndex, 17);
+        compare(source.model[17], "M4 → Hold Shift layer 1");
         compare(App.profile.gpa6Buttons.fields[0].choices.length, 2);
         compare(App.profile.gpa6Buttons.fields[0].selected, 1);
         let save = findChild(page, "saveButton");
@@ -416,6 +426,10 @@ TestCase {
         compare(Fixture.gpa6Actions(0, "m4")[0].target.type, "layer_hold");
         compare(Fixture.gpa6Actions(0, "m4")[0].target.layer_id, 1);
         compare(Fixture.gpa6Actions(1, "a")[0].target.id, "y");
+        compare(source.description, "1 override · M4");
+        choose(page, "gpa6Source", 1);
+        compare(source.model[17], "M4 → Hold Shift layer 1");
+        verify(!App.profile.dirty);
         verify(!save.enabled);
         compare(Fixture.gpa6SaveCount(), 0);
         mouseClick(findChild(page, "forceWriteCheckBox"));
@@ -434,6 +448,8 @@ TestCase {
         choose(page, "gpa6Activator", 2); // Long press
         choose(page, "gpa6Target", 4); // Turbo
         choose(page, "gpa6FieldChoice0", 1); // B
+        const source = findChild(page, "gpa6Source");
+        compare(source.model[0], "A · Long press → Turbo B");
         let interval = findChild(page, "gpa6FieldValue1");
         interval.value = 170;
         interval.valueModified();
@@ -456,7 +472,10 @@ TestCase {
         findChild(page, "gpa6RemoveAction").clicked();
         compare(App.profile.gpa6Buttons.actionNames.length, 0);
         verify(App.profile.gpa6Buttons.bindingState.indexOf("Empty override") >= 0);
+        compare(source.model[0], "A → No actions");
         findChild(page, "gpa6ResetButton").clicked();
+        compare(source.model[0], "A");
+        compare(source.description, "");
         compare(App.profile.gpa6Buttons.bindingState, "No override in this layer.");
     }
 }

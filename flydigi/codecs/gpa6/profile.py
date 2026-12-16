@@ -483,6 +483,12 @@ class MappingConfig:
         result[24] += len(new_ids)
         self.blob[:] = layout.pack(result)
 
+    def button_overrides(self, *, layer=0):
+        """Decode one layer in one pass, including explicit empty overrides."""
+        names = {value: key for key, value in BUTTONS.items()}
+        return {names[entry.source]: decode_activators(entry.actions)
+                for entry in layout.parse(self.blob).layer(layer).entries}
+
     def activators(self, source, *, layer=0):
         """Explicit activators, or None when the source has no override.
 

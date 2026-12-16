@@ -112,6 +112,12 @@ Vader recording and vibration tests used simulated Linux input and output.
 
 ### Button actions, Shift and zones
 
+In **Buttons**, the summary under **Button** lists every override in the
+selected layer, including saved mappings and pending edits. Open the list
+to see each output or action count. A plain button name uses the layer's
+default. **No actions** means an empty override is still present. Choose
+**Reset this button** to remove it.
+
 On **Vader 5 Pro 7.2.2.8** and **Apex 6 and Pro 9.0.8.6**, long
 press takes 300 ms regardless of the stored value. For each button in a
 layer, use at most one Toggle and one of each timed action. Two Toggles can
