@@ -35,13 +35,13 @@ operation. See the [replay results](https://github.com/mkaliaha/openflydigi/issu
 
 ### Quick profile switching
 
-**Back up before trying a change.** Save affects the running slot. The
-desktop checks that the controller and slot still match the open editor.
+**Back up before trying a change.** Save affects the running slot. Before
+saving, the desktop checks that the controller and slot still match the open editor.
 
 | Family | What a slot change does | How to protect edits |
 |---|---|---|
 | [Apex 5 and legacy Vader](docs/guides/controllers.md#apex-5-device-settings) | Reading another slot can activate it and discard unsaved changes. On Apex 5 even a lighting read can change slots. | Apply the edits you want from both editors, then save. Save commits mapping, macros and lighting together. Reload to follow a switch on the pad, or switch back to keep editing. |
-| [Apex 6, Pro and GPA6 Vader](docs/guides/controllers.md#apex-6-and-vader-5-pro-in-the-desktop-app) | A switch can persist an applied change without Save. A Pro on 9.0.6.8 retained a mapping after switching slots and restarting the pad and receiver. | The desktop backs up the outgoing profile before switching. A shortcut on the pad bypasses that backup. To undo a trial, restore the original profile to its slot. |
+| [Apex 6, Pro and GPA6 Vader](docs/guides/controllers.md#apex-6-and-vader-5-pro-in-the-desktop-app) | A switch can persist an applied change without Save. A Pro on 9.0.6.8 retained a mapping after switching slots and restarting the pad and receiver. | The desktop warns before discarding drafts. Switching creates no backup. To undo a trial, restore a manual backup to the original slot. |
 
 With no pending edits, the GPA6 editor follows the running slot. A draft
 stays tied to its original slot. Use **Check again** after switching back. If a

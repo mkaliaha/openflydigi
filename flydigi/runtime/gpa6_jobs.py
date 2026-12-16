@@ -253,6 +253,10 @@ def dispatch(request: Gpa6Request, session: Session) -> Result:
         verified = pad.write_editor(op, check_cancelled=session.check_cancelled,
                                     cancelled=session.cancelled, dispatched=session.dispatched)
         return Profile(verified.freeze())
+    if isinstance(op, Switch):
+        verified = pad.switch(op.destination, expected_config=op.baseline,
+                              check_cancelled=session.check, dispatched=session.dispatched)
+        return Profile(verified.freeze())
     publish = session.publish_recovery
     if not callable(publish):
         raise ValueError("A recovery backup is required before writing")
@@ -260,10 +264,6 @@ def dispatch(request: Gpa6Request, session: Session) -> Result:
         assert session.dispatched is not None
         return reset_and_read(pad, op, publish_recovery=publish, check_cancelled=session.check,
                               dispatched=session.dispatched)
-    if isinstance(op, Switch):
-        verified = pad.switch(op.destination, expected_config=op.baseline, publish_recovery=publish,
-                              check_cancelled=session.check, dispatched=session.dispatched)
-        return Profile(verified.freeze())
     if op.entry is not None:
         Catalog(driver).require_entry(op.entry, op.review.package)
     if op.review.plan.save:

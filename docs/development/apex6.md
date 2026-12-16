@@ -125,6 +125,11 @@ unused data cannot be restored through the supported commands. Other motor
 records and the rest of RAM 6 remain unchanged. This does not widen A4 writes
 to RAM 6 and does not change area-1 streaming cleanup.
 
+With unchanged mapping bytes, replacing a scene or adjusting travel or
+frequency takes one area-0 write per changed trigger. Each command replaces
+the whole record. If the mapping also changes, the planner disables the
+affected trigger before uploading the mapping and then sets the new scene.
+
 `codecs.gpa6.feedback.HapticConfig` composes the existing `codecs.gpa6.profile.MappingConfig`
 with lossless motor data. `vibration`/`set_vibration` and
 `trigger_scene`/`set_trigger_scene` provide reusable backend controls.

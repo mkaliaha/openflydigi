@@ -13,6 +13,7 @@ from ..codecs.gpa6 import inspection, rules
 from ..codecs.gpa6.blocks import RAM_BLOCKS, global_config, mapping_header
 from ..domain import builds
 from ..domain.devices import Driver, Operation, valid_uid
+from ..domain.gpa6_profile import Snapshot
 from . import bus
 from .targets import verified_target
 
@@ -130,7 +131,8 @@ class Connection:
 
 def read(ctrl: Any, *, expected_uid: str | None, driver: Driver,
          recheck_info: bool = True, operation: Operation | None = None,
-         connection: Connection | None = None, refresh_build: bool = False) -> Capture:
+         connection: Connection | None = None, refresh_build: bool = False,
+         switch_review: Snapshot | None = None) -> Capture:
     if driver is Driver.VADER5 and expected_uid is None:
         raise identity.WrongDevice("Expected the selected Vader 5 Pro UUID")
     if operation is not None and (expected_uid is None or not valid_uid(expected_uid, driver)):
@@ -142,7 +144,8 @@ def read(ctrl: Any, *, expected_uid: str | None, driver: Driver,
             verified_target(ctrl, reader.found, reader.uid, driver=driver, expected_uid=expected_uid,
                             operation=operation, versions=reader.versions)
         model = "vader5" if driver is Driver.VADER5 else "apex6"
-        capture = _read_snapshot(reader, f"openflydigi.{model}.snapshot.v1", recheck_info, connection)
+        outgoing = switch_review if connection is not None and operation is Operation.SWITCH else None
+        capture = _read_snapshot(reader, f"openflydigi.{model}.snapshot.v1", recheck_info, connection, outgoing)
         if driver is Driver.VADER5 and any(not block["length"] for block in capture["blocks"].values()):
             raise gpa6.ProtocolError("empty Vader 5 Pro configuration block")
         capture["mock"] = bus.is_mock(getattr(ctrl, "path", ""))
@@ -166,7 +169,8 @@ def read_domains(protocol: gpa6.Protocol, domains: tuple[int, ...], *,
     return slot, blocks
 
 
-def _read_snapshot(reader: Reader, schema: str, recheck_info: bool, connection: Connection | None = None) -> Capture:
+def _read_snapshot(reader: Reader, schema: str, recheck_info: bool, connection: Connection | None,
+                   outgoing: Snapshot | None) -> Capture:
     protocol, uid, found, versions = reader
     info = found["info"]
     build = rules.from_info(info)
@@ -174,7 +178,19 @@ def _read_snapshot(reader: Reader, schema: str, recheck_info: bool, connection: 
     # A3 to avoid the firmware's delay for two consecutive identical reads.
     fingerprints = {ram: protocol.ram_info(ram) for ram in RAM_BLOCKS} if connection is not None else None
     state = protocol.config_state()
-    _, data_by_ram = read_domains(protocol, tuple(RAM_BLOCKS), expected_slot=state[0], fingerprints=fingerprints)
+    if outgoing is None:
+        _, data_by_ram = read_domains(protocol, tuple(RAM_BLOCKS), expected_slot=state[0], fingerprints=fingerprints)
+    else:
+        # Reuse only the verified outgoing bytes. A1 follows the four
+        # queries so a physical slot change during the sweep stops selection.
+        assert fingerprints is not None
+        if outgoing.slot != state[0] or any(fp[0] != state[0] for fp in fingerprints.values()):
+            raise gpa6.ReloadRequired("Active slot changed before switch")
+        data_by_ram = outgoing.blocks()
+        expected = {ram: (state[0], len(data), zlib.crc32(data)) for ram, data in data_by_ram.items()}
+        if (fingerprints != expected or not outgoing.matches_active_state(
+                state, mapping_crc=build.verify_mapping_crc, global_crc=build.verify_global_crc)):
+            raise gpa6.ReloadRequired("Configuration changed before switch")
     blocks: dict[str, dict[str, Any]] = {}
     for ram_id, name in RAM_BLOCKS.items():
         data = data_by_ram[ram_id]
@@ -193,8 +209,9 @@ def _read_snapshot(reader: Reader, schema: str, recheck_info: bool, connection: 
                 except gpa6.ProtocolError:
                     pass
         blocks[name] = block
-    if protocol.config_state() != state or (connection is None and protocol.versions() != versions):
-        raise gpa6.ReloadRequired("configuration state/versions changed during snapshot")
+    if outgoing is None:
+        if protocol.config_state() != state or (connection is None and protocol.versions() != versions):
+            raise gpa6.ReloadRequired("configuration state/versions changed during snapshot")
     # Finish with the UUID so a fresh command 1 after the recovery backup
     # doesn't incur the GPA6 transport's 100 ms repeat delay.
     if connection is not None:

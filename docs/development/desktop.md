@@ -68,10 +68,9 @@ Reconnect and Reload read the running profile without selecting another slot.
 | Slot selection, Save or rollback is uncertain | Block writes until an explicit Reload succeeds. Do not retry the operation or automatically switch back. |
 
 Only deliberate slot selection can send A2. Ask for confirmation only
-when the switch would discard an unapplied draft. Verify a
-[recovery copy](../guides/controllers.md#gpa6-recovery-files) before
-leaving the outgoing profile. Recheck the slot, controller and full
-configuration after publishing the copy, then verify the destination.
+when the switch would discard an unapplied draft. The desktop skips
+outgoing reads and recovery files. It [checks the destination](gpa6-session.md#what-a-write-can-change)
+before replacing the drafts.
 
 ### Apex 6 and Apex 6 Pro
 

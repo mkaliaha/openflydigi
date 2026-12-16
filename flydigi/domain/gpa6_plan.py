@@ -53,8 +53,10 @@ def plan_blocks(before: Snapshot, wanted: Snapshot, *, triggers: Triggers | None
         if src["record"] == dst["record"]:
             continue
         if triggers is Triggers.HAPTIC:
-            # Only quiesce changed haptic scenes. A remap during staging
-            # can prevent rollback, leaving an untouched side disabled.
+            # One area-0 command replaces a complete scene record. Keep the
+            # off step for mode transitions and changes spanning a remap.
+            if src["mode"] == dst["mode"] == 1 and old[5] == new[5]:
+                continue
             motor(side, 0)
         elif triggers is Triggers.VIBRATION:
             for entry in (src, dst):

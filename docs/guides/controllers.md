@@ -51,9 +51,9 @@ profile, use **Back up from pad** before editing.
   then click **Apply** beside it or press **Enter**. Clicking away leaves
   the controller unchanged. These controls don't create recovery files.
 - **Switching in the app** asks only if the switch would discard edits.
-  The app verifies a backup of the outgoing profile first.
-  **Switching on the pad** skips that backup. Either way, switching can
-  save pending changes on the pad. The Controller page checks
+  Cancel to keep editing. Switching in the app or on the pad can save
+  changes already applied to the controller. Neither creates a backup.
+  The Controller page checks
   the active slot every two seconds while visible. With no pending edits,
   the editor follows the new profile and its lighting. Changes within the
   same slot may require **Reload from pad**.
@@ -140,18 +140,17 @@ leave a button held. Remove the extra Toggle before changing the target.
 
 ### GPA6 recovery files
 
-The app verifies a recovery copy before a profile switch, a restore or
-a factory reset. If verification fails,
+The app verifies a recovery copy before a restore or factory reset. If verification fails,
 it stops before sending changes. Keep these files private because they
 contain the controller ID. Paths below are relative to
 `$XDG_DATA_HOME/openflydigi`, normally `~/.local/share/openflydigi`.
 
-| Controller | Factory reset | Switch or restore |
+| Controller | Factory reset | Restore |
 |---|---|---|
-| Apex 6 or Pro | `apex6/recovery/` | `apex6/profiles/` (**Before switch** or **Before restore**) |
+| Apex 6 or Pro | `apex6/recovery/` | `apex6/profiles/` (**Before restore**) |
 | GPA6 Vader | `vader5/recovery/` | `vader5/recovery/` |
 
-Existing copies from earlier profile and lighting edits remain usable.
+Existing copies from earlier profile switches, profile edits and lighting edits remain usable.
 
 - **Profile only.** Import the JSON in **Profile library** or select the
   existing recovery entry. Restore to the intended slot.
@@ -319,8 +318,8 @@ whole profile from loading even if the previous mapping still plays.
   again, then remap the buttons, choose **Reset this button** for each
   one, or restore a known-good backup for that slot.
 
-These shortcuts have only been tested in emulation. The app still requires
-a restorable backup before writing or switching profiles.
+These shortcuts have only been tested in emulation. Keep a manual backup
+if you want to undo the changes after switching profiles.
 
 ## Turbo button shortcuts on Apex 5 and Vader 5 Pro
 

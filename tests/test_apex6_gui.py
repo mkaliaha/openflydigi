@@ -747,12 +747,14 @@ class VaderGpa6Tests(MockBusTests):
                     until(lambda: not editor.busy)
                 self.assertIn("slot changed", self.owner.message)
                 self.assertEqual(editor.slot, 0)
-                self.assertTrue(self.owner.reloadRequired and self.owner.verifyRequired and self.owner.canReload)
+                self.assertTrue(self.owner.reloadRequired and self.owner.canReload)
+                self.assertEqual(self.owner.verifyRequired, action == "backup")
                 self.assertFalse(editor.editable)
                 self.assertTrue(editor.gpa6.macros.draftDirty)
                 self.assertEqual(editor.gpa6.macros.name, "Draft")
                 self.assertFalse(self.output.exists())
-                self.assertFalse({0xa0, 0xa2, 0xa4, 0xa7, 0x53}.intersection(cmd for cmd, _ in self.vader.history))
+                self.assertEqual([cmd for cmd, _ in self.vader.history if cmd in (0xa0, 0xa2, 0xa4, 0xa7, 0x53)],
+                                 [0xa2] if action == "switch" else [])
 
     def test_late_replies_and_file_dialogs_cannot_retarget_edits(self):
         self.open_editor()
@@ -3901,51 +3903,43 @@ class FoundationTests(unittest.TestCase):
         self.assertTrue(lights.dirty)
         self.assertEqual(lights.effect, 2)
 
-    def test_explicit_switch_backs_up_live_profile_and_only_then_replaces_drafts(self):
+    def test_explicit_switch_replaces_drafts_on_success_without_touching_the_library(self):
         profile, lights = self.app.profile, self.app.lighting
         profile.gpa6Buttons.addAction()
         lights.effect = 2
-        before = profile.reviewedSnapshot
+        nav = self.app.navigation
         library = apex_library.Library()
-        with patch.object(apex_library.Library, "publish_recovery", side_effect=OSError("disk full")):
-            profile.select(2)
-            until(lambda: not profile.writing)
-        self.assertIn("disk full", self.errors[-1])
-        self.assertTrue(profile.dirty and lights.dirty and profile.canApply)
-        self.assertEqual(self.pad.slot, 0)
-        self.assertFalse(any(cmd == 0xa2 for cmd, _ in self.pad.history))
-        profile.select(2)
-        self.assertTrue(profile.dirty and lights.dirty and profile.writing)
-        self.assertFalse(profile.canApply or lights.canWrite)
-        until(lambda: profile.cfgId == 2 and profile.canApply and lights.canWrite)
-        entry, = library.list()
-        self.assertTrue(entry["full_backup"])
-        full = apex_library.load_recovery(library.path(entry["id"]))
-        self.assertTrue(full.contents.same_baseline(before))
-        backup = library.get(entry["id"]).freeze()
-        self.assertIsNone(backup.slot)  # Portable packages have provenance but no live destination.
-        self.assertEqual(backup.source()["slot"], before.slot)
-        self.assertNotIn(1, backup.blocks())
-        self.assertEqual(before.block(1)[1], before.slot)
-        portable = replace(before, values=tuple(pair for pair in before.values if pair[0] != 1))
-        self.assertTrue(portable.same_baseline(replace(backup, slot=before.slot)))
+        with patch.object(apex_library.Library, "publish_recovery", side_effect=OSError("disk full")) as publish:
+            review = nav.requestProfile(2)
+            self.assertTrue(review and nav.requiresConfirmation)
+            nav.cancel(review)
+            self.assertTrue(profile.dirty and lights.dirty and profile.canApply)
+            self.assertFalse(any(cmd == 0xa2 for cmd, _ in self.pad.history))
+            nav.proceed(nav.requestProfile(2))
+            self.assertTrue(profile.dirty and lights.dirty and profile.writing)
+            self.assertFalse(profile.canApply or lights.canWrite)
+            until(lambda: profile.cfgId == 2 and profile.canApply and lights.canWrite)
+        publish.assert_not_called()
+        self.assertFalse(self.errors or library.list())
         self.assertFalse(profile.dirty or lights.dirty)
         self.assertEqual([cmd for cmd, _ in self.pad.history if cmd == 0xa2], [0xa2])
 
-    def test_shortcut_before_confirmed_switch_keeps_edits_and_never_issues_a2(self):
+    def test_confirmed_switch_selects_absolute_destination_after_a_shortcut(self):
         profile, lights = self.app.profile, self.app.lighting
         profile.gpa6Buttons.addAction()
         lights.effect = 2
+        review = self.app.navigation.requestProfile(2)
+        self.assertTrue(review)
         self.pad.change_profile(1)
-        profile.select(2)
-        until(lambda: profile.reloadRequired)
-        self.assertEqual(self.pad.slot, 1)
-        self.assertTrue(profile.dirty and lights.dirty)
-        self.assertFalse(profile.canApply or lights.canWrite)
-        self.assertFalse(any(cmd == 0xa2 for cmd, _ in self.pad.history))
+        self.pad.history.clear()
+        self.app.navigation.proceed(review)
+        until(lambda: not profile.writing)
+        self.assertEqual(self.pad.slot, 2)
+        self.assertEqual(profile.cfgId, 2)
+        self.assertFalse(profile.dirty or lights.dirty)
+        self.assertTrue(profile.canApply and lights.canWrite)
+        self.assertEqual([data for cmd, data in self.pad.history if cmd == 0xa2], [b"\x02"])
         self.assertFalse(apex_library.Library().list())
-        self.app.reload()
-        until(lambda: profile.cfgId == 1 and profile.canApply and lights.canWrite)
 
     def test_discarding_last_draft_restores_automatic_follow(self):
         profile, lights = self.app.profile, self.app.lighting

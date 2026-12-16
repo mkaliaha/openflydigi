@@ -269,9 +269,12 @@ def _reviewed_edits(chip, *, switch_task, save_task, global_key):
     lighting = blocks.encode_lighting({"base": {"mode": 4, "config": {"brightness": 27, "speed": 36}},
                                        "vibration": False})
     upload = [(0xa4, 0)] + [(0xa4, 1) for _ in range(0, len(lighting), gpa6.RAM_CHUNK_SIZE)]
-    for action in ("profile", "lighting", "switch", "staging"):
+    for action in ("profile", "lighting", "switch", "staging", "desktop staging"):
         p = chip.boot()
-        pad = driver(chip, p.uid())
+        uid = p.uid()
+        desktop = action == "desktop staging"
+        connection = Connection(chip, driver.driver, uid) if desktop or action == "switch" else None
+        pad = driver(chip, uid, connection=connection)
         before = pad.read().freeze()
         original = _read(p)
         assert before.slot == 0 and original[4] != lighting
@@ -281,7 +284,7 @@ def _reviewed_edits(chip, *, switch_task, save_task, global_key):
         copies = []
         commands = []
         send = chip.send
-        late = action == "staging"
+        late = desktop or action == "staging"
 
         def intervene():
             p.set_global(20, revised[6:7])  # Quick Switch on another client.
@@ -293,7 +296,7 @@ def _reviewed_edits(chip, *, switch_task, save_task, global_key):
                 commands.append((command, report[5]))
             reply = send(report, **kwargs)
             if command == 0xa2:
-                # The driver polls A1 after the firmware has queued A2.
+                # The firmware queues selection before the driver can confirm the slot.
                 chip.call(switch_task)
                 if isinstance(chip, Firmware):
                     assert chip.activate() == [0]
@@ -311,7 +314,7 @@ def _reviewed_edits(chip, *, switch_task, save_task, global_key):
                 edit = EditorWrite(review, review, lighting=False, save=True)
             else:
                 edit = EditorWrite.for_lighting(review, lighting, save=True)
-            return pad.write_editor(edit, publish_recovery=copies.append)
+            return pad.write_editor(edit, publish_recovery=None if desktop else copies.append)
 
         with patch.object(chip, "store", _Storage(chip.store)), patch.object(chip, "send", dispatch):
             if not late:
@@ -324,8 +327,11 @@ def _reviewed_edits(chip, *, switch_task, save_task, global_key):
             else:
                 raise AssertionError(f"{driver.__name__} accepted stale RAM 1 during {action}")
             assert not late
-            if action == "staging":
-                assert len(copies) == 1 and copies[0].freeze().same_baseline(before)
+            if desktop or action == "staging":
+                if desktop:
+                    assert not copies
+                else:
+                    assert len(copies) == 1 and copies[0].freeze().same_baseline(before)
                 assert commands == upload + [(0xa0, 20), (0xa4, 3)]
             else:
                 assert not copies and commands == [(0xa0, 20)]
@@ -339,7 +345,10 @@ def _reviewed_edits(chip, *, switch_task, save_task, global_key):
             fresh = pad.read().freeze()
             assert fresh.blocks() == expected and not fresh.same_baseline(before)
             result = submit(fresh).freeze()
-            assert len(copies) == 1 and copies[0].freeze().same_baseline(fresh)
+            if desktop:
+                assert not copies
+            else:
+                assert len(copies) == 1 and copies[0].freeze().same_baseline(fresh)
             if action == "switch":
                 assert commands == [(0xa2, 1)] and result.slot == 1
             else:
@@ -349,8 +358,42 @@ def _reviewed_edits(chip, *, switch_task, save_task, global_key):
                 chip.call(save_task)
             assert global_key in chip.store.writes and chip.store[global_key] == expected[1][2:]
             assert result.blocks() == _read(p)
-    print(driver.__name__, "stale A0 blocked Save, lighting Save and A2. Late A0 aborted A4.",
+    print(driver.__name__, "stale A0 blocked Save, lighting Save and a backed-up switch. Late A0 aborted A4.",
           "Only fresh reviews reached storage.")
+
+
+def _desktop_switch(chip, switch_task):
+    """Confirm queued activation with A3 and compare every returned byte with firmware RAM."""
+    protocol = chip.boot()
+    pad_type = Apex6 if isinstance(chip, ApexProfiles) else Gpa6Vader5
+    uid = protocol.uid()
+    pad = pad_type(chip, uid, connection=Connection(chip, pad_type.driver, uid))
+    before = pad.read().freeze()
+    send = chip.send
+    for delayed in (False, True):
+        destination = 1 - before.slot
+        # A change made independently of the desktop must appear in the new review.
+        protocol.set_global(20, bytes([before.block(1)[6] ^ 1]))
+        history = []
+
+        def dispatch(report, **kwargs):
+            history.append((report[3], report[5], report[6]))
+            reply = send(report, **kwargs)
+            if len(history) == (2 if delayed else 1):
+                chip.call(switch_task)
+                if isinstance(chip, Firmware):
+                    assert chip.activate() == [0]
+            return reply
+
+        with patch.object(chip, "send", dispatch):
+            result = pad.switch(destination, expected_config=before).freeze()
+        assert history[0][:2] == (0xa2, destination)
+        assert all(cmd == 0xa3 for cmd, _, _ in history[1:])
+        assert [ram for _, op, ram in history[1:] if op == 1] == [1] * int(delayed) + [1, 4, 5, 6]
+        assert result.slot == destination and result.blocks() == _read(protocol)
+        assert result.block(1)[6] != before.block(1)[6]
+        before = result
+    print(pad_type.__name__, "one A2 and one query per block. A deferred switch retried only the first query.")
 
 
 def _desktop_saves(chip, save_task):
@@ -502,6 +545,7 @@ def _exercise(chip, *, switch_task, save_task, index_key, global_key, mapping_ke
     print(type(chip).__name__, "deferred A2, stale-slot A7, shared globals and slot-local storage passed")
     _reviewed_setting(chip, save_task=save_task)
     _reviewed_edits(chip, switch_task=switch_task, save_task=save_task, global_key=global_key)
+    _desktop_switch(chip, switch_task)
     saved = _desktop_saves(chip, save_task)
     assert chip.store[lighting_key(0)] == saved[4] and chip.store[mapping_key(0)] == saved[5]
 

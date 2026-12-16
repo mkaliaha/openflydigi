@@ -299,33 +299,39 @@ class Protocol:
             before = self.ram_info(ram_id)
             if expected is not None and before != expected:
                 raise ReloadRequired("RAM fingerprint changed before read")
-            slot, total, crc = before
-            if total > MAX_RAM_SIZE:
-                raise ProtocolError(f"RAM {ram_id} exceeds the {MAX_RAM_SIZE}-byte read limit")
-            data = bytearray()
+            return before[0], self.read_queried_ram(ram_id, before, recheck=True)
 
-            def payload_size(p):
-                if len(p) < 8 or p[7] > RAM_CHUNK_SIZE:
-                    raise ProtocolError("invalid RAM chunk header/size")
-                return 8 + p[7]
+    def read_queried_ram(self, ram_id, fingerprint, *, cached=None, recheck=False):
+        """Consume a fresh A3 query under the caller's claim. Fetch only changed bytes."""
+        slot, total, crc = fingerprint
+        if total > MAX_RAM_SIZE:
+            raise ProtocolError(f"RAM {ram_id} exceeds the {MAX_RAM_SIZE}-byte read limit")
+        if cached is not None and len(cached) == total and zlib.crc32(cached) == crc:
+            return cached
+        data = bytearray()
 
-            for index in range((total + RAM_CHUNK_SIZE - 1) // RAM_CHUNK_SIZE):
-                count = min(RAM_CHUNK_SIZE, total - len(data))
-                p = self._ask_ram(payload_size, bytes((0, ram_id, index, RAM_CHUNK_SIZE)))
-                if p[:3] != bytes((0, 0, ram_id)) or p[3] > 3 or p[6] != index:
-                    raise ProtocolError("RAM chunk status, ID, slot or index mismatch")
-                if struct.unpack_from("<BH", p, 3) != (slot, total):
-                    raise ReloadRequired("RAM slot or length changed during read")
-                # The web reader trims the final chunk to totalLen. Accept
-                # either its meaningful size or a full padded final chunk.
-                if p[7] not in (count, RAM_CHUNK_SIZE):
-                    raise ProtocolError("RAM chunk length mismatch")
-                data.extend(p[8:8 + count])
-            if self.ram_info(ram_id) != before:
-                raise ReloadRequired("RAM fingerprint changed during read")
-            if zlib.crc32(data) != crc:
-                raise ProtocolError(f"RAM {ram_id} CRC32 mismatch")
-            return slot, bytes(data)
+        def payload_size(p):
+            if len(p) < 8 or p[7] > RAM_CHUNK_SIZE:
+                raise ProtocolError("invalid RAM chunk header/size")
+            return 8 + p[7]
+
+        for index in range((total + RAM_CHUNK_SIZE - 1) // RAM_CHUNK_SIZE):
+            count = min(RAM_CHUNK_SIZE, total - len(data))
+            p = self._ask_ram(payload_size, bytes((0, ram_id, index, RAM_CHUNK_SIZE)))
+            if p[:3] != bytes((0, 0, ram_id)) or p[3] > 3 or p[6] != index:
+                raise ProtocolError("RAM chunk status, ID, slot or index mismatch")
+            if struct.unpack_from("<BH", p, 3) != (slot, total):
+                raise ReloadRequired("RAM slot or length changed during read")
+            # The web reader trims the final chunk to totalLen. Accept
+            # either its meaningful size or a full padded final chunk.
+            if p[7] not in (count, RAM_CHUNK_SIZE):
+                raise ProtocolError("RAM chunk length mismatch")
+            data.extend(p[8:8 + count])
+        if recheck and self.ram_info(ram_id) != fingerprint:
+            raise ReloadRequired("RAM fingerprint changed during read")
+        if zlib.crc32(data) != crc:
+            raise ProtocolError(f"RAM {ram_id} CRC32 mismatch")
+        return bytes(data)
 
     def motor_map(self):
         """Native restore read (RVA 222dc0): A1, then 20-byte RAM 6 chunks.
@@ -399,9 +405,17 @@ class Protocol:
             raise ReloadRequired("configuration changed before write")
         self.check_destination()
 
-    def check_commit(self, ram_id, expected):
-        """A4 editors may recheck the original RAM before the final dispatch."""
-        return self.check_destination("before commit")
+    def check_commit(self, ram_id, expected, previous_mapping, *, reviewed):
+        """Check the active slot and mapping unless the caller verified staged RAM."""
+        state = self.check_destination("before commit")
+        if not reviewed:
+            state = state or self.config_state()
+            if state[0] != expected[0]:
+                raise ReloadRequired("active profile changed before commit")
+            check_mapping_crc(state, previous_mapping, "before commit")
+
+    def check_trigger(self):
+        self.check_destination()
 
     def verify_written(self, ram_id, data, expected):
         if self.read_ram(ram_id, expected=expected) != data:
@@ -422,6 +436,11 @@ class Protocol:
         A2 may acknowledge before the change. On Vader the echoed index is
         the destination but the checksums still describe the outgoing state.
         """
+        ack, _ = self._select_and_confirm(slot, previous)
+        return ack
+
+    def _select_and_confirm(self, slot, previous, *, first_ram=None):
+        """Confirm A2 with the first requested A3 block, or with A1 for a standalone switch."""
         if type(slot) is not int or not 0 <= slot <= 3:
             raise ValueError("profile slot must be 0..3")
         with self.ctrl.claim():
@@ -430,18 +449,25 @@ class Protocol:
             ack = self.ask(0xa2, 11, bytes([slot]))
             if ack[0] != slot:
                 raise ProtocolError("profile selection acknowledgment mismatch")
-            # Wait through the old slot or a missed A1, but fail immediately
+            # Wait through the old slot or a missed reply, but fail immediately
             # on a different physical selection. Never replay A2.
             for attempt in range(3):
-                time.sleep(0.100)
-                try:
-                    actual = self.slot()
-                except ReplyTimeout:
-                    if attempt == 2:
-                        raise
-                    continue
+                if first_ram is None or attempt:
+                    time.sleep(0.100)
+                if first_ram is not None:
+                    # A3 already retries unanswered reads in _ask_ram.
+                    fingerprint = self.ram_info(first_ram)
+                    actual = fingerprint[0]
+                else:
+                    fingerprint = None
+                    try:
+                        actual = self.slot()
+                    except ReplyTimeout:
+                        if attempt == 2:
+                            raise
+                        continue
                 if actual == slot:
-                    return struct.unpack("<B5H", ack)
+                    return struct.unpack("<B5H", ack), fingerprint
                 if actual != previous:
                     break
             raise ProtocolError("profile selection read-back mismatch")
@@ -470,7 +496,7 @@ class Protocol:
         offsets, unlike A3's chunk indices. Only recovered configuration
         domains are writable. Firmware and motor RAM are never accepted here.
         A caller providing before_commit performs its own staged check.
-        Otherwise use A1 for both the slot and the old wrapped XMUL CRC.
+        Otherwise check_commit verifies the slot and the old mapping.
         A4 edits can persist across power cycles even without explicit A7 save.
         """
         data = bytes(data)
@@ -510,12 +536,7 @@ class Protocol:
                         raise ProtocolError("A4 chunk offset mismatch")
                 if before_commit is not None:
                     before_commit()
-                state = self.check_commit(ram_id, expected)
-                if before_commit is None:
-                    state = state or self.config_state()
-                    if state[0] != slot:
-                        raise ReloadRequired("active profile changed before commit")
-                    check_mapping_crc(state, previous_mapping, "before commit")
+                self.check_commit(ram_id, expected, previous_mapping, reviewed=before_commit is not None)
                 self.check_dispatch()
                 if exchange(bytes([2]) + struct.pack("<HI", len(data), crc)) != (len(data), crc):
                     raise ProtocolError("A4 commit length/CRC mismatch")
@@ -555,7 +576,7 @@ class Protocol:
                 or type(mode) is not int or mode not in (0, 1, 2)
                 or len(params) != (0, 10, 3)[mode]):
             raise ValueError("invalid persistent trigger configuration")
-        self.check_destination()
+        self.check_trigger()
         self.check_dispatch()
         status = self.ask(0x53, 1, bytes((0, target, mode)) + bytes(params))[0]
         if status:
