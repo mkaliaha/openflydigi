@@ -56,7 +56,7 @@ jobs:
     needs: paths
     if: needs.paths.outputs.suites != '[]'
     runs-on: ubuntu-latest
-    container: python:3.9-slim
+    container: public.ecr.aws/docker/library/python:3.9-slim
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
