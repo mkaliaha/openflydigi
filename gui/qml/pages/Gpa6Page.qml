@@ -167,16 +167,17 @@ Kirigami.ScrollablePage {
                 : root.controller.busy ? "Working…" : root.controller.message
         }
 
-        // Live controls own Stop even while recording locks the editor.
+        // The vibration test and the macro recorder each keep Stop available
+        // while the controller locks their editing controls.
         Loader {
             Layout.fillWidth: true
             active: root.controller.active && root.controller.loaded && !root.controller.restoring
-                    && (root.sectionId === "macros" || root.sectionId === "vibration")
+                    && root.sectionId === "vibration"
             visible: active
             enabled: root.controller.busy || !writeActions.numberInput?.invalid
             sourceComponent: Gpa6Feature {
                 controller: root.controller
-                sectionId: root.sectionId === "macros" ? "record" : "vibrationTest"
+                sectionId: "vibrationTest"
             }
         }
         Loader {
@@ -189,8 +190,9 @@ Kirigami.ScrollablePage {
             visible: active && (!root.lighting || root.controller.loaded)
             // Slots and controller-wide settings have independent gates.
             // A profile write can leave editing open for the next draft.
-            enabled: root.overview || root.settings || (root.controller.editable
-                     && (!root.lighting || !root.controller.refreshing))
+            enabled: root.overview || root.settings
+                     || (root.sectionId === "macros" && root.controller.live.running === "record")
+                     || (root.controller.editable && (!root.lighting || !root.controller.refreshing))
             sourceComponent: Gpa6Feature {
                 controller: root.controller
                 sectionId: root.sectionId

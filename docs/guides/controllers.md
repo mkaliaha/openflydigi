@@ -95,10 +95,12 @@ firmware. **Tilt to stick** uses the firmware default until you select
 **Choose buttons**. Assign at least one button or restore the default
 to activate tilt.
 
-**Macros → Record a macro** uses the selected Linux gamepad. Choose a free
-**New macro ID**, select **Start recording** and wait for **Stop** before
-playing the sequence. A detected controller or slot change discards the
-capture. Review the draft, choose **Update macro** and assign it to a button.
+On **Macros**, select the layer. The app suggests a free **New macro ID**.
+Choose **Record a macro → Start recording** and wait for **Stop** before
+playing the sequence on the selected Linux gamepad. A detected controller
+or slot change discards the capture. After recording, the sequence opens
+in the [macro editor](apex6.md#macros). Review the steps, choose **Update
+macro** and assign it to a button in that layer.
 
 **Vibration → Test vibration for 10 seconds** uses the settings on the pad.
 Hold either trigger past 20% for rumble. Release both to stop the motors

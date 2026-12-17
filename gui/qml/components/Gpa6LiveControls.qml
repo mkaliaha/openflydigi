@@ -10,8 +10,7 @@ import org.kde.kirigami as Kirigami
 import org.kde.kirigamiaddons.formcard as FormCard
 import OpenFlydigi
 
-// The live action sits outside the editor so Stop stays available while
-// the worker holds the selected controller for input or vibration.
+// Stop stays available while the worker holds the selected controller.
 ColumnLayout {
     id: root
     required property Gpa6Controller controller
@@ -24,6 +23,7 @@ ColumnLayout {
     readonly property bool available: controller.editable && !controller.busy && !controller.reloadRequired
         && !controller.restoring && !numberInput?.invalid && (!recorder || live.canRecord)
     property int owned: 0
+    signal recordingClosed()
 
     Component.onDestruction: {
         if (live) {
@@ -36,7 +36,7 @@ ColumnLayout {
         id: activate
         objectName: root.recorder ? "recordAction" : "gpa6VibrationAction"
         text: root.preparing ? "Cancel recording setup"
-            : root.recorder ? (root.running ? "Stop recording" : "Record a macro")
+            : root.recorder ? (root.running ? "Stop recording" : "Record a macro…")
                             : (root.running ? "Stop vibration test" : "Test vibration for 10 seconds")
         icon.name: root.running ? "media-playback-stop" : root.recorder ? "media-record" : "media-playback-start"
         enabled: root.running || root.available
@@ -59,16 +59,22 @@ ColumnLayout {
         }
     }
 
+    Controls.Button {
+        objectName: root.recorder ? "gpa6RecordMacro" : ""
+        visible: root.recorder
+        focusPolicy: Qt.TabFocus
+        action: activate
+    }
+
     FormCard.FormCard {
+        visible: !root.recorder
         FormCard.FormButtonDelegate {
-            objectName: root.recorder ? "gpa6RecordMacro" : "gpa6VibrationTest"
+            objectName: root.recorder ? "" : "gpa6VibrationTest"
             focusPolicy: Qt.TabFocus
             text: activate.text
             enabled: activate.enabled
             icon.name: activate.icon.name
-            description: root.preparing ? "Wait for Stop recording before pressing buttons."
-                : root.recorder ? "Record gamepad buttons, D-pad and trigger presses using the new macro ID."
-                : "Uses the settings on the pad. Hold either trigger past 20% to feel rumble. Release both to stop the motors."
+            description: "Uses the settings on the pad. Hold either trigger past 20% to feel rumble. Release both to stop the motors."
             onClicked: activate.trigger()
         }
     }
@@ -83,7 +89,9 @@ ColumnLayout {
         property int review: 0
         property string target: ""
         readonly property bool recording: root.recorder && root.running
+        showCloseButton: !recording
         onRecordingChanged: if (!recording) close()
+        onClosed: root.recordingClosed()
         onAboutToHide: {
             root.live.dismiss(review)
             review = 0
@@ -122,7 +130,7 @@ ColumnLayout {
                 ? "Preparing the selected gamepad. Wait for Stop before pressing buttons."
                 : recordDialog.recording
                 ? "Recording — play the sequence on the pad. Recording stops at 32 steps or after 30 seconds."
-                : "Record " + recordDialog.target + ". Record up to 32 steps, review them and choose Update macro."
+                : "Record " + recordDialog.target + ". Play up to 32 steps using buttons, the D-pad and triggers. You can edit the recording before adding it to the profile."
         }
     }
 }

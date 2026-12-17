@@ -48,10 +48,45 @@ TestCase {
         verify(!control.wheelEnabled);
     }
 
+    function openEditor(page, button) {
+        waitForRendering(page, 100);
+        const control = findChild(page, button);
+        verify(control.visible && control.enabled, button);
+        mouseClick(control);
+        const dialog = findChild(page, "gpa6MacroDialog");
+        tryCompare(dialog, "opened", true);
+        return dialog;
+    }
+
+    function finish(dialog, action) {
+        const button = findChild(dialog, action);
+        verify(button.enabled, action);
+        mouseClick(button);
+        tryCompare(dialog, "visible", false);
+    }
+
+    function selectStep(dialog, index) {
+        const list = findChild(dialog, "gpa6MacroStep");
+        const row = findChild(list, "gpa6MacroStep_" + index);
+        verify(row);
+        mouseClick(row);
+        compare(list.currentIndex, index);
+        compare(App.profile.gpa6Macros.step, index);
+    }
+
+    function deleteMacro(page, index) {
+        waitForRendering(page, 100);
+        mouseClick(findChild(page, "gpa6MacroDelete_" + index));
+        const dialog = findChild(page, "gpa6MacroDeleteDialog");
+        tryCompare(dialog, "opened", true);
+        findChild(dialog, "gpa6MacroConfirmDelete").trigger();
+        tryCompare(dialog, "visible", false);
+    }
+
     function test_author_edit_bind_apply_save_delete() {
         let page = createTemporaryObject(macros, suite);
         verify(page);
-        waitForRendering(page);
+        waitForRendering(page, 100);
         verify(!App.profile.dirty);
         let record = findChild(page, "recordAction");
         verify(record.visible && record.enabled);
@@ -59,26 +94,27 @@ TestCase {
         tryCompare(findChild(page, "recordDialog"), "opened", true);
         verify(!findChild(page, "macroKeyPicker"));
         findChild(page, "recordCancelAction").trigger();
+        tryCompare(findChild(page, "recordDialog"), "visible", false);
         verify(!findChild(page, "buildAction"));
-        findChild(page, "gpa6MacroCreate").clicked();
+        let dialog = openEditor(page, "gpa6MacroCreate");
         let editor = App.profile.gpa6Macros;
         compare(editor.macroId, 0);
         compare(editor.stepCount, 2);
-        let field = findChild(page, "gpa6MacroName");
+        let field = findChild(dialog, "gpa6MacroName");
         field.text = "Combo";
         field.textEdited();
-        choose(page, "gpa6MacroMode", 2);
-        number(page, "gpa6MacroInterval", 123);
-        choose(page, "gpa6FieldChoice0", 1); // Press B, release A is invalid.
-        verify(findChild(page, "gpa6MacroValidation").visible);
+        choose(dialog, "gpa6MacroMode", 2);
+        number(dialog, "gpa6MacroInterval", 123);
+        choose(dialog, "gpa6FieldChoice0", 1); // Press B, release A is invalid.
+        verify(findChild(dialog, "gpa6MacroValidation").visible);
         verify(!findChild(page, "saveButton").enabled);
-        verify(!findChild(page, "gpa6MacroCommit").enabled);
+        verify(!findChild(dialog, "gpa6MacroCommit").enabled);
         verify(!findChild(page, "gpa6MacroLayer").enabled);
-        choose(page, "gpa6MacroStep", 1);
-        choose(page, "gpa6FieldChoice0", 1);
-        number(page, "gpa6MacroDelay", 75);
+        selectStep(dialog, 1);
+        choose(dialog, "gpa6FieldChoice0", 1);
+        number(dialog, "gpa6MacroDelay", 75);
         compare(editor.validation, "");
-        findChild(page, "gpa6MacroCommit").clicked();
+        finish(dialog, "gpa6MacroCommit");
         verify(!editor.draftDirty);
         let binding = createTemporaryObject(buttons, suite);
         waitForRendering(binding);
@@ -100,7 +136,16 @@ TestCase {
         tryVerify(() => Fixture.gpa6SaveCount() === 1, 5000);
         tryCompare(App.profile, "writing", false, 5000);
         binding.destroy();
-        findChild(page, "gpa6MacroDelete").clicked();
+        wait(0);
+        waitForRendering(page, 100);
+        mouseClick(findChild(page, "gpa6MacroDelete_0"));
+        const confirmation = findChild(page, "gpa6MacroDeleteDialog");
+        tryCompare(confirmation, "opened", true);
+        compare(confirmation.selectedName, "Combo");
+        keyClick(Qt.Key_Escape);
+        tryCompare(confirmation, "visible", false);
+        compare(App.profile.gpa6Buttons.actionNames.length, 1);
+        deleteMacro(page, 0);
         compare(editor.macroId, -1);
         compare(App.profile.gpa6Buttons.actionNames.length, 0);
         findChild(page, "saveButton").clicked();
@@ -112,42 +157,44 @@ TestCase {
     function test_step_controls_layers_copy_and_discard() {
         let page = createTemporaryObject(macros, suite);
         verify(page);
-        waitForRendering(page);
+        waitForRendering(page, 100);
         choose(page, "gpa6MacroLayer", 2);
         findChild(page, "gpa6MacroCreateLayer").clicked();
         number(page, "gpa6MacroNewId", 7);
-        findChild(page, "gpa6MacroCreate").clicked();
+        let dialog = openEditor(page, "gpa6MacroCreate");
         let editor = App.profile.gpa6Macros;
         compare(editor.macroId, 7);
-        choose(page, "gpa6MacroTarget", 1); // Keyboard
-        number(page, "gpa6FieldValue0", 4);
-        number(page, "gpa6FieldValue1", 2);
-        choose(page, "gpa6MacroStep", 1);
-        choose(page, "gpa6MacroTarget", 1);
-        number(page, "gpa6FieldValue0", 4);
-        number(page, "gpa6FieldValue1", 2);
-        findChild(page, "gpa6MacroCommit").clicked();
+        choose(dialog, "gpa6MacroTarget", 1); // Keyboard
+        number(dialog, "gpa6FieldValue0", 4);
+        number(dialog, "gpa6FieldValue1", 2);
+        selectStep(dialog, 1);
+        choose(dialog, "gpa6MacroTarget", 1);
+        number(dialog, "gpa6FieldValue0", 4);
+        number(dialog, "gpa6FieldValue1", 2);
+        finish(dialog, "gpa6MacroCommit");
         number(page, "gpa6MacroNewId", 19);
-        findChild(page, "gpa6MacroCopy").clicked();
+        waitForRendering(page, 100);
+        mouseClick(findChild(page, "gpa6MacroCopy_0"));
         compare(editor.macroId, 19);
-        compare(findChild(page, "gpa6MacroPicker").currentText, editor.macroNames[1]);
+        compare(findChild(page, "gpa6MacroEdit_1").entry.macroId, 19);
+        dialog = openEditor(page, "gpa6MacroEdit_1");
         compare(editor.target, 1);
-        findChild(page, "gpa6MacroAddStep").clicked();
+        findChild(dialog, "gpa6MacroAddStep").clicked();
         compare(editor.stepCount, 3);
-        choose(page, "gpa6MacroEvent", 1);
-        findChild(page, "gpa6MacroMoveUp").clicked();
+        choose(dialog, "gpa6MacroEvent", 1);
+        findChild(dialog, "gpa6MacroMoveUp").clicked();
         compare(editor.step, 1);
-        compare(findChild(page, "gpa6MacroStep").currentText, editor.stepNames[1]);
-        findChild(page, "gpa6MacroMoveDown").clicked();
+        compare(findChild(dialog, "gpa6MacroStep").currentIndex, 1);
+        findChild(dialog, "gpa6MacroMoveDown").clicked();
         compare(editor.step, 2);
-        compare(findChild(page, "gpa6MacroStep").currentText, editor.stepNames[2]);
+        compare(findChild(dialog, "gpa6MacroStep").currentIndex, 2);
         verify(editor.validation !== "");
-        findChild(page, "gpa6MacroRemoveStep").clicked();
+        findChild(dialog, "gpa6MacroRemoveStep").clicked();
         compare(editor.stepCount, 2);
         compare(editor.draftDirty, false);
-        number(page, "gpa6MacroDelay", 99);
-        findChild(page, "gpa6MacroDiscard").clicked();
-        compare(findChild(page, "gpa6MacroDelay").value, 50);
+        number(dialog, "gpa6MacroDelay", 99);
+        finish(dialog, "gpa6MacroDiscard");
+        compare(findChild(dialog, "gpa6MacroDelay").value, 50);
         choose(page, "gpa6MacroLayer", 0);
         compare(editor.macroNames.length, 0);
         choose(page, "gpa6MacroLayer", 2);
@@ -157,21 +204,23 @@ TestCase {
 
     function test_free_id_follows_creations_copy_delete_and_layer() {
         const page = createTemporaryObject(macros, suite);
-        waitForRendering(page);
+        waitForRendering(page, 100);
         const picker = findChild(page, "gpa6MacroNewId");
         const editor = App.profile.gpa6Macros;
-        findChild(page, "gpa6MacroCreate").clicked();
+        let dialog = openEditor(page, "gpa6MacroCreate");
+        finish(dialog, "gpa6MacroCommit");
         compare(picker.value, 1);
         editor.create(1); // The next free ID can be consumed outside the picker.
         compare(picker.value, 2);
         number(page, "gpa6MacroNewId", 19);
         editor.current = 0;
         compare(picker.value, 19);
-        findChild(page, "gpa6MacroCopy").clicked();
+        waitForRendering(page, 100);
+        mouseClick(findChild(page, "gpa6MacroCopy_0"));
         compare(editor.macroId, 19);
         compare(picker.value, 2);
         editor.current = 0;
-        findChild(page, "gpa6MacroDelete").clicked();
+        deleteMacro(page, 0);
         compare(picker.value, 0);
         number(page, "gpa6MacroNewId", 42);
         choose(page, "gpa6MacroLayer", 1);
@@ -181,16 +230,11 @@ TestCase {
     function test_keyboard_wheel_and_bindings_survive_selection() {
         let page = createTemporaryObject(macros, suite);
         verify(page);
-        waitForRendering(page);
-        findChild(page, "gpa6MacroCreate").clicked();
-        choose(page, "gpa6MacroStep", 1);
-        waitForRendering(page);
-        wait(50); // The new definition expands the page before measuring it.
-        let spin = findChild(page, "gpa6MacroDelay");
-        let flickable = page.flickable;
-        let offset = spin.mapToItem(flickable.contentItem, 0, 0).y;
-        flickable.contentY = Math.max(0, offset - flickable.height / 2);
-        wait(50);
+        waitForRendering(page, 100);
+        App.profile.gpa6Macros.create(0);
+        const dialog = openEditor(page, "gpa6MacroEdit_0");
+        selectStep(dialog, 1);
+        let spin = findChild(dialog, "gpa6MacroDelay");
         mouseClick(spin.contentItem);
         keyClick(Qt.Key_A, Qt.ControlModifier);
         keyClick(Qt.Key_8);
@@ -201,45 +245,89 @@ TestCase {
         compare(spin.value, 0);
         App.profile.gpa6Macros.step = 1;
         compare(spin.value, 87);
-        const before = flickable.contentY;
-        const where = spin.mapToItem(flickable, spin.width / 2, spin.height / 2);
-        verify(where.y > 0 && where.y < flickable.height);
-        mouseWheel(flickable, where.x, where.y, 0, 120);
+        mouseWheel(spin, spin.width / 2, spin.height / 2, 0, 120);
         compare(App.profile.gpa6Macros.delay, 87);
-        tryVerify(() => flickable.contentY < before, 2000);
-        App.profile.gpa6Macros.discard();
+        finish(dialog, "gpa6MacroDiscard");
         compare(spin.value, 50);
+    }
+
+    function test_long_sequence_scroll_and_selection() {
+        const page = createTemporaryObject(macros, suite);
+        waitForRendering(page, 100);
+        const dialog = openEditor(page, "gpa6MacroCreate");
+        const editor = App.profile.gpa6Macros;
+        const list = findChild(dialog, "gpa6MacroStep");
+        for (let i = 0; i < 15; ++i) {
+            editor.addStep();
+            editor.addStep();
+            editor.stepEvent = 1;
+        }
+        tryCompare(list, "currentIndex", 31);
+        tryVerify(() => list.contentY > 0);
+        verify(!findChild(dialog, "gpa6MacroAddStep").enabled);
+        const before = list.contentY;
+        mouseWheel(list, list.width / 2, list.height / 2, 0, 120);
+        tryVerify(() => list.contentY < before);
+        compare(editor.step, 31);
+        list.forceActiveFocus();
+        keyClick(Qt.Key_Up);
+        compare(editor.step, 30);
+        finish(dialog, "gpa6MacroDiscard");
+        verify(findChild(page, "gpa6MacrosEmpty").visible);
+        verify(!App.profile.dirty);
+    }
+
+    function test_delete_review_expires_on_selection_change() {
+        const page = createTemporaryObject(macros, suite);
+        waitForRendering(page, 100);
+        const editor = App.profile.gpa6Macros;
+        editor.create(5);
+        editor.create(8);
+        waitForRendering(page, 100);
+        mouseClick(findChild(page, "gpa6MacroDelete_0"));
+        const dialog = findChild(page, "gpa6MacroDeleteDialog");
+        tryCompare(dialog, "opened", true);
+        compare(editor.macroId, 5);
+        const confirm = findChild(dialog, "gpa6MacroConfirmDelete");
+        verify(confirm.enabled);
+        editor.current = 1;
+        verify(!confirm.enabled);
+        confirm.trigger();
+        compare(editor.macroNames.length, 2);
+        dialog.close();
     }
 
     function test_name_keyboard_edit_and_discard_preserve_binding() {
         let page = createTemporaryObject(macros, suite);
         verify(page);
-        waitForRendering(page);
-        findChild(page, "gpa6MacroCreate").clicked();
-        waitForRendering(page);
-        wait(50);
-        let nameField = findChild(page, "gpa6MacroName");
+        waitForRendering(page, 100);
+        const dialog = openEditor(page, "gpa6MacroCreate");
+        let nameField = findChild(dialog, "gpa6MacroName");
         mouseClick(nameField);
         verify(nameField.activeFocus);
         keyClick(Qt.Key_C);
         keyClick(Qt.Key_A);
         keyClick(Qt.Key_T);
         compare(App.profile.gpa6Macros.name.toLowerCase(), "cat");
-        App.profile.gpa6Macros.discard();
+        finish(dialog, "gpa6MacroDiscard");
         compare(nameField.text, "");
     }
 
     function test_page_navigation_preserves_draft_and_controller_switch_clears_it() {
         let page = createTemporaryObject(macros, suite);
         verify(page);
-        waitForRendering(page);
-        findChild(page, "gpa6MacroCreate").clicked();
+        waitForRendering(page, 100);
+        let dialog = openEditor(page, "gpa6MacroCreate");
         App.profile.gpa6Macros.interval = 123;
+        finish(dialog, "gpa6MacroClose");
+        verify(!findChild(page, "gpa6MacroLayer").enabled);
+        verify(!findChild(page, "saveButton").enabled);
         page.destroy();
         wait(0);
         page = createTemporaryObject(macros, suite);
-        waitForRendering(page);
-        compare(findChild(page, "gpa6MacroInterval").value, 123);
+        waitForRendering(page, 100);
+        dialog = openEditor(page, "gpa6MacroEdit_0");
+        compare(findChild(dialog, "gpa6MacroInterval").value, 123);
         verify(!findChild(page, "saveButton").enabled);
         Fixture.useLegacy();
         tryCompare(App.profile, "loaded", true, 5000);
@@ -247,14 +335,14 @@ TestCase {
         verify(!page.controller.active);
         page.destroy();
         page = createTemporaryObject(legacyMacros, suite);
-        waitForRendering(page);
+        waitForRendering(page, 100);
         verify(findChild(page, "recordAction").visible);
         verify(findChild(page, "buildAction").visible);
         page.destroy();
         Fixture.useApex6();
         tryCompare(App.profile, "loaded", true, 5000);
         page = createTemporaryObject(macros, suite);
-        waitForRendering(page);
+        waitForRendering(page, 100);
         verify(findChild(page, "gpa6MacroCreate").visible);
         compare(App.profile.gpa6Macros.macroId, -1);
         verify(!App.profile.dirty);

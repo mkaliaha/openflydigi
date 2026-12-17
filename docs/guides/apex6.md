@@ -88,23 +88,29 @@ The [CLI defaults to both sides](../reference/apex6-cli.md#vibration-and-trigger
 
 ## Macros
 
-Each layer can hold ten macros of up to 32 press or release steps.
-Choose a free **New macro ID**. Create a sequence, copy one, or
-[record from the gamepad](controllers.md#controls-by-model) for up to
-30 seconds. Recording captures buttons, D-pad directions and trigger presses.
-Check the final releases if you reach the step limit.
+Choose a layer to see its macros, playback modes and durations. Each layer
+holds up to ten macros. **New macro ID** defaults to the next free ID.
+Copying a macro puts an unbound copy at that ID in the open profile.
 
-1. Edit delays and outputs, choose one of four playback modes and set a repeat
-   gap. Steps support gamepad, keyboard, mouse and consumer buttons, trigger
-   positions and stick movement. Compatible profiles also support names.
-2. Choose **Update macro**. Assign it on **Buttons**, **Sticks** or
-   **Triggers** in the same layer, then choose **Save profile**.
-   Deleting a macro removes its matching bindings only in that layer.
+1. Choose **New macro** to start with a tap of A, **Edit** to change an
+   existing macro, or [record from the gamepad](controllers.md#controls-by-model).
+   Recording captures buttons, D-pad directions and trigger presses for up to
+   30 seconds. Check the final releases if you reach the 32-step limit.
+2. Select a step in **Sequence** to change its event, output or delay. The
+   delay is the wait before that step. A press and a release count as two
+   steps. Outputs include gamepad, keyboard, mouse and consumer buttons,
+   trigger positions and stick movement. You can also change playback,
+   the repeat gap and, on compatible profiles, the name.
+3. **Update macro** puts the sequence in the open profile. Assign it on
+   **Buttons**, **Sticks** or **Triggers** in the same layer, then choose
+   **Save profile** to send the changes to the controller.
 
-An unfinished macro survives navigation and reconnects. It blocks
-**Save profile** until updated or discarded. You can still save lighting
-without this draft. Renaming an unsupported stored
-sequence or editing its repeat gap preserves the sequence itself.
+**Keep draft** lets you leave the editor and **Resume draft** later, even
+after navigating away or reconnecting. **Save profile** stays unavailable
+until you update or discard the draft. You can still save lighting.
+Renaming an unsupported stored sequence or editing its repeat gap preserves
+the sequence itself. Confirming deletion removes the macro and its matching
+bindings only in that layer.
 
 ## Profile library and reconnects
 

@@ -2151,6 +2151,12 @@ def test_vader5_numeric_actions(qt_app):
         app.shutdown()
 
 
+def macro_row(page, index):
+    rows = page.findChild(QObject, "gpa6MacroRows")
+    return next(item for item in rows.parentItem().childItems()
+                if item.objectName() == f"gpa6MacroEdit_{index}")
+
+
 def test_gpa6_macro_number_submission(qt_app):
     for spec in (dict(code="k6", device_type=150, firmware="9.0.8.6"), dict(code="f5", dialect="gpa6")):
         with isolated_pad_bus(dict(kind="pad", **spec)):
@@ -2165,10 +2171,10 @@ def test_gpa6_macro_number_submission(qt_app):
             pump(qt_app, 8)
 
             def click(name):
-                button = window.findChild(QObject, name)
+                button = window.findChild(QObject, name) if isinstance(name, str) else name
                 QTest.mouseClick(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
                                  scene_point(button))
-                pump(qt_app, 3)
+                pump(qt_app, 12)
 
             click("gpa6MacroCreate")
             delay = window.findChild(QObject, "gpa6MacroDelay")
@@ -2177,15 +2183,19 @@ def test_gpa6_macro_number_submission(qt_app):
             check(f"{code} numeric and text fields use the same view colours",
                   all(text.property(role) == name.property(role)
                       for role in ("color", "selectionColor", "selectedTextColor")))
+            click("gpa6MacroCommit")
             type_number(window, window.findChild(QObject, "gpa6MacroNewId"), 42)
             check(f"{code} choosing a new ID does not edit the existing macro",
                   not window.findChild(QObject, "gpa6MacroCommit").isEnabled())
+            page = window.property("openPage")
+            click(macro_row(page, 0))
             type_number(window, delay, 80)
             click("gpa6MacroCommit")
             check(f"{code} Update macro submits a typed-only delay",
                   not macros.draftDirty and profile.gpa6Config.mapping.macro(0)["steps"][0]["delay"] == 80)
             # The second step already adds 50 ms. Reject an excessive total,
             # then accept its correction directly from the same field.
+            click(macro_row(page, 0))
             type_number(window, delay, 65535)
             click("gpa6MacroCommit")
             check(f"{code} Update macro validates the whole submitted sequence",
@@ -2748,14 +2758,21 @@ def test_gpa6_picker_selection(qt_app):
                 if section == "Macros":
                     for key in (Qt.Key.Key_A, Qt.Key.Key_B):
                         invoke("gpa6MacroCreate")
+                        pump(qt_app, 10)
                         page.findChild(QObject, "gpa6MacroName").forceActiveFocus()
                         QTest.keyClick(window, key)
                         invoke("gpa6MacroCommit")
-                    selection("gpa6MacroPicker", 1, "1 · b")
-                    invoke("gpa6MacroDelete")
+                        pump(qt_app, 10)
+                    row = macro_row(page, 1)
+                    check("The second row shows the new macro", row.property("entry")["name"] == "b")
+                    QMetaObject.invokeMethod(row.findChild(QObject, "gpa6MacroDelete_1"), "click")
+                    invoke("gpa6MacroConfirmDelete", "trigger")
                     check("Delete removes only the visible macro", model.macroNames == ["0 · a"])
+                    QMetaObject.invokeMethod(macro_row(page, 0), "click")
                     invoke("gpa6MacroAddStep")
-                    selection("gpa6MacroStep", 2, model.stepNames[2])
+                    steps = page.findChild(QObject, "gpa6MacroStep")
+                    check("The newly added step is selected", steps.property("currentIndex") == model.step == 2)
+                    invoke("gpa6MacroDiscard")
                 elif section == "Buttons":
                     model.source = model.sourceNames.index("M1")
                     invoke("gpa6AddAction", count=2)
@@ -3274,6 +3291,7 @@ def test_vader5_gpa6_pages(qt_app):
             if name == "Macros":
                 check("Vader offers live recording", page.findChild(QObject, "gpa6RecordMacro").isEnabled())
                 QMetaObject.invokeMethod(window.findChild(QObject, "gpa6MacroCreate"), "click")
+                QMetaObject.invokeMethod(window.findChild(QObject, "gpa6MacroCommit"), "click")
                 check("the Vader macro editor has its own edits", app.vader5.gpa6.macros.macroId == 0
                       and app.vader5.gpa6Controller.profileDirty and not app.profile.loaded)
             if name == "Vibration":

@@ -134,11 +134,13 @@ class VaderButtonTests(MockBusTests):
         m.mode = 1  # loop while held and stop immediately
         m.delay = 19
         self.assertIn("before the first", m.playbackWarning)
+        self.assertEqual(m.macroRows[0]["warning"], m.playbackWarning)
         self.assertFalse(b.playbackWarning)
         m.commit()
         self.assertIn("19 ms", b.playbackWarning)
+        self.assertIn("19 ms", m.macroRows[0]["warning"])
         b.activator = b.activatorNames.index("While held")
-        self.assertFalse(m.playbackWarning or b.playbackWarning)
+        self.assertFalse(m.playbackWarning or b.playbackWarning or m.macroRows[0]["warning"])
 
     def test_immediate_shift_advice_clears_when_hold_is_delayed(self):
         b = self.buttons
@@ -330,6 +332,9 @@ class VaderButtonTests(MockBusTests):
             add(2)
             self.assertIn("refused", self.owner.message)
             self.assertEqual((m.current, m.step), (1, 1))
+        self.assertFalse(m.beginCreate(2))
+        self.assertIn("refused", m.error)
+        self.assertEqual((m.current, m.step), (1, 1))
         b.source = b.sourceNames.index("C")
         b.action = 1
         b.addAction()
@@ -481,6 +486,22 @@ class VaderButtonTests(MockBusTests):
         self.assertEqual(self.editor.slot, 2)
         mouse.active = True
         self.assertEqual(mouse.settings["source"], "right_stick")
+
+    def test_named_new_macro_on_factory_layout_is_staged_only_on_update(self):
+        macros = self.editor.gpa6.macros
+        before = self.editor.gpa6Config.blocks()
+        self.assertTrue(macros.beginCreate(7))
+        self.assertTrue(macros.namesSupported)
+        macros.name = "New tap"
+        self.assertTrue(macros.canCommit, macros.validation)
+        self.assertEqual(self.editor.gpa6Config.blocks(), before)
+        macros.discard()
+        self.assertFalse(self.owner.dirty)
+        self.assertEqual(self.editor.gpa6Config.blocks(), before)
+        self.assertTrue(macros.beginCreate(7))
+        macros.name = "Kept tap"
+        macros.commit()
+        self.assertEqual(self.editor.gpa6Config.mapping.macro(7)["name"], "Kept tap")
 
     def test_zero_time_recording_is_warned_and_editable(self):
         macros = self.editor.gpa6.macros
