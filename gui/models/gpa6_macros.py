@@ -33,6 +33,7 @@ class Gpa6MacrosModel(QObject):
         self._preferred_id = None
         self._step = 0
         self._draft = self._baseline = None
+        self._recorded = False
         self._error = self._validation = ""
         self._cache_key = None
         self._cache = {}
@@ -97,7 +98,10 @@ class Gpa6MacrosModel(QObject):
             changes["macro_type"] = changes.pop("type")
         if "name" in changes:
             changes["name"] = changes["name"] or ""
-        candidate = config.copy()
+        # A factory layout may predate names even when the writable profile
+        # supports them. Prepare that layout on a copy only for a named draft.
+        candidate = (self._profile.mappingFeatureConfig()
+                     if changes.get("name") and not self._read()["names"] else config.copy())
         self._targets.policy.set_macro(candidate, self._id, layer=self._layer, **changes)
         # A model-specific migration can fail even on a valid timeline.
         # Keep the draft intact until the whole candidate passes preflight.
@@ -159,11 +163,14 @@ class Gpa6MacrosModel(QObject):
 
     @Property(str, notify=changed)
     def playbackWarning(self):
-        if self._draft is None or not self._targets.playbackLimits:
+        return self._playback_warning(self._draft)
+
+    def _playback_warning(self, macro):
+        if macro is None or not self._targets.playbackLimits:
             return ""
-        warnings = playback.macro_playback_warnings(self._draft["steps"], mode=self._draft["type"])
+        warnings = playback.macro_playback_warnings(macro["steps"], mode=macro["type"])
         if self.layerExists:
-            warnings.extend(playback.macro_binding_warnings(self._config(), self._draft, layer=self._layer,
+            warnings.extend(playback.macro_binding_warnings(self._config(), macro, layer=self._layer,
                                                             rules=self._targets.policy.rules))
         return "\n".join(warnings)
 
@@ -173,6 +180,10 @@ class Gpa6MacrosModel(QObject):
 
     @property
     def recorded_draft(self):
+        return self.newDraft and self._recorded
+
+    @Property(bool, notify=changed)
+    def newDraft(self):
         return self._draft is not None and self._baseline is None
 
     @Property(bool, notify=changed)
@@ -234,13 +245,33 @@ class Gpa6MacrosModel(QObject):
     @Property("QStringList", notify=changed)
     def macroNames(self):
         names = [f"{m['macro_id']} · {m['name'] or 'Unnamed macro'}" for m in self._read()["macros"]]
-        if self.recorded_draft:
-            names.append(f"{self._id} · Recorded draft")
+        if self.newDraft:
+            names.append(f"{self._id} · " + ("Recorded draft" if self._recorded else "New macro"))
         return names
+
+    @Property("QVariantList", notify=changed)
+    def macroRows(self):
+        """Show the whole layer without selecting each definition in turn."""
+        entries = list(self._read()["macros"])
+        if self.newDraft:
+            entries.append(self._draft)
+        rows = []
+        for entry in entries:
+            pending = self.draftDirty and entry["macro_id"] == self._id
+            macro = self._draft if pending else entry
+            steps = macro["steps"]
+            duration = sum(s["delay"] for s in steps)
+            editable = self._supported(entry)
+            mode = MODE_NAMES[macros.MODES.index(macro["type"])] if editable else "Read-only steps"
+            count = "1 step" if len(steps) == 1 else f"{len(steps)} steps"
+            rows.append(dict(macroId=entry["macro_id"], name=macro["name"] or "Unnamed macro",
+                             summary=f"{mode} · {count} · {duration} ms", editable=editable,
+                             pending=pending, warning=self._playback_warning(macro)))
+        return rows
 
     @Property(int, notify=changed)
     def current(self):
-        if self.recorded_draft:
+        if self.newDraft:
             return len(self._read()["macros"])
         return next((i for i, m in enumerate(self._read()["macros"]) if m["macro_id"] == self._id), -1)
 
@@ -289,15 +320,25 @@ class Gpa6MacrosModel(QObject):
         """Open a validated capture as an unbound draft in its original layer."""
         if steps is None:
             return False
+        return self._start_draft(layer, macro_id, steps, recorded=True)
+
+    def _insert(self, config, macro_id, **kwargs):
+        if config.macro(macro_id, layer=self._layer) is not None:
+            raise ValueError("That macro ID is already used in this layer.")
+        self._targets.policy.set_macro(config, macro_id, layer=self._layer, **kwargs)
+
+    def _start_draft(self, layer, macro_id, steps, *, recorded):
         try:
             if not steps:
                 raise ValueError("Nothing was recorded from the selected controller.")
             if self._layer != layer or not self.canAdd:
                 raise ValueError("The macro layer or draft changed during recording.")
             config = self._config().copy()
-            if config.macro(macro_id, layer=layer) is not None:
-                raise ValueError("The recorded macro ID is already in use.")
-            self._targets.policy.set_macro(config, macro_id, steps=steps, layer=layer)
+            self._insert(config, macro_id, steps=steps)
+            # Keep the current row on a refused addition. A recording must
+            # stay available for correction after capture.
+            if not recorded and self._check_mapping:
+                self._check_mapping(config)
             draft = config.macro(macro_id, layer=layer)
         except (ValueError, KeyError, wire.ProtocolError) as exc:
             self._error = str(exc)
@@ -305,29 +346,31 @@ class Gpa6MacrosModel(QObject):
             return False
         self._id, self._step = macro_id, 0
         self._baseline, self._draft = None, draft
+        self._recorded = recorded
         self._changed_draft()
         return True
 
+    @staticmethod
+    def _tap():
+        return [dict(delay=0, event=1, key="a"), dict(delay=50, event=0, key="a")]
+
+    @Slot(int, result=bool)
+    def beginCreate(self, macro_id):
+        """Keep the starter tap out of the profile until Update macro."""
+        if not self.canAdd:
+            return False
+        return self._start_draft(self._layer, macro_id, self._tap(), recorded=False)
+
     @Slot(int)
     def create(self, macro_id):
-        if not self.canAdd:
-            return
-        def update(config):
-            if config.macro(macro_id, layer=self._layer) is not None:
-                raise ValueError("That macro ID is already used in this layer.")
-            self._targets.policy.set_macro(config, macro_id, steps=[dict(delay=0, event=1, key="a"),
-                                              dict(delay=50, event=0, key="a")], layer=self._layer)
-        self._edit(update, select_id=macro_id)
+        if self.canAdd:
+            self._edit(lambda c: self._insert(c, macro_id, steps=self._tap()), select_id=macro_id)
 
     @Slot(int)
     def duplicate(self, macro_id):
         if not self.canAdd or self._draft is None or not self.editable:
             return
-        def update(config):
-            if config.macro(macro_id, layer=self._layer) is not None:
-                raise ValueError("That macro ID is already used in this layer.")
-            self._targets.policy.set_macro(config, macro_id, copy_of=self._id, layer=self._layer)
-        self._edit(update, select_id=macro_id)
+        self._edit(lambda c: self._insert(c, macro_id, copy_of=self._id), select_id=macro_id)
 
     @Slot()
     def remove(self):
@@ -336,7 +379,7 @@ class Gpa6MacrosModel(QObject):
 
     @Property(bool, notify=changed)
     def namesSupported(self):
-        return self._read()["names"]
+        return self._read()["names"] or (self.newDraft and self._profile.mappingFeaturesAvailable)
 
     @Property(str, notify=changed)
     def name(self):
@@ -377,17 +420,19 @@ class Gpa6MacrosModel(QObject):
     def editable(self):
         # Check support, not timeline balance: an intermediate draft can have
         # unmatched presses while its partner step is being edited.
-        if self._baseline is None:
-            return self._draft is not None  # a new, validated recording
-        if self._baseline["type"] not in macros.MODES:
+        return self.newDraft or (self._baseline is not None and self._supported(self._baseline))
+
+    @staticmethod
+    def _supported(macro):
+        if macro["type"] not in macros.MODES:
             return False
         try:
-            for step in self._baseline["steps"]:
+            for step in macro["steps"]:
                 target = actions.decode_target(actions.encode_target(macros.step_target(step)))
                 if target["type"] not in macros.TARGET_TYPES:
                     return False
                 macros.integer(step["delay"], 65535, "delay")
-            return len(self._baseline["steps"]) <= macros.LIMITS.steps
+            return len(macro["steps"]) <= macros.LIMITS.steps
         except ValueError:
             return False
 
@@ -395,13 +440,14 @@ class Gpa6MacrosModel(QObject):
     def storedMode(self):
         return str(self._draft["type"]) if self._draft else ""
 
-    @Property("QStringList", notify=changed)
-    def stepNames(self):
+    @Property("QVariantList", notify=changed)
+    def stepRows(self):
         result = []
-        for i, step in enumerate(self._draft["steps"] if self._draft else []):
+        for step in self._draft["steps"] if self._draft else []:
             event = {1: "Press", 0: "Release"}.get(step["event"], str(step["event"]))
-            if "key" in step:
-                target = self._targets.buttonLabel(macros.KEY_ALIASES.get(step["key"], step["key"]))
+            if "key" in step or step["target"]["type"] == "btn_gamepad":
+                key = step["key"] if "key" in step else step["target"]["id"]
+                target = self._targets.buttonLabel(macros.KEY_ALIASES.get(key, key))
             else:
                 value = step["target"]
                 kind = value["type"]
@@ -410,8 +456,13 @@ class Gpa6MacrosModel(QObject):
                 fields = ", ".join(f"{FIELD_LABELS.get(k, k)}: {self._targets.buttonLabel(v)}"
                                    for k, v in value.items() if k != "type")
                 target = f"{label} ({fields})"
-            result.append(f"{i + 1}. +{step['delay']} ms · {event} · {target}")
+            result.append(dict(delay=step["delay"], event=event, target=target))
         return result
+
+    @Property("QStringList", notify=changed)
+    def stepNames(self):
+        return [f"{i}. +{s['delay']} ms · {s['event']} · {s['target']}"
+                for i, s in enumerate(self.stepRows, 1)]
 
     @Property(int, notify=changed)
     def stepCount(self):

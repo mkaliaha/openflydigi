@@ -29,11 +29,10 @@ def features(controller, guidance):
         "device": ("Gpa6Settings", dict(editor=controller.settings.gpa6Settings, mappingGuidance=guidance)),
         "lighting": ("LightingEditorCard", dict(lights=profile.lights)),
         "buttons": ("Gpa6ButtonsEditor", dict(editor=profile.buttons)),
-        "macros": ("Gpa6MacrosEditor", dict(editor=profile.macros)),
+        "macros": ("Gpa6MacrosEditor", dict(editor=profile.macros, controller=controller)),
         "sticks": ("Gpa6Sticks", dict(editor=profile.sticks, motion=profile.mouse)),
         "gyro": ("Gpa6Gyro", dict(editor=profile.gyro, motion=profile.tilt)),
         "triggers": ("Gpa6Triggers", dict(editor=profile.triggers, controller=controller)),
-        "record": ("Gpa6LiveControls", dict(controller=controller, action="record")),
         "vibration": ("Gpa6VibrationEditor", dict(editor=profile.haptics)),
         "vibrationTest": ("Gpa6LiveControls", dict(controller=controller, action="vibration")),
     }

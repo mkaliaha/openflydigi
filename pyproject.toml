@@ -80,6 +80,7 @@ files = [
     "gui/qml/components/Gpa6FeedbackSide.qml",
     "gui/qml/components/Gpa6GyroEditor.qml",
     "gui/qml/components/Gpa6MacrosEditor.qml",
+    "gui/qml/components/Gpa6MacroDialog.qml",
     "gui/qml/components/Gpa6MotionMappingEditor.qml",
     "gui/qml/components/Apex6TriggerScene.qml",
     "gui/qml/components/Apex6TriggerScenesEditor.qml",

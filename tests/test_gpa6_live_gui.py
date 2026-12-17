@@ -89,7 +89,10 @@ class LiveControls(unittest.TestCase):
             self.invoke("recordStartAction")
             self.wait(lambda: not live.running and macros.draftDirty)
             self.assertEqual(macros.stepCount, 2)
-            macros.discard()
+            self.wait(lambda: self.item("gpa6MacroDialog").property("opened"))
+            self.invoke("gpa6MacroDiscard")
+            self.wait(lambda: not self.item("gpa6MacroDialog").property("visible"))
+            self.assertFalse(macros.draftDirty)
 
         self.wait(lambda: not self.item("recordDialog").property("visible"))
         started.clear()
