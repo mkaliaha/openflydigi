@@ -360,9 +360,8 @@ helper subject to the restart policy above.
 ## DualSense mode
 
 Enable the relay before starting the game and disable Steam Input for native
-DualSense support. Apex 5 supports USB/IP and a HID-only uhid fallback. Both
-Apex 6 models use USB/IP. The README has the manual commands and Steam launch
-options for [Apex 5](../guides/gaming.md#apex-5-virtual-dualsense) and
+DualSense support. All three Apex models use USB/IP. The gaming guide
+covers the manual commands and Steam launch options for [Apex 5](../guides/gaming.md#apex-5-virtual-dualsense) and
 [Apex 6 / Apex 6 Pro](../guides/gaming.md#apex-6-and-apex-6-pro-virtual-dualsense).
 
 | Physical pad | Game and route | What was verified |

@@ -4,7 +4,7 @@
 
 """DualSense mode as something a switch can turn on and off.
 
-The relay itself is `tools/flydigi-ds5-usbip`; this is what a caller needs to
+The relay itself is `tools/flydigi-ds5`; this is what a caller needs to
 know around it -- whether the machine can run it, whether it is running, and how
 to start and stop it. `tools/apex5-setup` and the desktop app share it, the way
 they share `flydigi.host.environment`.
@@ -170,7 +170,7 @@ def start_argv(**kwargs):
     return environment.escalation_for(*relay_argv(**kwargs))
 
 
-RELAY_NAME = os.path.basename(RELAY).encode()
+RELAY_NAMES = tuple(name.encode() for name in commands.RELAYS)
 
 
 def _is_relay(cmdline):
@@ -182,16 +182,13 @@ def _is_relay(cmdline):
     nothing had been attached -- and it misses a relay started by a relative
     path, since the recorded name is then relative too.
 
-    What is asked instead: the process is a Python interpreter, and one of its
-    arguments is a file called `flydigi-ds5-usbip`. The interpreter is in
-    argv[0] because a `#!/usr/bin/env python3` script is exec'd through env,
-    which the interpreter then replaces -- so a wrapper carrying the same path
-    as an argument never looks like this.
+    Both command names run as Python scripts. Match their basenames so
+    relative paths and staged copies of the relay work too.
     """
     args = [a for a in cmdline.split(b"\0") if a]
     if len(args) < 2 or not os.path.basename(args[0]).startswith(b"python"):
         return False
-    return any(os.path.basename(a) == RELAY_NAME for a in args[1:])
+    return any(os.path.basename(a) in RELAY_NAMES for a in args[1:])
 
 
 def running_pids():
@@ -369,10 +366,10 @@ def parse_status(line):
     return out
 
 
-def stop_pad(device, grace=STOP_GRACE, *, include_hid=False):
+def stop_pad(device, grace=STOP_GRACE):
     """Signal the current relay owner of this UUID. Pin the PID across the wait."""
     session = ds5_session.current(device)
-    if not (session.get("usb") or (include_hid and session.get("usb") is False)):
+    if not session.get("usb"):
         return True
     pid = session["pid"]
     try:

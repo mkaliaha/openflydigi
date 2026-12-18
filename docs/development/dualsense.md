@@ -7,9 +7,9 @@ native DualSense effects, disable Steam Input for that game. If a pad
 appears twice, see [per-pad masking](#per-pad-masking). If it appears
 but gives no feedback, compare [the relay counters](#reconnection-behavior-and-status-counters).
 
-The [desktop](../../gui/models/dsmode.py) uses USB/IP and gives each pad a
-virtual gamepad and a USB audio device. It defaults to grip audio playback
-on and leaves audio metering off. The [CLI](#usbip-options) defaults both
+The [desktop](../../gui/models/dsmode.py) and `flydigi-ds5` use USB/IP. Each pad gets a
+virtual gamepad and a USB audio device. The desktop enables grip audio playback
+by default and leaves audio metering off. The [CLI](#usbip-options) defaults both
 options to off. See the [Apex 5 commands](../guides/gaming.md#apex-5-virtual-dualsense)
 or [Apex 6 and Pro commands](../guides/gaming.md#apex-6-and-apex-6-pro-virtual-dualsense).
 
@@ -22,7 +22,7 @@ pad is busy. Stop the active session before starting the other.
 
 | Feature | Apex 5 | Apex 6 (rotary grips) | Apex 6 Pro (linear grips) |
 |---|---|---|---|
-| Transport | USB/IP for input, effects and haptic audio. The uhid fallback carries input and HID effects only. | USB/IP in XInput mode. | USB/IP in XInput mode. |
+| Transport | USB/IP for input, effects and haptic audio. | USB/IP in XInput mode. | USB/IP in XInput mode. |
 | Adaptive triggers | Independent native force-trigger commands. Flydigi's translation handles six playable wire IDs (`01`, `02`, `06`, `21`, `25`, `26`) and Off (`05`). Some parameters map to presets specific to each side. | Eleven playable wire IDs. Independent Mode 4 presets by default, shared Fusion waveform by choice. | Same trigger renderer and channel routing as Apex 6. |
 | HID grip rumble | Sends motor levels through the Flydigi vendor interface. | Sends motor levels through evdev `FF_RUMBLE`. | Adds an 80 Hz tone on the left and a 160 Hz tone on the right. A full-strength request uses 45% peak waveform amplitude on either grip. |
 | USB grip audio (`--motors`) | Converts the two actuator channels to low/high-band rotary motor levels. | Same conversion as Apex 5, delivered through evdev. | Filters and resamples each actuator channel separately for stereo grip playback. |
@@ -85,7 +85,7 @@ For the launch sequence, Steam settings and commands for each model, see
 [Masking the physical pad for games](../guides/gaming.md#masking-the-physical-pad-for-games).
 
 The desktop switch **Hide this physical controller during emulation** remembers
-its setting by UUID and defaults to off. Both relay CLIs accept `--hide-physical`
+its setting by UUID and defaults to off. The CLI accepts `--hide-physical`
 with `--device`. The relay verifies the pad and opens its input and feedback
 handles first. A separate privileged helper then restricts new opens of that USB
 device’s input, hidraw, hiddev and USB bus nodes. It keeps references to the
@@ -139,7 +139,7 @@ It cannot measure individual event rates or packet loss.
 | `--hide-physical` | off | Mask the selected physical controller while serving the virtual DualSense. Requires `--device`. |
 | `--experimental-apex6` | off | Select the USB/IP route for an Apex 6 or Apex 6 Pro. |
 | `--fusion-triggers` | off | With `--experimental-apex6`, mix both effects into a shared waveform for the session. The default uses independent presets. |
-| `--dump` | off | Legacy route only. Decode output effects without driving the physical pad. The relay still reads physical input and verifies identity. |
+| `--dump` | off | Apex 5 only. Decode output effects without driving the physical pad. The relay still reads physical input and verifies identity. |
 | `--quiet` | off | Suppress per-effect output on the Apex 5 route. Both Apex 6 models already log periodic totals. |
 | `--no-motion` | off | Disable gyro and accelerometer forwarding. Apex 6 Mode 4 still reads raw trigger travel. Shared Fusion uses XInput alone for travel. |
 | `--gyro-scale` | `1.0` | Scale relayed gyro values. |
@@ -152,9 +152,6 @@ It cannot measure individual event rates or packet loss.
 | `--curve` | `0.7` | Rotary grips only. Output shaping exponent. |
 | `--verify` | off | Count virtual input reads that complete a frame. |
 | `--stay-root` | off | Keep root after attach; debugging only. |
-
-The legacy uhid relay accepts `--device`, `--hide-physical`, `--dump`, `--quiet`,
-`--no-motion`, `--gyro-scale`, and `--accel-scale`.
 
 ## Haptic audio conversion
 
@@ -278,7 +275,7 @@ window closes. Use the DualSense switch or send a termination signal to stop it.
 - A game may choose only one of several DualSense audio sinks; the relay cannot
   force a title to distribute haptic audio across controllers.
 - Each physical UUID supplies a stable local Bluetooth address in pairing reports
-  0x09 and 0x0B on both relay transports. A two-device Linux USB/IP check with
+  0x09 and 0x0B. A two-device Linux USB/IP check with
   neutral inputs produced separate evdev gamepads and ALSA cards. Detaching one
   left the other gamepad and its USB parent present.
 - The standalone audio bridge has no pad selector, as described above.

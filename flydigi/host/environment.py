@@ -29,6 +29,10 @@ DESKTOP_PATH = os.path.join(DESKTOP_DIR, templates.DESKTOP_NAME)
 STALE_DESKTOP = os.path.join(DESKTOP_DIR, "flydigi-apex5.desktop")
 RULES_SOURCE = os.path.join(ROOT, "udev", templates.RULES_NAME)
 RULES_TARGET = os.path.join("/etc/udev/rules.d", templates.RULES_NAME)
+PACKAGE_RULES = os.path.join("/usr/lib/udev/rules.d", templates.RULES_NAME)
+# A file here would still override the package after moving the /etc copy.
+INTERMEDIATE_RULES = tuple(os.path.join(base, "udev/rules.d", templates.RULES_NAME)
+                           for base in ("/run", "/usr/local/lib"))
 STALE_RULES = os.path.join("/etc/udev/rules.d", "99-flydigi-apex5.rules")
 SETUP_CLI = os.path.join(ROOT, "tools", commands.SETUP)
 HELPER_UPDATE = ("Install the latest OpenFlydigi package." if PACKAGED else
@@ -121,7 +125,10 @@ def escalation_for(program: str, *args: str) -> list[str]:
     to signal to stop.
     """
     if APPIMAGE:
-        action = {name: key for key, name in commands.HOST_ACTIONS.items()}[os.path.basename(program)]
+        script = os.path.basename(program)
+        if script in commands.RELAYS:
+            script = commands.RELAY
+        action = {name: key for key, name in commands.HOST_ACTIONS.items()}[script]
         return [host_python(), "-I", os.path.join(ROOT, "host-action.py"), action, *args]
     cmd = ["pkexec", program, *args]
     if is_flatpak() and shutil.which("flatpak-spawn"):

@@ -271,7 +271,7 @@ The tested Apex 5 had these results while SDL held the controller.
 | Profiles, lighting and curves | Working | Working |
 
 With `controller_data=0`, evdev loses the stick and button reports used by
-both DualSense relays, `joystick-curve-probe`, `stick-feel`, `gyro-probe`,
+the DualSense relay, `joystick-curve-probe`, `stick-feel`, `gyro-probe`,
 `trigger-stroke-probe` and [macro recording](../../flydigi/macros.py).
 The vendor stream can still carry motion. A rising `motion=` count with
 `evdev=` stuck at zero is a useful clue. Trigger verification included

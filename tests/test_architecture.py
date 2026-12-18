@@ -122,7 +122,7 @@ assert flydigi.device.Controller
                     if module in {"gui.jobs.requests", "gui.navigation_policy", "gui.models.mapping_editor"}:
                         self.assertNotIn(root, {"PySide6", "PyQt6"}, edge)
                 if module.startswith("flydigi"):
-                    if source in {"device", "blobs", "charger", "gpa6", "usbip", "uhid"}:
+                    if source in {"device", "blobs", "charger", "gpa6", "usbip"}:
                         self.assertNotIn(other, {"drivers", "registry"}, edge)
                     self.assertNotIn(root, {"gui", "PySide6", "PyQt6", "tools"}, edge)
                     if root == "flydigi" and layer != "cli":

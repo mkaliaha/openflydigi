@@ -36,13 +36,15 @@ check_launcher mounted
 unset PYTHONPATH
 # The VM has a real vhci-hcd but no USB passthrough. The relay attaches
 # through Polkit, drops back to tester, and reports the absent physical pad.
-if "$image" flydigi-ds5-usbip --dump > relay.log 2>&1; then
-    echo 'Unexpectedly found a physical controller in the offline VM' >&2
-    exit 1
-fi
-cat relay.log
-grep -F 'virtual DualSense attached on vhci port' relay.log
-grep -F 'No supported legacy controller is attached' relay.log
+for command in flydigi-ds5 flydigi-ds5-usbip; do
+    if "$image" "$command" --dump > relay.log 2>&1; then
+        echo 'Unexpectedly found a physical controller in the offline VM' >&2
+        exit 1
+    fi
+    cat relay.log
+    grep -F 'virtual DualSense attached on vhci port' relay.log
+    grep -F 'No supported legacy controller is attached' relay.log
+done
 # Everything below must work between image launches.
 helper="$HOME/.local/lib/openflydigi/current"
 "$helper/bin/xhaptics-render" -check-voice

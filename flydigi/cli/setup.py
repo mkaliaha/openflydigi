@@ -10,7 +10,7 @@ checklist:
 
     tools/apex5-setup
 
-Only install-rules needs administrator access. It uses pkexec on the host.
+Changing udev rules requires administrator access through pkexec on the host.
 See flydigi.host.environment.escalation_for for container launch options.
 """
 import argparse
@@ -43,11 +43,18 @@ def show(args):
     return 0
 
 
-def install_rules(args):
-    """Copy the rules into /etc, escalating first if we are not root."""
+def change_rules(args):
     if os.geteuid() != 0:
-        return install.request_rules(capture=False, announce=lambda cmd: print(f"escalating: {cmd}", flush=True)).returncode
-    print(f"installed {install.install_rules()}")
+        return install.request_rules(capture=False, action=args.cmd,
+                                     announce=lambda cmd: print(f"escalating: {cmd}", flush=True)).returncode
+    if args.cmd == "remove-rules":
+        print(f"Removed {install.remove_rules()} and reloaded udev. "
+              "Reconnect your devices or reboot to clear old permissions.")
+    elif args.cmd == "use-packaged-rules":
+        print(f"Using packaged rules. Saved the local copy as {install.use_packaged_rules()}. "
+              "Reconnect your devices. Reboot to clear any access left over from the old rules.")
+    else:
+        print(f"installed {install.install_rules()}")
     return 0
 
 
@@ -66,7 +73,9 @@ def command(argv, context):
             ("disable", set_enabled, "stop starting the daemon at login"),
             ("start", set_running, "start game detection now"),
             ("stop", set_running, "stop game detection and keep the host helper available"),
-            ("install-rules", install_rules, "copy the udev rules into /etc (needs root)"),
+            ("install-rules", change_rules, "copy the udev rules into /etc (needs root)"),
+            ("remove-rules", change_rules, "delete the local OpenFlydigi rules installed from source or AppImage (needs root)"),
+            ("use-packaged-rules", change_rules, "back up a stock /etc override and use the RPM or DEB rules (needs root)"),
     ):
         register(sub.add_parser(name, help=help_text), handler, Effect.HOST)
     stop = sub.add_parser("stop-relay", help="stop one USB DualSense relay")

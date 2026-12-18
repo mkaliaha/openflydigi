@@ -59,7 +59,6 @@ with ds5_session.claim(selector, route=ds5_session.APEX6, fusion_triggers=True) 
     publish(dict(model="Test pad"))
     remote = host_client.sessions()
     assert remote[selector]["fusion_triggers"] and "start" not in remote[selector]
-    assert host_client.sessions(include_hid=True) == remote
     with subprocess.Popen(["dbus-daemon", "--nofork", "--print-address=1", "--config-file=bus.conf"],
                           stdout=subprocess.PIPE, text=True) as bus:
         try:
@@ -72,7 +71,7 @@ with ds5_session.claim(selector, route=ds5_session.APEX6, fusion_triggers=True) 
                 pass
             else:
                 raise AssertionError("private bus activated a service")
-            assert host_client.sessions() == remote == host_client.sessions(include_hid=True)
+            assert host_client.sessions() == remote
         finally:
             bus.terminate()
             bus.wait(timeout=5)

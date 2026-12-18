@@ -168,7 +168,7 @@ def _start_time(pid):
 
 
 @contextlib.contextmanager
-def claim(selector, *, route=LEGACY, motors=False, usb=True, logged=False, hide_physical=False,
+def claim(selector, *, route=LEGACY, motors=False, logged=False, hide_physical=False,
           fusion_triggers=False, playback=None):
     """Publish ownership while holding the lock, including through sleep and cleanup."""
     if not full_selector(selector):
@@ -194,12 +194,13 @@ def claim(selector, *, route=LEGACY, motors=False, usb=True, logged=False, hide_
                     raise ValueError(f"Stop DualSense or xHaptics playback on {selector} first") from None
                 raise RuntimeError(f"DualSense emulation is already running for {selector}") from None
         info = dict(pid=os.getpid(), start=_start_time(os.getpid()),
-                    native=route.driver is Driver.APEX6, motors=motors, usb=usb, logged=logged, hide_physical=hide_physical,
-                    fusion_triggers=fusion_triggers)
+                    native=route.driver is Driver.APEX6, motors=motors, logged=logged,
+                    hide_physical=hide_physical, fusion_triggers=fusion_triggers)
 
         if playback:
-            info["usb"] = None  # Older relay listings must skip both USB and HID controls.
             info["playback"] = playback
+        else:
+            info["usb"] = True
         write_lock = threading.Lock()
 
         def publish(entry=None, *, masked=None):
@@ -266,18 +267,14 @@ def public_status(record: dict) -> dict:
     }
 
 
-def active_sessions(*, include_hid=False):
+def active_sessions():
     sessions = {}
     for file in _directory().glob("*"):
         selector = "uid:" + file.name
         record = current(selector)
-        if record.get("usb") or (include_hid and record.get("usb") is False):
+        if record.get("usb"):
             sessions[selector] = record
     return sessions
-
-
-def usb_sessions():
-    return active_sessions()
 
 
 def _session_route(record):

@@ -2229,13 +2229,9 @@ def test_setup_reports_access_for_each_attached_device():
         stack.enter_context(patch.object(host_client, "info", side_effect=host_client.MissingHelper))
         stack.enter_context(patch.object(probes.usbip, "module_loaded", return_value=False))
         stack.enter_context(patch.object(probes.usbip, "module_available", return_value=True))
-        stack.enter_context(patch.object(probes.usbip, "module_installed", return_value=False))
         rows = {c.id: c for c in probes.checks()}
         info["connect_type"] = "wired"
-        with patch.object(probes, "uhid") as legacy:
-            wired = {c.id: c for c in probes.checks(include_uhid=False)}
-        check("desktop skips legacy HID probing and keeps USB DualSense",
-              not legacy.called and "uhid" not in wired and "vhci" in wired)
+        wired = {c.id: c for c in probes.checks()}
     check("older rules can provide wired screen access", wired["screen:/pad/a"].state == readiness.OK
           and wired["rules"].state == readiness.FAIL)
     check("first pad is accessible", rows["hidraw:/pad/a"].state == readiness.OK)
@@ -2244,24 +2240,6 @@ def test_setup_reports_access_for_each_attached_device():
           and "cable" in rows["screen:/pad/a"].detail)
     check("inaccessible dock needs rules", rows["dock:/dock/a"].fix == "install-rules")
     check("USB DualSense can load its module on demand", rows["vhci"].state == readiness.OK)
-    check("missing uhid affects its own route", rows["uhid"].state == readiness.FAIL
-          and rows["uhid"].fix is None)
-
-
-def test_setup_distinguishes_static_uhid_node_from_live_device():
-    from unittest.mock import patch
-    with patch.object(os.path, "isdir", return_value=False) as registered, \
-            patch.object(os.path, "exists", return_value=True) as node, \
-            patch.object(probes.usbip, "module_installed", return_value=True), \
-            patch.object(os, "open", side_effect=PermissionError) as attempt:
-        idle = readiness.uhid_check(probes.uhid())
-        check("unloaded uhid skips the placeholder", idle.state == readiness.SKIP
-              and idle.fix is None and not attempt.called)
-        registered.return_value = True
-        check("denied live uhid needs rules", readiness.uhid_check(probes.uhid()).fix == "install-rules")
-        node.return_value = False
-        missing = readiness.uhid_check(probes.uhid())
-        check("missing live node has no rules action", missing.state == readiness.FAIL and missing.fix is None)
 
 
 def test_setup_asks_for_root_only_when_something_needs_it():
@@ -4128,7 +4106,7 @@ def test_a_reported_setup_worker_is_still_there_to_be_waited_on():
     """
     model = models.SetupModel()
     real = probes.checks
-    probes.checks = lambda *, include_uhid=True: [ok("unit")] if not include_uhid else []
+    probes.checks = lambda: [ok("unit")]
     try:
         model.refresh()
         check("it is busy while the thread runs", model.busy)
@@ -5576,7 +5554,6 @@ def main():
                  test_dsmode_polls_only_while_it_is_asked_to,
                  test_dsmode_reports_a_cancelled_authentication,
                  test_setup_reports_access_for_each_attached_device,
-                 test_setup_distinguishes_static_uhid_node_from_live_device,
                  test_setup_asks_for_root_only_when_something_needs_it,
                  test_setup_keeps_running_and_starting_at_login_apart,
                  test_failed_setup_refresh_clears_previous_results,

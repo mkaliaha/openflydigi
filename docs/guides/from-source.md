@@ -202,7 +202,10 @@ If you added a launcher, choose **Desktop → Menu entry → Remove**. If you
 installed the source helper, choose **Host helper → Remove helper**. This also
 stops game detection and disables it at login. If the GUI is unavailable, the
 corresponding CLI commands are `tools/apex5-setup remove-desktop` and
-`tools/apex5-setup remove-unit`. Close the app before deleting the checkout.
+`tools/apex5-setup remove-unit`. If no one else needs the [local device rules](setup.md#removing-local-device-rules),
+choose **Device access → Remove local rules…** or run `tools/apex5-setup remove-rules`.
+Close the app before deleting the checkout.
 To retire a dedicated box, exit it, then run `distrobox stop openflydigi` and `distrobox rm openflydigi` on the host.
 Your saved profiles and downloaded game data are in your home directory.
-A locally installed udev rule remains in `/etc/udev/rules.d/72-flydigi-apex5.rules` until removed on the host.
+If you switch to an RPM or DEB, [use the packaged rules](setup.md#updating-local-device-rules)
+from the new app’s **Setup** page.

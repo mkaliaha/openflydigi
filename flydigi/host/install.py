@@ -1,19 +1,19 @@
 # SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
 # SPDX-License-Identifier: MIT
 
-"""Explicit source installation actions shared by the CLI and desktop."""
+"""Explicit host setup actions shared by the CLI and desktop."""
 from __future__ import annotations
 
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 import os
 from pathlib import Path
 import shlex
 import subprocess
 import tempfile
-from typing import Callable
+from typing import Callable, Iterator
 
 from .. import host_client
-from . import environment, probes, runtime, services, templates
+from . import environment, probes, readiness, runtime, services, templates
 
 
 def _write(path: Path, content: bytes, mode: int = 0o600) -> None:
@@ -147,15 +147,37 @@ def remove_desktop() -> None:
             os.unlink(path)
 
 
-def request_rules(*, capture: bool, announce: Callable[[str], None] | None = None) -> subprocess.CompletedProcess[str]:
-    """Leave terminal authentication prompts visible for an interactive CLI."""
+def _require_stock_override() -> None:
+    if not environment.PACKAGED or probes.rules().override is not readiness.RuleOverride.STOCK:
+        raise RuntimeError("Cannot switch to packaged rules. Check the override in Setup on the host.")
+
+
+def _require_removable_rules() -> None:
     environment.require_source_install()
-    argv = environment.escalation("install-rules")
+    if not probes.rules().removable:
+        raise RuntimeError(f"No unmodified OpenFlydigi rules to remove at {environment.RULES_TARGET}. "
+                           "Review any custom file or symlink manually.")
+
+
+def request_rules(*, capture: bool, action: str = "install-rules",
+                  announce: Callable[[str], None] | None = None) -> subprocess.CompletedProcess[str]:
+    """Leave terminal authentication prompts visible for an interactive CLI."""
+    if action == "use-packaged-rules":
+        _require_stock_override()
+    elif action == "remove-rules":
+        _require_removable_rules()
+    elif action == "install-rules":
+        environment.require_source_install()
+    else:
+        raise ValueError(f"Unknown rule action: {action}")
+    argv = environment.escalation(action)
     if announce:
         announce(shlex.join(argv))
     try:
         return subprocess.run(argv, capture_output=capture, text=True, timeout=300 if capture else None)
     except (OSError, subprocess.TimeoutExpired) as exc:
+        if action != "install-rules":
+            raise RuntimeError(f"Could not run {shlex.join(argv)}: {exc}") from exc
         copy = shlex.join(["sudo", "cp", environment.RULES_SOURCE, environment.RULES_TARGET])
         raise RuntimeError(f"Could not run {shlex.join(argv)}: {exc}. Run on the host instead:\n"
                            f"  {copy}\n  sudo udevadm control --reload && sudo udevadm trigger") from exc
@@ -167,11 +189,67 @@ def install_rules() -> str:
     _write(Path(environment.RULES_TARGET), Path(environment.RULES_SOURCE).read_bytes(), 0o644)
     with suppress(OSError):
         os.unlink(environment.STALE_RULES)
-    for argv in (("udevadm", "control", "--reload"), ("udevadm", "trigger")):
+    _udevadm("control", "--reload")
+    _udevadm("trigger")
+    return environment.RULES_TARGET
+
+
+def _udevadm(*args: str) -> None:
+    argv = ("udevadm", *args)
+    try:
+        result = subprocess.run(argv, capture_output=True, text=True, timeout=60)
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(f"Timed out running {shlex.join(argv)}") from exc
+    if result.returncode:
+        raise RuntimeError(f"{shlex.join(argv)}: {result.stderr.strip() or 'failed'}")
+
+
+@contextmanager
+def _move_local_rules() -> Iterator[str]:
+    """Move the local file out of udev's search path and restore it on failure."""
+    local = Path(environment.RULES_TARGET)
+    # Reserve a unique name outside udev's *.rules glob, even on repeat migrations.
+    fd, backup = tempfile.mkstemp(dir=local.parent, prefix=local.name + ".", suffix=".bak")
+    os.close(fd)
+    try:
+        local.replace(backup)
+    except OSError:
+        os.unlink(backup)
+        raise
+    try:
+        if not probes.stock_rules_file(Path(backup)):
+            raise RuntimeError("The local rules changed during the operation. Review them in Setup.")
+        _udevadm("control", "--reload")
+        yield backup
+    except (OSError, RuntimeError) as exc:
         try:
-            result = subprocess.run(argv, capture_output=True, text=True, timeout=60)
-        except subprocess.TimeoutExpired as exc:
-            raise RuntimeError(f"Timed out running {shlex.join(argv)}") from exc
-        if result.returncode:
-            raise RuntimeError(f"{shlex.join(argv)}: {result.stderr.strip() or 'failed'}")
+            # Never overwrite a new override installed during the reload.
+            os.link(backup, local, follow_symlinks=False)
+        except OSError as restore:
+            raise RuntimeError(f"{exc} Could not restore {local} from {backup}: {restore}") from exc
+        os.unlink(backup)
+        with suppress(OSError, RuntimeError):
+            _udevadm("control", "--reload")
+        raise
+
+
+def use_packaged_rules() -> str:
+    """Recheck after authentication, then keep a backup of the known /etc copy."""
+    _require_stock_override()
+    with _move_local_rules() as backup:
+        active = probes.rules()
+        if active.path != environment.PACKAGE_RULES or not active.current or active.obsolete:
+            raise RuntimeError("The packaged rules did not take effect.")
+        return backup
+
+
+def remove_rules() -> str:
+    """Delete only the recognized local copy after a successful reload on the host."""
+    _require_removable_rules()
+    if environment.host_path(environment.RULES_TARGET) != environment.RULES_TARGET:
+        raise RuntimeError("Remove the rules on the host.")
+    with _move_local_rules() as backup:
+        if os.path.lexists(environment.RULES_TARGET) or not probes.stock_rules_file(Path(backup)):
+            raise RuntimeError("The local rules changed during removal. Review them in Setup.")
+        os.unlink(backup)
     return environment.RULES_TARGET

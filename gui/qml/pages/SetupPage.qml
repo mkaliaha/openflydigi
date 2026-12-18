@@ -6,8 +6,7 @@
 //
 // The game daemon needs the host process list. Service actions use the
 // host's systemd user manager, which must be reachable from the GUI.
-// Only installing udev rules requires elevated privileges. Offer that
-// action when a failed check names it as the fix.
+// Offer privileged rule changes only when the checklist recommends them.
 
 pragma ComponentBehavior: Bound
 
@@ -36,6 +35,26 @@ Kirigami.ScrollablePage {
     // startup: it runs subprocesses, and nothing needs the answer until
     // somebody opens this page.
     Component.onCompleted: App.setup.refresh()
+
+    Kirigami.PromptDialog {
+        id: removeRulesDialog
+        objectName: "removeRulesDialog"
+        title: "Remove local device rules?"
+        preferredWidth: Kirigami.Units.gridUnit * 28
+        subtitle: "This deletes " + App.setup.removableRulesPath + " for all users.\n\n"
+                  + "Other OpenFlydigi installations may lose device access. Packaged rules stay in place."
+        standardButtons: Kirigami.Dialog.Cancel
+        customFooterActions: Kirigami.Action {
+            objectName: "confirmRemoveRules"
+            text: "Remove local rules"
+            icon.name: "edit-delete"
+            enabled: !App.setup.busy && App.setup.removableRulesPath !== ""
+            onTriggered: {
+                removeRulesDialog.close()
+                App.setup.removeRules()
+            }
+        }
+    }
 
     ColumnLayout {
         spacing: Kirigami.Units.largeSpacing
@@ -90,10 +109,11 @@ Kirigami.ScrollablePage {
 
                     Controls.Label {
                         text: checkRow.detail + (checkRow.fix === "install-rules"
-                              ? " Install or refresh the udev rules." : "")
+                              ? " Install or refresh the udev rules."
+                              : checkRow.fix === "use-packaged-rules" ? " See Device access below." : "")
                         font: Kirigami.Theme.smallFont
                         color: Kirigami.Theme.disabledTextColor
-                        wrapMode: Text.WordWrap
+                        wrapMode: Text.Wrap
                         Layout.fillWidth: true
                     }
                 }
@@ -230,12 +250,44 @@ Kirigami.ScrollablePage {
                 onClicked: App.setup.installRules()
             }
 
+            Controls.Button {
+                objectName: "removeRulesButton"
+                Kirigami.FormData.label: App.setup.rulesNeeded ? "" : "udev rules:"
+                text: "Remove local rules…"
+                icon.name: "edit-delete"
+                enabled: !App.setup.busy
+                visible: App.setup.removableRulesPath !== ""
+                onClicked: removeRulesDialog.open()
+            }
+
+            Controls.Button {
+                objectName: "usePackagedRulesButton"
+                Kirigami.FormData.label: "udev rules:"
+                text: "Use packaged rules"
+                icon.name: "security-high"
+                enabled: !App.setup.busy
+                visible: App.setup.canUsePackagedRules
+                onClicked: App.setup.usePackagedRules()
+            }
+
+            Controls.Label {
+                text: "After authentication, Setup will back up the local copy in /etc/udev/rules.d/ "
+                      + "and reload the rules supplied by your package."
+                visible: App.setup.canUsePackagedRules
+                wrapMode: Text.Wrap
+                Layout.maximumWidth: Kirigami.Units.gridUnit * 24
+            }
+
             Controls.Label {
                 objectName: "rulesNotNeeded"
-                Kirigami.FormData.label: "udev rules:"
-                text: "Installed."
+                Kirigami.FormData.label: App.setup.rulesNeeded ? "" : "udev rules:"
+                text: App.setup.rulesMessage || "Installed."
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                Layout.maximumWidth: Kirigami.Units.gridUnit * 24
                 color: Kirigami.Theme.disabledTextColor
-                visible: !App.setup.rulesNeeded && App.setup.rulesInstalled
+                visible: App.setup.rulesMessage !== "" || (!App.setup.rulesNeeded
+                         && App.setup.rulesInstalled && App.setup.removableRulesPath === "")
             }
         }
 

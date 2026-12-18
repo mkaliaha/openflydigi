@@ -20,6 +20,12 @@ class Check(NamedTuple):
     state: str
     detail: str
     fix: str | None = None
+    removal_path: str | None = None
+
+
+class RuleOverride(Enum):
+    STOCK = "stock"
+    MANUAL = "manual"
 
 
 @dataclass(frozen=True)
@@ -28,6 +34,8 @@ class Rules:
     expected: tuple[str, ...]
     installed: tuple[str, ...]
     obsolete: bool
+    override: RuleOverride | None = None
+    removable: bool = False
 
     @property
     def current(self) -> bool:
@@ -73,12 +81,6 @@ class Driver(Enum):
 
 
 @dataclass(frozen=True)
-class Uhid:
-    driver: Driver
-    access: Access | None = None
-
-
-@dataclass(frozen=True)
 class Helper:
     local: bool
     detector_present: bool
@@ -110,7 +112,6 @@ class Snapshot:
     rules: Rules
     pads: tuple[Device, ...]
     docks: tuple[Device, ...]
-    uhid: Uhid | None
     vhci: Driver
     events: tuple[tuple[str, bool], ...]
     helper: Helper
@@ -139,17 +140,6 @@ def _screen(path: str, screen: Screen, rules: Rules) -> Check:
     return Check(key, label, OK, f"{path}: wired controller and bootloader rules available")
 
 
-def uhid_check(uhid: Uhid) -> Check:
-    label = "Legacy HID-only DualSense (/dev/uhid)"
-    if uhid.driver is Driver.AVAILABLE:
-        return Check("uhid", label, SKIP, "Optional. Load uhid on the host for legacy HID-only mode.")
-    if uhid.driver is Driver.ABSENT:
-        return Check("uhid", label, FAIL, "No uhid driver found for the running kernel.")
-    if uhid.access is None:
-        return Check("uhid", label, FAIL, "The host driver is active but /dev/uhid is unavailable here.")
-    return _access("uhid", label, uhid.access)
-
-
 def _hardware(snapshot: Snapshot) -> Iterator[Check]:
     for nodes, key, label in ((snapshot.pads, "hidraw", "Controller access"),
                               (snapshot.docks, "dock", "Charging dock access")):
@@ -163,9 +153,6 @@ def _hardware(snapshot: Snapshot) -> Iterator[Check]:
             yield _access(f"{key}:{path}", f"{label} · {node.name}", node.access)
             if node.screen is not None and node.access.accessible:
                 yield _screen(path, node.screen, snapshot.rules)
-
-    if snapshot.uhid is not None:
-        yield uhid_check(snapshot.uhid)
 
     label = "USB DualSense (vhci-hcd)"
     if snapshot.vhci is Driver.LOADED:
@@ -186,15 +173,26 @@ def _hardware(snapshot: Snapshot) -> Iterator[Check]:
 
 
 def _rules(rules: Rules, packaged: bool) -> Check:
-    if rules.obsolete:
+    # Removing a local installation is optional, never a repair for missing access.
+    removal_path = rules.path if rules.removable and not packaged else None
+    if packaged and rules.override is not None:
+        detail = f"{rules.path} takes precedence over the packaged rules."
+        if rules.override is RuleOverride.STOCK:
+            return Check("rules", "udev rules", FAIL,
+                         detail + " Future changes to device permissions in the package won’t apply.",
+                         "use-packaged-rules")
+        detail += " Review the override manually."
+        if rules.obsolete:
+            detail += " The obsolete 99- rules are also installed."
+    elif rules.obsolete:
         detail = "The obsolete 99- rules are still installed."
     elif rules.current:
-        return Check("rules", "udev rules", OK, rules.path)
+        return Check("rules", "udev rules", OK, rules.path, removal_path=removal_path)
     elif rules.installed:
         detail = f"The installed rules at {rules.path} differ from this version."
     else:
         detail = "The rules for controller, dock and bootloader access are missing."
-    return Check("rules", "udev rules", FAIL, detail, None if packaged else "install-rules")
+    return Check("rules", "udev rules", FAIL, detail, None if packaged else "install-rules", removal_path)
 
 
 def _unit(helper: Helper, packaged: bool) -> Check:

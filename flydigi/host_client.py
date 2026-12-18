@@ -69,29 +69,28 @@ def set_login(enabled):
     return _call(INTERFACE, "SetStartAtLogin", "b", str(bool(enabled)).lower(), timeout=20)[0]
 
 
-def sessions(*, include_hid=False):
+def sessions():
     try:
-        relays, = _call(INTERFACE, "ListEmulationSessions" if include_hid else "ListRelays")
+        relays, = _call(INTERFACE, "ListRelays")
     except MissingHelper:
         # A checkout can still run a standalone authenticated relay before
         # Setup is installed. Distrobox shares its records and PID namespace.
         if environment.is_flatpak():
             raise
-        records = ds5_session.active_sessions(include_hid=include_hid)
+        records = ds5_session.active_sessions()
     else:
         records = {uid: {key: variant["data"] for key, variant in fields.items()}
                    for uid, fields in relays.items()}
     return {uid: ds5_session.public_status(record) for uid, record in records.items()}
 
 
-def stop_relay(selector, *, include_hid=False):
+def stop_relay(selector):
     if not ds5_session.full_selector(selector):
         raise ValueError("Choose a full controller UUID (uid: followed by its hex digits).")
     try:
-        method = "StopEmulation" if include_hid else "StopRelay"
-        return _call(INTERFACE, method, "s", selector.lower(), timeout=8)[0]
+        return _call(INTERFACE, "StopRelay", "s", selector.lower(), timeout=8)[0]
     except MissingHelper:
         from . import dsmode
         if environment.is_flatpak():
             raise
-        return dsmode.stop_pad(selector, include_hid=include_hid)
+        return dsmode.stop_pad(selector)

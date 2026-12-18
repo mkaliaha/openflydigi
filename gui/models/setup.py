@@ -51,50 +51,48 @@ ACTIONS = {
 }
 
 
-def install_rules():
-    """Run the privileged half, escalating on the host.
-
-    A non-zero return is usually someone pressing Cancel, which is a choice
-    rather than a fault, so it is reported as plain text and not as an error.
-    """
-    proc = install.request_rules(capture=True)
-    if proc.returncode and proc.returncode not in (126, 127):
+def change_rules(action):
+    proc = install.request_rules(capture=True, action=action)
+    if proc.returncode in (126, 127):
+        raise RuntimeError("Device rules are unchanged. Authentication was cancelled or refused.")
+    if proc.returncode:
         detail = proc.stderr.strip() or proc.stdout.strip()
-        raise RuntimeError(detail or f"Device rule installation exited with status {proc.returncode}.")
-    if proc.returncode != 0:
-        raise RuntimeError("the rules were not installed — the authentication "
-                           "was cancelled or refused")
+        raise RuntimeError(detail or f"Device rule change exited with status {proc.returncode}.")
+    return proc.stdout.strip()
 
 
-ACTIONS["installRules"] = install_rules
+ACTIONS["installRules"] = lambda: change_rules("install-rules")
+ACTIONS["removeRules"] = lambda: change_rules("remove-rules")
+ACTIONS["usePackagedRules"] = lambda: change_rules("use-packaged-rules")
 
 
 class SetupWorker(QThread):
     """Run a host action and refresh the checklist for Setup page actions."""
 
-    done = Signal(str, object, str)   # action, checks, error
+    done = Signal(str, object, str, str)   # action, checks, error, rules message
 
     def __init__(self, action, parent=None):
         super().__init__(parent)
         self.action = action
 
     def run(self):
-        error = ""
+        error = message = ""
         try:
-            ACTIONS[self.action]()
+            result = ACTIONS[self.action]()
+            if self.action in ("removeRules", "usePackagedRules"):
+                message = result
         except Exception as exc:                  # subprocess, permissions, OS
             error = str(exc)
         if self.action == "launch":
             # Opening the app should not probe every controller a second time.
-            self.done.emit(self.action, None, error)
+            self.done.emit(self.action, None, error, message)
             return
         try:
-            # Only the standalone Apex 5 CLI launches the legacy HID relay.
-            checks = probes.checks(include_uhid=False)
+            checks = probes.checks()
         except Exception as exc:
             checks = []
             error = " ".join(filter(None, (error, f"Could not check setup: {exc}")))
-        self.done.emit(self.action, checks, error)
+        self.done.emit(self.action, checks, error, message)
 
 
 @QmlElement
@@ -161,6 +159,9 @@ class SetupChecksModel(QAbstractListModel):
     def has_fix(self, check_id, fix):
         return any(c.id == check_id and c.fix == fix for c in self._checks)
 
+    def removal_path(self, check_id):
+        return next((c.removal_path for c in self._checks if c.id == check_id), None)
+
     def needs(self, fix):
         return any(check.state == readiness.FAIL and check.fix == fix for check in self._checks)
 
@@ -188,6 +189,7 @@ class SetupModel(QObject):
         self._loaded = False
         self._refresh_after_launch = False
         self._desktop_command = ""
+        self._rules_message = ""
         self._settings = QSettings("openflydigi", "openflydigi")
         self._keep_in_tray = self._settings.value("desktop/keepInTray", False, type=bool)
         self._start_on_launch = self._settings.value("desktop/startOnLaunch", False, type=bool)
@@ -283,6 +285,18 @@ class SetupModel(QObject):
         return self._checks.needs("install-rules")
 
     @Property(bool, notify=changed)
+    def canUsePackagedRules(self):
+        return self._checks.needs("use-packaged-rules")
+
+    @Property(str, notify=changed)
+    def removableRulesPath(self):
+        return self._checks.removal_path("rules") or ""
+
+    @Property(str, notify=changed)
+    def rulesMessage(self):
+        return self._rules_message
+
+    @Property(bool, notify=changed)
     def manageHelper(self):
         return self._checks.has_fix("unit", "install-unit")
 
@@ -330,6 +344,16 @@ class SetupModel(QObject):
         self._run("installRules")
 
     @Slot()
+    def removeRules(self):
+        if self.removableRulesPath:
+            self._run("removeRules")
+
+    @Slot()
+    def usePackagedRules(self):
+        if self.canUsePackagedRules:
+            self._run("usePackagedRules")
+
+    @Slot()
     def installDesktop(self):
         self._run("installDesktop")
 
@@ -358,7 +382,7 @@ class SetupModel(QObject):
         self._thread.start()
         self.busyChanged.emit()
 
-    def _finished(self, action, checks, error):
+    def _finished(self, action, checks, error, message=""):
         # `busy` goes false here, but the thread is not gone yet -- see `_run`
         # and `wait`. Nulling `_thread` without keeping the handle is what left
         # `wait` with nothing to wait on.
@@ -371,6 +395,7 @@ class SetupModel(QObject):
         else:
             self._loaded = True
             self._checks.setChecks(checks)
+            self._rules_message = message
             self.busyChanged.emit()
             self.changed.emit()
         if error:

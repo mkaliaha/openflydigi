@@ -4,14 +4,13 @@
 
 """A USB device implemented in userspace, attached to this machine's own kernel.
 
-Pure Python, no dependencies, in the manner of uhid.py -- but where uhid can only
-make a HID device, this makes a whole *USB* device: the kernel enumerates it,
-binds ordinary drivers to every interface, and gives it a real sysfs path.
+The kernel enumerates the virtual USB device, binds ordinary drivers to
+every interface and gives it a real sysfs path.
 
 Why that matters is in docs/development/dualsense.md. Proton joins an audio endpoint
 to a gamepad through a ContainerId that winepulse and winebus each derive
 independently from the same `usb_device` -- so a virtual pad needs genuine USB
-topology or it can never match. uhid has no USB parent and gets a random GUID.
+topology or it can never match.
 
 The usual ways to fake USB topology are all walled off: `dummy_hcd` declares no
 isochronous endpoint, `usbip-vudc` fails every iso URB with -EXDEV, and

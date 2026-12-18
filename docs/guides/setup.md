@@ -85,9 +85,9 @@ image and use **Host helper → Reinstall** if you previously installed the
 per-user helper. The launcher continues to use the same path.
 
 **Remove.** In Setup, remove the AppImage’s menu entry and optional per-user
-helper, then delete the AppImage. Profiles and downloads stay in your home
-directory. Device rules under `/etc/udev/rules.d/` are shared with other
-installations.
+helper. If no other installation needs the [local device rules](#removing-local-device-rules),
+choose **Device access → Remove local rules…** before deleting the AppImage.
+Profiles and downloads stay in your home directory.
 
 ## Using a packaged installation
 
@@ -103,14 +103,13 @@ Use `openflydigi-fetch-configs` for `tools/fetch-configs` and `xhaptics-render`
 for `bin/xhaptics-render`. The package stores optional mod archives in
 `$XDG_DATA_HOME/openflydigi/mods` (normally `~/.local/share/openflydigi/mods`).
 
-**Moving from a checkout.** Stop any active relay. In the source app’s **Setup**
+**Moving from a checkout or AppImage.** Stop any active relay. In the old app’s **Setup**
 page, remove any helper or launcher you installed using **Host helper → Remove
 helper** and **Desktop → Menu entry → Remove**. Close the app, then install
 the package. Per-user files take precedence over packaged files. Removing the
-source helper also turns off game detection at login.
-Re-enable it in Setup if desired. If Setup reports stale device rules, compare
-the copy in `/etc/udev/rules.d/` with the package copy in `/usr/lib/udev/rules.d/`.
-Keep any intentional local customizations.
+per-user helper also turns off game detection at login.
+Re-enable it in Setup if desired. In the packaged app, open **Setup** and
+check for [local device rules](#updating-local-device-rules) that override the package.
 
 **Updates.** Open **Setup → Desktop → Releases and changelog** to see published releases.
 GitHub users can subscribe to release notifications using **Watch → Custom →
@@ -129,7 +128,6 @@ Releases** on the repository. Download a new package from the release page for e
   - the experimental Apex 6 vendor interface (`37d7:2502`);
   - the CD2 dock (`37d7:6001`);
   - the display bootloader serial device (`ffaa:5555`);
-  - `/dev/uhid`;
   - the virtual DualSense input sub-devices.
 
 If you can already read and write the vendor hidraw node, ordinary configuration
@@ -142,6 +140,65 @@ on the host. Both paths use `pkexec` for administrator access when needed.
 The rule file must sort before systemd's `73-seat-late.rules` so that `TAG+="uaccess"` is
 acted on. The setup command also removes the obsolete
 `99-flydigi-apex5.rules` and reloads udev.
+
+### Removing local device rules
+
+Rules installed from a checkout or AppImage apply to everyone on the host.
+If other users or installations still need them, leave them in place.
+If you are switching to an RPM or DEB, [use the packaged rules](#updating-local-device-rules)
+to keep a backup.
+
+To delete the local copy, choose **Setup → Device access → Remove local rules…**.
+Check the filename, confirm removal and authenticate. From a terminal, run
+`tools/apex5-setup remove-rules` from the checkout or
+`~/Applications/OpenFlydigi.AppImage apex5-setup remove-rules` for the AppImage.
+
+Setup removes only `/etc/udev/rules.d/72-flydigi-apex5.rules` when it matches
+this installation’s file or the unmodified Beta 1–4 rules. It reloads udev
+and leaves packaged rules in place. If no other rules provide access, Setup
+will offer to install the rules again.
+
+If the app is gone or the file is custom, review it first. To delete a copy
+you no longer need, run `sudo rm -i -- /etc/udev/rules.d/72-flydigi-apex5.rules`.
+Check any old `99-flydigi-apex5.rules` separately. Preserve intentional symlinks
+and any local changes you need. Run `sudo udevadm control --reload` after
+manual removal. Reconnect devices or reboot to clear old permissions.
+
+### Updating local device rules
+
+`flydigi-ds5` now uses USB/IP, including when grip audio and masking are off.
+Stop any older relay before upgrading. If you used the old UHID command,
+add `sudo` to checkout or native package invocations. The AppImage prompts
+through Polkit. Both `flydigi-ds5` and its alias `flydigi-ds5-usbip` need
+`vhci-hcd`. Update the desktop and host helper together. A Beta 4 tray
+cannot list or stop relays through the updated helper.
+
+Earlier OpenFlydigi rules granted the active user access to `/dev/uhid`.
+Updating the app alone leaves copies in `/etc/udev/rules.d/` in place.
+Check for `72-flydigi-apex5.rules` and the obsolete `99-flydigi-apex5.rules`
+there. Save any local changes outside the rules directory before updating.
+
+- **Checkout or AppImage** — Use **Setup → Device access → Install** in the
+  updated app, or run `tools/apex5-setup install-rules` from the updated
+  checkout on the host. This replaces the local `72-` file, removes the
+  `99-` file and reloads the rules.
+- **After switching to an RPM or DEB** — A local `72-` file takes precedence
+  over `/usr/lib/udev/rules.d/72-flydigi-apex5.rules`, even if the two files
+  match today. In the packaged app, choose **Setup → Device access → Use
+  packaged rules** or run `apex5-setup use-packaged-rules`. After authentication,
+  Setup moves an exact copy of the current or Beta 1–4 rules to a unique
+  `.bak` file in the same directory, reloads udev and checks that the package
+  now supplies the active file. Setup shows the backup path.
+
+If Setup asks for manual review, check for custom edits, symlinks, obsolete
+`99-` files and other overrides under `/run/udev/rules.d/` or
+`/usr/local/lib/udev/rules.d/`. Keep intentional overrides. Move obsolete
+copies outside the rules directories. If you maintain a custom copy, merge
+your changes into the new rules and omit `KERNEL=="uhid", TAG+="uaccess"`.
+Run `sudo udevadm control --reload` after manual edits.
+
+Reboot to clear any access left on the existing device node. Other software
+may grant its own access. Use **Setup → Check again** to check the installed rules.
 
 ### Optional packages
 
@@ -178,8 +235,7 @@ Distrobox, install each dependency where the corresponding command runs.
 | CLI image/GIF conversion and preview | Pillow |
 | Macro recording and DualSense input | Read access to the selected controller’s physical gamepad event node (`/dev/input/event*`) |
 | Memory-monitor game route | Run on the host with permission to read the game process. [Probe the game first](../development/game-detection.md#monitor-bring-up). |
-| Apex 5 legacy DualSense via `tools/flydigi-ds5` (CLI only) | Read and write access to `/dev/uhid` |
-| Virtual DualSense with USB audio/haptics | The `vhci-hcd` kernel module and one authentication to attach the virtual USB device |
+| Virtual DualSense over USB/IP | The `vhci-hcd` kernel module and one authentication to attach the virtual USB device |
 | Hide a physical pad during DualSense emulation | OpenFlydigi's bundled helper, started by the relay with desktop authentication or `sudo`. Works without InputPlumber. |
 | [Optional xHaptics voice filtering](../development/xhaptics.md#voice-filtering) | Release builds include the voice-enabled renderer. See [optional packages](#optional-packages) for the runtime or [source build instructions](#build-the-renderer-from-a-checkout). |
 | Standalone haptic-audio bridge | `parec` and `pactl` from pulseaudio-utils |
@@ -230,7 +286,7 @@ address, or exact nickname. It is supported by the day-to-day multi-device
 commands listed below.
 
 - `flydigi-apex6`, `flydigi-vader5` and `flydigi-charger`
-- `flydigi-ds5` and `flydigi-ds5-usbip`
+- `flydigi-ds5` and its alias `flydigi-ds5-usbip`
 - `flydigi-dsx`, `flydigi-forza`, and `flydigi-monitor`
 - `flydigi-mapping`, `flydigi-screen`, and `flydigi-settings`
 - `flydigid`
@@ -375,8 +431,8 @@ on the current service state. Both actions preserve your startup preferences
 and leave DualSense sessions running. You can also stop DualSense emulation
 for one controller or choose **Stop everything and quit**. With **Detect
 games at app launch** on, the next launch starts detection again. Reopening
-a hidden window leaves detection as you set it. The tray supports USB and
-legacy HID-only relays. If an action fails, the window reopens with the details.
+a hidden window leaves detection as you set it. If an action fails, the window
+reopens with the details.
 
 If the tray asks for a helper update, use **Setup → Host helper → Reinstall**
 for a source installation.

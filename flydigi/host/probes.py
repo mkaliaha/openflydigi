@@ -6,7 +6,9 @@ from __future__ import annotations
 
 from dataclasses import replace
 import glob
+import hashlib
 import os
+from pathlib import Path
 import shutil
 import subprocess
 from typing import Iterator
@@ -100,6 +102,8 @@ def desktop_target_runs_the_app() -> bool:
 
 
 def rule_lines(path: str) -> tuple[str, ...]:
+    if not os.path.isfile(path):
+        return ()
     try:
         with open(path) as fh:
             return tuple(templates.effective_rules(fh.read()))
@@ -108,20 +112,50 @@ def rule_lines(path: str) -> tuple[str, ...]:
 
 
 def installed_rules_path() -> str:
-    # A symlink in /etc (including a mask or dangling override) still wins.
-    if os.path.lexists(environment.host_path(environment.RULES_TARGET)):
-        return environment.RULES_TARGET
-    for base in ("/run", "/usr/local/lib", "/usr/lib"):
-        path = os.path.join(base, "udev/rules.d", templates.RULES_NAME)
+    # A symlink (including a mask or dangling override) still wins.
+    for path in (environment.RULES_TARGET, *environment.INTERMEDIATE_RULES, environment.PACKAGE_RULES):
         if os.path.lexists(environment.host_path(path)):
             return path
     return environment.RULES_TARGET
 
 
+# v0.1.0-beta.1 through beta.4 shipped the same file. Compare the entire
+# file, including comments, to leave even small local edits for review.
+_BETA_RULES_SHA256 = "36b216d63997ef4708c9a40b63900752a4055bdf1265e042e14bfc883d1e6747"
+
+
+def stock_rules_file(local: Path) -> bool:
+    """Recognize unmodified copies both before and after the move."""
+    source = Path(environment.RULES_SOURCE)
+    if local.is_symlink() or not local.is_file():
+        return False
+    try:
+        if environment.PACKAGED:
+            package = Path(environment.PACKAGE_RULES)
+            if package.is_symlink() or not package.is_file() or not package.samefile(source):
+                return False
+        data = local.read_bytes()
+        return data == source.read_bytes() or hashlib.sha256(data).hexdigest() == _BETA_RULES_SHA256
+    except OSError:
+        return False
+
+
 def rules() -> readiness.Rules:
     path = installed_rules_path()
-    return readiness.Rules(path, rule_lines(environment.RULES_SOURCE), rule_lines(environment.host_path(path)),
-                           os.path.exists(environment.host_path(environment.STALE_RULES)))
+    installed = environment.host_path(path)
+    expected = rule_lines(environment.RULES_SOURCE)
+    obsolete = os.path.exists(environment.host_path(environment.STALE_RULES))
+    override = None
+    if environment.PACKAGED and path != environment.PACKAGE_RULES and os.path.lexists(installed):
+        override = readiness.RuleOverride.MANUAL
+        if (path == environment.RULES_TARGET and expected and not obsolete
+                and not environment.is_container() and not environment.is_flatpak()
+                and not any(os.path.lexists(p) for p in environment.INTERMEDIATE_RULES)
+                and stock_rules_file(Path(installed))):
+            override = readiness.RuleOverride.STOCK
+    removable = (not environment.PACKAGED and path == environment.RULES_TARGET
+                 and bool(expected) and stock_rules_file(Path(installed)))
+    return readiness.Rules(path, expected, rule_lines(installed), obsolete, override, removable)
 
 
 def rules_installed() -> bool:
@@ -138,14 +172,6 @@ def _access(path: str) -> readiness.Access:
         except OSError as exc:
             return readiness.Access(path, error=exc.strerror or str(exc))
     return readiness.Access(path)
-
-
-def uhid() -> readiness.Uhid:
-    # A root-only static node can exist before the kernel driver registers.
-    if not os.path.isdir("/sys/class/misc/uhid"):
-        return readiness.Uhid(readiness.Driver.AVAILABLE if usbip.module_installed("uhid") else readiness.Driver.ABSENT)
-    path = "/dev/uhid"
-    return readiness.Uhid(readiness.Driver.LOADED, _access(path) if os.path.exists(path) else None)
 
 
 def _screen(path: str) -> readiness.Screen:
@@ -184,13 +210,12 @@ def _vhci() -> readiness.Driver:
     return readiness.Driver.AVAILABLE if usbip.module_available() else readiness.Driver.ABSENT
 
 
-def collect(*, include_uhid: bool = True) -> readiness.Snapshot:
+def collect() -> readiness.Snapshot:
     return readiness.Snapshot(
         packaged=environment.PACKAGED,
         rules=rules(),
         pads=tuple(_devices(device.FAMILY_PAD)),
         docks=tuple(_devices(device.FAMILY_DOCK)),
-        uhid=uhid() if include_uhid else None,
         vhci=_vhci(),
         events=tuple(_events()),
         helper=_helper(),
@@ -198,5 +223,5 @@ def collect(*, include_uhid: bool = True) -> readiness.Snapshot:
     )
 
 
-def checks(*, include_uhid: bool = True) -> list[readiness.Check]:
-    return readiness.checks(collect(include_uhid=include_uhid))
+def checks() -> list[readiness.Check]:
+    return readiness.checks(collect())

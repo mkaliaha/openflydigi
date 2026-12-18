@@ -22,6 +22,7 @@ from contextlib import contextmanager
 from functools import partial
 import json
 import os
+import subprocess
 import sys
 import tempfile
 from threading import Event
@@ -3558,6 +3559,80 @@ def test_dirty_tray_quit(qt_app):
             app.shutdown()
 
 
+def test_local_rules_removal(qt_app):
+    path = "/etc/udev/rules.d/72-flydigi-apex5.rules"
+    current = readiness.Check("rules", "udev rules", readiness.OK, path, removal_path=path)
+    missing = readiness.Check("rules", "udev rules", readiness.FAIL, "Missing", "install-rules")
+    with (patch.object(probes, "checks", return_value=[current]) as checks,
+          patch("gui.models.setup.install.request_rules") as request):
+        app, engine, root = load_shell(qt_app)
+        try:
+            root.openSection(ALL_SECTIONS.index("Setup"))
+            pump(qt_app, 10)
+            button = root.findChild(QObject, "removeRulesButton")
+            dialog = root.findChild(QObject, "removeRulesDialog")
+            check("only the local removal action is visible", button.isVisible()
+                  and not root.findChild(QObject, "usePackagedRulesButton").isVisible()
+                  and not root.findChild(QObject, "installRulesButton").isVisible())
+            button.click()
+            pump(qt_app, 10)
+            check("the confirmation names the shared file before authentication",
+                  dialog.property("visible") and path in dialog.property("subtitle") and not request.called)
+            dialog.close()
+            pump(qt_app, 10)
+            check("dismissal leaves the rules alone", not request.called and button.isVisible())
+            button.click()
+            pump(qt_app, 10)
+            checks.return_value = [missing]
+            request.return_value = subprocess.CompletedProcess([], 0, "Removed " + path, "")
+            QMetaObject.invokeMethod(dialog.findChild(QObject, "confirmRemoveRules"), "trigger")
+            pump(qt_app, 10)
+            request.assert_called_once_with(capture=True, action="remove-rules")
+            label = root.findChild(QObject, "rulesNotNeeded")
+            check("after removal Setup shows the result and offers installation",
+                  not button.isVisible() and root.findChild(QObject, "installRulesButton").isVisible()
+                  and label.isVisible() and path in label.property("text"))
+        finally:
+            app.shutdown()
+
+
+def test_packaged_rules_action(qt_app):
+    def wait_for_setup():
+        deadline = time.monotonic() + 5
+        while app.setup.busy and time.monotonic() < deadline:
+            pump(qt_app, 1)
+        assert not app.setup.busy, "timed out waiting for Setup"
+
+    override = readiness.Check("rules", "udev rules", readiness.FAIL, "Local copy", "use-packaged-rules")
+    current = readiness.Check("rules", "udev rules", readiness.OK, "/usr/lib/udev/rules.d/")
+    with (patch.object(probes, "checks", return_value=[override]) as checks,
+          patch("gui.models.setup.install.request_rules") as request):
+        app, engine, root = load_shell(qt_app)
+        try:
+            root.openSection(ALL_SECTIONS.index("Setup"))
+            wait_for_setup()
+            button = root.findChild(QObject, "usePackagedRulesButton")
+            check("Setup offers only the packaged switch without prompting",
+                  button.isVisible() and button.isEnabled() and not request.called
+                  and not root.findChild(QObject, "installRulesButton").isVisible())
+            request.return_value = subprocess.CompletedProcess([], 126, "", "")
+            button.click()
+            wait_for_setup()
+            request.assert_called_once_with(capture=True, action="use-packaged-rules")
+            check("cancelling keeps the override and allows a retry",
+                  button.isVisible() and "cancelled" in app.device.error)
+            checks.return_value = [current]
+            request.return_value = subprocess.CompletedProcess([], 0, "Saved /etc/rules.bak\n", "")
+            button.click()
+            wait_for_setup()
+            label = root.findChild(QObject, "rulesNotNeeded")
+            check("successful switch refreshes Setup and displays the backup path",
+                  request.call_count == 2 and not button.isVisible() and label.isVisible()
+                  and "/etc/rules.bak" in label.property("text"))
+        finally:
+            app.shutdown()
+
+
 def test_detection_at_launch(qt_app):
     def wait_for_setup():
         deadline = time.monotonic() + 5
@@ -3619,9 +3694,9 @@ def test_detection_at_launch(qt_app):
 
 def test_tray_controls(qt_app):
     first, second = "uid:" + "12" * 13, "uid:" + "34" * 16
-    active = {uid: {"pad": {"nickname": "Desk"}, "usb": usb, "native": usb,
+    active = {uid: {"pad": {"nickname": "Desk"}, "usb": True, "native": uid == second,
                     "pid": 123, "motors": False, "logged": False}
-              for uid, usb in ((first, True), (second, False))}
+              for uid in (first, second)}
     detector = [True, True]  # running now, enabled at login
     quits = []
 
@@ -3629,14 +3704,12 @@ def test_tray_controls(qt_app):
         detector[0] = running
         return running
 
-    def stop_relay(uid, *, include_hid):
-        assert include_hid
+    def stop_relay(uid):
         active.pop(uid)
         return True
 
-    def list_sessions(*, include_hid=False):
-        return {uid: session for uid, session in active.copy().items()
-                if include_hid or session["usb"]}
+    def list_sessions():
+        return active.copy()
 
     def wait_for(predicate):
         deadline = time.monotonic() + 5
@@ -3811,6 +3884,8 @@ def main():
                      test_vader5_retry_and_dock_visit,
                      test_discard_on_exit,
                      test_dirty_tray_quit,
+                     test_local_rules_removal,
+                     test_packaged_rules_action,
                      test_detection_at_launch,
                      test_tray_controls,
                      test_loading_the_window_is_warning_free):

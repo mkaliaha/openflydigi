@@ -40,7 +40,71 @@ class Dispatch(unittest.TestCase):
         self.assertEqual(set(commands.HOST_SCRIPTS), tools | {"flydigid", "openflydigi-host"})
         self.assertEqual(set(commands.dependencies(*commands.SCRIPTS)), set(commands.SCRIPTS))
         self.assertEqual(len(commands.INSTALLED), len(set(commands.INSTALLED)))
-        self.assertEqual(set(commands.HOST_ACTIONS.values()), {"apex5-setup", "flydigi-ds5-usbip"})
+        self.assertEqual(set(commands.HOST_ACTIONS.values()), {"apex5-setup", "flydigi-ds5"})
+
+    def test_dualsense_commands_share_usbip_checks_and_dispatch(self):
+        from flydigi.cli import ds5_usbip
+
+        for name in ("flydigi-ds5", "flydigi-ds5-usbip"):
+            main = runpy.run_path(str(ROOT / "tools" / name))["main"]
+            self.assertIs(main, ds5_usbip.main)
+            with self.subTest(script=name), patch.object(ds5_usbip, "serve", return_value=0) as serve, \
+                    patch("os.geteuid", return_value=1000) as geteuid:
+                for args in (["--hide-physical"], ["--experimental-apex6"], ["--fusion-triggers"]):
+                    self.assertEqual(main(args, self.context), 2)
+                geteuid.assert_not_called()
+                self.assertEqual(main(["--dump"], self.context), 1)
+                self.assertIn("needs root", self.context.stderr.getvalue())
+                serve.assert_not_called()
+                geteuid.return_value = 0
+                self.assertEqual(main(["--motors", "--haptics"], self.context), 0)
+                args, _ = serve.call_args.args
+                self.assertTrue(args.motors and args.haptics)
+                self.assertFalse(args.experimental_apex6)
+                self.assertEqual(main(["--experimental-apex6", "--device", "Desk", "--hide-physical"],
+                                      self.context), 0)
+                args, _ = serve.call_args.args
+                self.assertTrue(args.experimental_apex6 and args.hide_physical)
+                self.assertEqual(args.device, "Desk")
+
+    def test_setup_switches_rules_only_on_explicit_request(self):
+        from flydigi.cli import setup
+        from flydigi.host import install, probes, readiness
+
+        action = "use-packaged-rules"
+        row = readiness.Check("rules", "udev rules", readiness.FAIL, "override", action)
+        with patch.object(probes, "checks", return_value=[row]), patch("os.geteuid", return_value=1000) as uid, \
+                patch.object(install, "request_rules") as request, \
+                patch.object(install, "use_packaged_rules", return_value="/etc/test.bak") as switch:
+            self.assertEqual(setup.main([], self.context), 1)
+            self.assertIn("apex5-setup use-packaged-rules", self.context.stdout.getvalue())
+            request.assert_not_called()
+            request.return_value.returncode = 126
+            self.assertEqual(setup.main([action], self.context), 126)
+            self.assertEqual(request.call_args.kwargs["action"], action)
+            self.assertFalse(request.call_args.kwargs["capture"])
+            switch.assert_not_called()
+            uid.return_value = 0
+            self.assertEqual(setup.main([action], self.context), 0)
+            switch.assert_called_once_with()
+            self.assertIn("/etc/test.bak", self.context.stdout.getvalue())
+
+    def test_remove_rules_routes_only_the_named_action(self):
+        from flydigi.cli import setup
+        from flydigi.host import install
+
+        with patch("os.geteuid", return_value=1000) as uid, patch.object(install, "request_rules") as request, \
+                patch.object(install, "remove_rules", return_value="/etc/test.rules") as remove:
+            self.assertEqual(setup.main(["remove-rules", "/etc/test.rules"], self.context), 2)
+            request.assert_not_called()
+            request.return_value.returncode = 126
+            self.assertEqual(setup.main(["remove-rules"], self.context), 126)
+            self.assertEqual(request.call_args.kwargs["action"], "remove-rules")
+            remove.assert_not_called()
+            uid.return_value = 0
+            self.assertEqual(setup.main(["remove-rules"], self.context), 0)
+            remove.assert_called_once_with()
+            self.assertIn("Removed /etc/test.rules", self.context.stdout.getvalue())
 
     def test_incomplete_registration_fails_before_handler(self):
         parser = argparse.ArgumentParser()
@@ -107,14 +171,13 @@ class Dispatch(unittest.TestCase):
                     self.assertIn("usage:", leaf.format_help())
 
     def test_failed_live_commands_restore_process_handlers(self):
-        from flydigi.cli import ds5, ds5_usbip, run as launch
+        from flydigi.cli import ds5_usbip, run as launch
         signals = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
         before = tuple(map(signal.getsignal, signals))
-        for module in (ds5, ds5_usbip):
-            with patch("os.geteuid", return_value=0), patch.object(module, "serve", side_effect=KeyboardInterrupt):
-                with self.assertRaises(KeyboardInterrupt):
-                    module.main([], self.context)
-                self.assertEqual(tuple(map(signal.getsignal, signals)), before)
+        with patch("os.geteuid", return_value=0), patch.object(ds5_usbip, "serve", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                ds5_usbip.main([], self.context)
+            self.assertEqual(tuple(map(signal.getsignal, signals)), before)
         with patch.object(launch, "apply_config"), patch("subprocess.Popen") as proc:
             proc.return_value.wait.return_value = 7
             self.assertEqual(launch.main(["Game", "--", "game"], self.context), 7)
