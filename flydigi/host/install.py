@@ -4,13 +4,13 @@
 """Explicit host setup actions shared by the CLI and desktop."""
 from __future__ import annotations
 
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 import os
 from pathlib import Path
 import shlex
 import subprocess
 import tempfile
-from typing import Callable
+from typing import Callable, Iterator
 
 from .. import host_client
 from . import environment, probes, readiness, runtime, services, templates
@@ -152,21 +152,31 @@ def _require_stock_override() -> None:
         raise RuntimeError("Cannot switch to packaged rules. Check the override in Setup on the host.")
 
 
-def request_rules(*, capture: bool, use_packaged: bool = False,
+def _require_removable_rules() -> None:
+    environment.require_source_install()
+    if not probes.rules().removable:
+        raise RuntimeError(f"No unmodified OpenFlydigi rules to remove at {environment.RULES_TARGET}. "
+                           "Review any custom file or symlink manually.")
+
+
+def request_rules(*, capture: bool, action: str = "install-rules",
                   announce: Callable[[str], None] | None = None) -> subprocess.CompletedProcess[str]:
     """Leave terminal authentication prompts visible for an interactive CLI."""
-    if use_packaged:
+    if action == "use-packaged-rules":
         _require_stock_override()
-        argv = environment.escalation("use-packaged-rules")
-    else:
+    elif action == "remove-rules":
+        _require_removable_rules()
+    elif action == "install-rules":
         environment.require_source_install()
-        argv = environment.escalation("install-rules")
+    else:
+        raise ValueError(f"Unknown rule action: {action}")
+    argv = environment.escalation(action)
     if announce:
         announce(shlex.join(argv))
     try:
         return subprocess.run(argv, capture_output=capture, text=True, timeout=300 if capture else None)
     except (OSError, subprocess.TimeoutExpired) as exc:
-        if use_packaged:
+        if action != "install-rules":
             raise RuntimeError(f"Could not run {shlex.join(argv)}: {exc}") from exc
         copy = shlex.join(["sudo", "cp", environment.RULES_SOURCE, environment.RULES_TARGET])
         raise RuntimeError(f"Could not run {shlex.join(argv)}: {exc}. Run on the host instead:\n"
@@ -194,9 +204,9 @@ def _udevadm(*args: str) -> None:
         raise RuntimeError(f"{shlex.join(argv)}: {result.stderr.strip() or 'failed'}")
 
 
-def use_packaged_rules() -> str:
-    """Recheck after authentication, then move only the known /etc copy."""
-    _require_stock_override()
+@contextmanager
+def _move_local_rules() -> Iterator[str]:
+    """Move the local file out of udev's search path and restore it on failure."""
     local = Path(environment.RULES_TARGET)
     # Reserve a unique name outside udev's *.rules glob, even on repeat migrations.
     fd, backup = tempfile.mkstemp(dir=local.parent, prefix=local.name + ".", suffix=".bak")
@@ -208,11 +218,9 @@ def use_packaged_rules() -> str:
         raise
     try:
         if not probes.stock_rules_file(Path(backup)):
-            raise RuntimeError("The local override changed during the switch. Review it in Setup.")
+            raise RuntimeError("The local rules changed during the operation. Review them in Setup.")
         _udevadm("control", "--reload")
-        active = probes.rules()
-        if active.path != environment.PACKAGE_RULES or not active.current or active.obsolete:
-            raise RuntimeError("The packaged rules did not take effect.")
+        yield backup
     except (OSError, RuntimeError) as exc:
         try:
             # Never overwrite a new override installed during the reload.
@@ -223,4 +231,25 @@ def use_packaged_rules() -> str:
         with suppress(OSError, RuntimeError):
             _udevadm("control", "--reload")
         raise
-    return backup
+
+
+def use_packaged_rules() -> str:
+    """Recheck after authentication, then keep a backup of the known /etc copy."""
+    _require_stock_override()
+    with _move_local_rules() as backup:
+        active = probes.rules()
+        if active.path != environment.PACKAGE_RULES or not active.current or active.obsolete:
+            raise RuntimeError("The packaged rules did not take effect.")
+        return backup
+
+
+def remove_rules() -> str:
+    """Delete only the recognized local copy after a successful reload on the host."""
+    _require_removable_rules()
+    if environment.host_path(environment.RULES_TARGET) != environment.RULES_TARGET:
+        raise RuntimeError("Remove the rules on the host.")
+    with _move_local_rules() as backup:
+        if os.path.lexists(environment.RULES_TARGET) or not probes.stock_rules_file(Path(backup)):
+            raise RuntimeError("The local rules changed during removal. Review them in Setup.")
+        os.unlink(backup)
+    return environment.RULES_TARGET

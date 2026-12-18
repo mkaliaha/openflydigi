@@ -51,8 +51,8 @@ ACTIONS = {
 }
 
 
-def change_rules(*, use_packaged=False):
-    proc = install.request_rules(capture=True, use_packaged=use_packaged)
+def change_rules(action):
+    proc = install.request_rules(capture=True, action=action)
     if proc.returncode in (126, 127):
         raise RuntimeError("Device rules are unchanged. Authentication was cancelled or refused.")
     if proc.returncode:
@@ -61,8 +61,9 @@ def change_rules(*, use_packaged=False):
     return proc.stdout.strip()
 
 
-ACTIONS["installRules"] = change_rules
-ACTIONS["usePackagedRules"] = lambda: change_rules(use_packaged=True)
+ACTIONS["installRules"] = lambda: change_rules("install-rules")
+ACTIONS["removeRules"] = lambda: change_rules("remove-rules")
+ACTIONS["usePackagedRules"] = lambda: change_rules("use-packaged-rules")
 
 
 class SetupWorker(QThread):
@@ -78,7 +79,7 @@ class SetupWorker(QThread):
         error = message = ""
         try:
             result = ACTIONS[self.action]()
-            if self.action == "usePackagedRules":
+            if self.action in ("removeRules", "usePackagedRules"):
                 message = result
         except Exception as exc:                  # subprocess, permissions, OS
             error = str(exc)
@@ -157,6 +158,9 @@ class SetupChecksModel(QAbstractListModel):
 
     def has_fix(self, check_id, fix):
         return any(c.id == check_id and c.fix == fix for c in self._checks)
+
+    def removal_path(self, check_id):
+        return next((c.removal_path for c in self._checks if c.id == check_id), None)
 
     def needs(self, fix):
         return any(check.state == readiness.FAIL and check.fix == fix for check in self._checks)
@@ -285,6 +289,10 @@ class SetupModel(QObject):
         return self._checks.needs("use-packaged-rules")
 
     @Property(str, notify=changed)
+    def removableRulesPath(self):
+        return self._checks.removal_path("rules") or ""
+
+    @Property(str, notify=changed)
     def rulesMessage(self):
         return self._rules_message
 
@@ -334,6 +342,11 @@ class SetupModel(QObject):
     @Slot()
     def installRules(self):
         self._run("installRules")
+
+    @Slot()
+    def removeRules(self):
+        if self.removableRulesPath:
+            self._run("removeRules")
 
     @Slot()
     def usePackagedRules(self):

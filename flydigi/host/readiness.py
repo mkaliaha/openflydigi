@@ -20,6 +20,7 @@ class Check(NamedTuple):
     state: str
     detail: str
     fix: str | None = None
+    removal_path: str | None = None
 
 
 class RuleOverride(Enum):
@@ -34,6 +35,7 @@ class Rules:
     installed: tuple[str, ...]
     obsolete: bool
     override: RuleOverride | None = None
+    removable: bool = False
 
     @property
     def current(self) -> bool:
@@ -171,6 +173,8 @@ def _hardware(snapshot: Snapshot) -> Iterator[Check]:
 
 
 def _rules(rules: Rules, packaged: bool) -> Check:
+    # Removing a local installation is optional, never a repair for missing access.
+    removal_path = rules.path if rules.removable and not packaged else None
     if packaged and rules.override is not None:
         detail = f"{rules.path} takes precedence over the packaged rules."
         if rules.override is RuleOverride.STOCK:
@@ -183,12 +187,12 @@ def _rules(rules: Rules, packaged: bool) -> Check:
     elif rules.obsolete:
         detail = "The obsolete 99- rules are still installed."
     elif rules.current:
-        return Check("rules", "udev rules", OK, rules.path)
+        return Check("rules", "udev rules", OK, rules.path, removal_path=removal_path)
     elif rules.installed:
         detail = f"The installed rules at {rules.path} differ from this version."
     else:
         detail = "The rules for controller, dock and bootloader access are missing."
-    return Check("rules", "udev rules", FAIL, detail, None if packaged else "install-rules")
+    return Check("rules", "udev rules", FAIL, detail, None if packaged else "install-rules", removal_path)
 
 
 def _unit(helper: Helper, packaged: bool) -> Check:

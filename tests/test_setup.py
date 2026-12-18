@@ -212,7 +212,7 @@ class PackagedRulesTests(unittest.TestCase):
         self.local.write_bytes(previous)
         with patch.object(probes, "_BETA_RULES_SHA256", hashlib.sha256(previous).hexdigest()):
             self.assertEqual(self.row().fix, "use-packaged-rules")
-            install.request_rules(capture=True, use_packaged=True)
+            install.request_rules(capture=True, action="use-packaged-rules")
             self.run.assert_called_once_with(["pkexec", environment.SETUP_CLI, "use-packaged-rules"],
                                              capture_output=True, text=True, timeout=300)
             self.local.write_bytes(previous + b"# site policy\n")
@@ -228,7 +228,7 @@ class PackagedRulesTests(unittest.TestCase):
             self.assertEqual((row.state, row.fix), (readiness.FAIL, None))
             self.assertIn("manually", row.detail)
             with self.assertRaises(RuntimeError):
-                install.request_rules(capture=True, use_packaged=True)
+                install.request_rules(capture=True, action="use-packaged-rules")
             with self.assertRaises(RuntimeError):
                 install.use_packaged_rules()
             self.run.assert_not_called()
@@ -257,7 +257,7 @@ class PackagedRulesTests(unittest.TestCase):
             with patch.multiple(environment, PACKAGED=False, APPIMAGE=image):
                 self.assertIsNone(probes.rules().override)
                 with self.assertRaises(RuntimeError):
-                    install.request_rules(capture=True, use_packaged=True)
+                    install.request_rules(capture=True, action="use-packaged-rules")
                 with self.assertRaises(RuntimeError):
                     install.use_packaged_rules()
         self.run.assert_not_called()
@@ -332,6 +332,7 @@ class InstallTests(unittest.TestCase):
             DESKTOP_DIR=str(self.desktop.parent), DESKTOP_PATH=str(self.desktop),
             STALE_DESKTOP=str(self.desktop.with_name("obsolete.desktop")),
             RULES_TARGET=str(self.rules), STALE_RULES=str(self.rules.with_name("obsolete.rules")),
+            INTERMEDIATE_RULES=(), PACKAGE_RULES=str(self.root / "vendor.rules"), is_container=lambda: False,
             is_flatpak=lambda: False, host_python=lambda: "/usr/bin/python3", container_name=lambda: None,
         ))
         self.ctl = stack.enter_context(patch.object(services, "systemctl"))
@@ -427,7 +428,9 @@ class InstallTests(unittest.TestCase):
 
     def test_packaged_setup_refuses_source_changes_before_any_host_call(self):
         actions = (install.install_unit, install.remove_unit, install.install_desktop,
-                   install.remove_desktop, install.install_rules, lambda: install.request_rules(capture=True))
+                   install.remove_desktop, install.install_rules, install.remove_rules,
+                   lambda: install.request_rules(capture=True),
+                   lambda: install.request_rules(capture=True, action="remove-rules"))
         with patch.object(environment, "PACKAGED", True):
             for action in actions:
                 with self.subTest(action=action), self.assertRaisesRegex(RuntimeError, "package manager"):
@@ -443,6 +446,77 @@ class InstallTests(unittest.TestCase):
             self.run.assert_called_once_with(["test", "install-rules"], capture_output=False, text=True, timeout=None)
             install.request_rules(capture=True)
             self.run.assert_called_with(["test", "install-rules"], capture_output=True, text=True, timeout=300)
+
+    def test_source_and_appimage_remove_only_the_local_copy(self):
+        data = Path(environment.RULES_SOURCE).read_bytes()
+        package = Path(environment.PACKAGE_RULES)
+        self.rules.parent.mkdir()
+        self.run.return_value = subprocess.CompletedProcess([], 0, "", "")
+        for image in (None, "/tmp/test.AppImage"):
+            with self.subTest(image=image), patch.object(environment, "APPIMAGE", image):
+                if image:
+                    package.write_bytes(data)
+                self.rules.write_bytes(data)
+                row = checklist(rules=probes.rules())["rules"]
+                self.assertEqual((row.state, row.fix, row.removal_path), (readiness.OK, None, str(self.rules)))
+                install.request_rules(capture=True, action="remove-rules")
+                argv = self.run.call_args.args[0]
+                if image:
+                    self.assertEqual(argv, ["/usr/bin/python3", "-I", str(self.source / "host-action.py"),
+                                            "setup", "remove-rules"])
+                else:
+                    self.assertEqual(argv, ["pkexec", environment.SETUP_CLI, "remove-rules"])
+                self.run.reset_mock()
+                self.assertEqual(install.remove_rules(), str(self.rules))
+                self.run.assert_called_once_with(("udevadm", "control", "--reload"),
+                                                 capture_output=True, text=True, timeout=60)
+                self.assertEqual(list(self.rules.parent.iterdir()), [])
+                current = probes.rules()
+                self.assertFalse(current.removable)
+                self.assertEqual(current.current, bool(image))
+                if image:
+                    self.assertEqual(current.path, str(package))
+                    self.assertEqual(package.read_bytes(), data)
+                with self.assertRaises(RuntimeError):
+                    install.remove_rules()
+
+    def test_older_local_copy_offers_refresh_and_optional_removal(self):
+        previous = b"old rules\n"
+        self.rules.parent.mkdir()
+        self.rules.write_bytes(previous)
+        with patch.object(probes, "_BETA_RULES_SHA256", hashlib.sha256(previous).hexdigest()):
+            row = checklist(rules=probes.rules())["rules"]
+            self.assertEqual((row.state, row.fix, row.removal_path),
+                             (readiness.FAIL, "install-rules", str(self.rules)))
+            self.run.return_value = subprocess.CompletedProcess([], 1, "", "reload failed")
+            with self.assertRaisesRegex(RuntimeError, "reload failed"):
+                install.remove_rules()
+            self.assertEqual(self.rules.read_bytes(), previous)
+            self.assertEqual(list(self.rules.parent.iterdir()), [self.rules])
+
+    def test_removal_preserves_missing_custom_and_linked_rules(self):
+        def refused():
+            self.assertIsNone(checklist(rules=probes.rules())["rules"].removal_path)
+            with self.assertRaises(RuntimeError):
+                install.request_rules(capture=True, action="remove-rules")
+            with self.assertRaises(RuntimeError):
+                install.remove_rules()
+
+        self.rules.parent.mkdir()
+        refused()
+        for target in (environment.RULES_SOURCE, "/dev/null", self.root / "missing"):
+            self.rules.symlink_to(target)
+            refused()
+            self.assertTrue(self.rules.is_symlink())
+            self.rules.unlink()
+        data = Path(environment.RULES_SOURCE).read_bytes()
+        self.rules.write_bytes(data)
+        install.request_rules(capture=True, action="remove-rules")
+        self.run.reset_mock()
+        self.rules.write_bytes(data + b"# site policy\n")
+        refused()
+        self.assertEqual(self.rules.read_bytes(), data + b"# site policy\n")
+        self.run.assert_not_called()
 
     def test_launcher_and_rule_changes_stay_in_requested_locations(self):
         self.run.return_value = subprocess.CompletedProcess([], 0, "", "")

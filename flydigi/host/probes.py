@@ -126,14 +126,16 @@ _BETA_RULES_SHA256 = "36b216d63997ef4708c9a40b63900752a4055bdf1265e042e14bfc883d
 
 def stock_rules_file(local: Path) -> bool:
     """Recognize unmodified copies both before and after the move."""
-    package = Path(environment.PACKAGE_RULES)
-    if local.is_symlink() or not local.is_file() or package.is_symlink() or not package.is_file():
+    source = Path(environment.RULES_SOURCE)
+    if local.is_symlink() or not local.is_file():
         return False
     try:
-        if not package.samefile(environment.RULES_SOURCE):
-            return False
+        if environment.PACKAGED:
+            package = Path(environment.PACKAGE_RULES)
+            if package.is_symlink() or not package.is_file() or not package.samefile(source):
+                return False
         data = local.read_bytes()
-        return data == package.read_bytes() or hashlib.sha256(data).hexdigest() == _BETA_RULES_SHA256
+        return data == source.read_bytes() or hashlib.sha256(data).hexdigest() == _BETA_RULES_SHA256
     except OSError:
         return False
 
@@ -151,7 +153,9 @@ def rules() -> readiness.Rules:
                 and not any(os.path.lexists(p) for p in environment.INTERMEDIATE_RULES)
                 and stock_rules_file(Path(installed))):
             override = readiness.RuleOverride.STOCK
-    return readiness.Rules(path, expected, rule_lines(installed), obsolete, override)
+    removable = (not environment.PACKAGED and path == environment.RULES_TARGET
+                 and bool(expected) and stock_rules_file(Path(installed)))
+    return readiness.Rules(path, expected, rule_lines(installed), obsolete, override, removable)
 
 
 def rules_installed() -> bool:
