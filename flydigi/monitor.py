@@ -29,14 +29,18 @@ The declared `type` in vDefines is not used for the read size; every hop reads
 Requires kernel.yama.ptrace_scope = 0 (or CAP_SYS_PTRACE) to read another
 process's memory as the same user.
 """
-import json
+from __future__ import annotations
+
 import os
+from pathlib import Path
 import re
 import struct
 import time
 
+from .codecs import game_rules
 from .effects import common_effect_payload
-from .runtime.processes import command_names, has_executable_mapped
+from .runtime.processes import command_names, executable, has_executable_mapped
+from .storage import files
 
 SIDE_LEFT = 1
 SIDE_RIGHT = 2
@@ -51,16 +55,93 @@ class ModuleNotFound(Exception):
     pass
 
 
-def load_config(path):
-    """Load an XGameMonitor config.
+def config_text(raw: bytes) -> str:
+    """Newtonsoft tolerates trailing commas and BOMs. Some configs need both."""
+    return re.sub(r",(\s*[}\]])", r"\1", raw.decode("utf-8-sig"))
 
-    These are not strict JSON -- Newtonsoft tolerates trailing commas and BOMs
-    and several shipped configs rely on that.
-    """
-    with open(path, encoding="utf-8-sig") as fh:
-        raw = fh.read()
-    raw = re.sub(r",(\s*[}\]])", r"\1", raw)
-    return json.loads(raw)
+
+def _trigger(trigger: object, *, default: bool = False) -> None:
+    if trigger is None:
+        return
+    if (not isinstance(trigger, dict) or type(trigger.get("use_default", False)) is not bool
+            or (default and trigger.get("use_default"))):
+        raise ValueError("invalid XGameMonitor trigger")
+    for side in ("left", "right"):
+        if trigger.get(side) is not None:
+            game_rules.validate_effect(trigger[side], "param")
+
+
+def _match_type(condition: dict) -> str:
+    mode = condition.get("match_type", "and")
+    if mode not in ("and", "or"):
+        raise ValueError("invalid XGameMonitor match_type")
+    return mode
+
+
+def _comparison(item: dict) -> tuple[str, int]:
+    op = item.get("op")
+    value = item.get("value")
+    if (not isinstance(op, str) or op not in game_rules.COMPARISONS
+            or not isinstance(value, (str, int)) or isinstance(value, bool)):
+        raise ValueError("invalid XGameMonitor comparison")
+    return op, int(value)
+
+
+def _validate_condition(condition: object) -> None:
+    if (not isinstance(condition, dict)
+            or not isinstance(condition.get("items"), list) or not condition["items"]):
+        raise ValueError("invalid XGameMonitor condition")
+    _match_type(condition)
+    for item in condition["items"]:
+        if (not isinstance(item, dict) or not isinstance(item.get("use_define"), str)
+                or type(item.get("modNum", 0)) is not int):
+            raise ValueError("invalid XGameMonitor condition item")
+        if item.get("op") == "in":
+            values = item.get("values")
+            if not isinstance(values, list) or not all(type(v) in (str, int) for v in values):
+                raise ValueError("invalid XGameMonitor comparison list")
+        else:
+            _comparison(item)
+
+
+def parse_config(raw: bytes, *, expected_process: str | None = None) -> dict:
+    """Decode and check the same rules for installation and playback."""
+    config = files.decode(config_text(raw), maximum=game_rules.MAX_CONFIG, label="XGameMonitor config")
+    if not isinstance(config, dict):
+        raise ValueError("expected an XGameMonitor config object")
+    name = config.get("process_name")
+    defines = config.get("vDefines")
+    filters = config.get("vFilters")
+    if (not isinstance(name, str) or not executable(name)
+            or (expected_process is not None and executable(name) != expected_process)
+            or not isinstance(config.get("module_name"), (str, type(None)))
+            or not game_rules.valid_duration(config.get("period", 1000), milliseconds=True)
+            or not isinstance(defines, list) or not defines or not isinstance(filters, list)):
+        raise ValueError("invalid or mismatched XGameMonitor config")
+    for define in defines:
+        if (not isinstance(define, dict) or not isinstance(define.get("name", ""), str)
+                or not isinstance(define.get("offset"), list) or not define["offset"]
+                or not all(type(offset) is int for offset in define["offset"])):
+            raise ValueError("invalid XGameMonitor definition")
+    _trigger(config.get("trigger_default"), default=True)
+    for rule in filters:
+        if not isinstance(rule, dict) or type(rule.get("priority", 0)) is not int:
+            raise ValueError("invalid XGameMonitor filter")
+        watch = rule.get("watch_change_define", [])
+        if not isinstance(watch, list) or not all(isinstance(key, str) for key in watch):
+            raise ValueError("invalid XGameMonitor watch list")
+        _validate_condition(rule.get("vCondition"))
+        _trigger(rule.get("trigger"))
+        after = rule.get("trigger_after")
+        if after is not None:
+            if not isinstance(after, dict) or not game_rules.valid_duration(after.get("duration", 0), milliseconds=True):
+                raise ValueError("invalid delayed XGameMonitor trigger")
+            _trigger(after.get("trigger"))
+    return config
+
+
+def load_config(path: Path | str) -> dict:
+    return parse_config(files.read(path, maximum=game_rules.MAX_CONFIG, label="XGameMonitor config"))
 
 
 def find_process(process_name):
@@ -71,10 +152,9 @@ def find_process(process_name):
     carries the game's path in its cmdline. Those match by name but have no PE
     mapped, so require the candidate to have actually mapped the executable.
     """
-    exe_name = process_name.lower()
-    if not exe_name.endswith(".exe"):
-        exe_name += ".exe"
-    wanted = {process_name.lower(), exe_name}
+    stem = executable(process_name)
+    exe_name = stem + ".exe"
+    wanted = {stem, exe_name}
 
     fallback = None
     for entry in os.listdir("/proc"):
@@ -182,38 +262,17 @@ def _condition_ok(item, values):
     if op == "in":
         return str(current) in [str(v) for v in (item.get("values") or [])]
     try:
-        expected = int(item.get("value"))
-    except (TypeError, ValueError):
+        op, expected = _comparison(item)
+    except ValueError:
         return False
-    if op == ">=":
-        return current >= expected
-    if op == ">":
-        return current > expected
-    if op == "<=":
-        return current <= expected
-    if op == "<":
-        return current < expected
-    if op == "=":
-        return current == expected
-    if op == "!=":
-        return current != expected
-    return False
+    return game_rules.COMPARISONS[op](current, expected)
 
 
 def _filter_matches(vfilter, values):
     condition = vfilter.get("vCondition") or {}
     items = condition.get("items") or []
-    match_type = condition.get("match_type")
-    result = False
-    for i, item in enumerate(items):
-        ok = _condition_ok(item, values)
-        if i == 0:
-            result = ok
-        elif match_type == "and":
-            result = result and ok
-        elif match_type == "or":
-            result = result or ok
-    return result
+    combine = all if _match_type(condition) == "and" else any
+    return bool(items) and combine(_condition_ok(item, values) for item in items)
 
 
 class Engine:

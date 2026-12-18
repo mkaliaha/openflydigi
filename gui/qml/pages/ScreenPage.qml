@@ -157,6 +157,14 @@ Kirigami.ScrollablePage {
                 onActivated: index => App.screen.stockIndex = index
             }
 
+            Kirigami.InlineMessage {
+                objectName: "screenDownloadWarning"
+                Layout.fillWidth: true
+                visible: App.screen.stockDownloadHint !== "" && !App.screen.stockDownloaded
+                type: Kirigami.MessageType.Warning
+                text: App.downloadWarning
+            }
+
             FormCard.FormButtonDelegate {
                 objectName: "screenDownloadStock"
                 Layout.fillWidth: true

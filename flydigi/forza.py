@@ -13,12 +13,17 @@ reused verbatim.
 
 Enable in game: HUD and Gameplay -> Data Out -> ON, IP 127.0.0.1, port 5300.
 """
-import json
+from __future__ import annotations
+
+import math
+from pathlib import Path
 import socket
 import struct
 from time import monotonic
 
 from . import effects
+from .codecs import game_rules
+from .storage import files
 
 
 FORZA_DATA_OUT_PORT = 5300
@@ -149,22 +154,38 @@ def parse(buf):
     return out
 
 
+def _condition(action: dict) -> str:
+    mode = action.get("condition", "and")
+    if not isinstance(mode, str) or mode.lower() not in ("and", "or"):
+        raise ValueError("invalid Forza condition")
+    return mode.lower()
+
+
+def _operand(op: object, value: object, *, boolean: bool) -> float | bool:
+    if boolean:
+        text = str(value).strip().lower()
+        if op not in ("=", "!=") or text not in ("true", "false"):
+            raise ValueError("invalid Forza boolean comparison")
+        return text == "true"
+    if (not isinstance(op, str) or op not in game_rules.COMPARISONS
+            or not isinstance(value, (int, float, str)) or isinstance(value, bool)):
+        raise ValueError("invalid Forza numeric comparison")
+    try:
+        number = float(value)
+    except (ValueError, OverflowError) as exc:
+        raise ValueError("invalid Forza number") from exc
+    if not math.isfinite(number):
+        raise ValueError("invalid Forza number")
+    return number
+
+
 def _compare(value, op, expected):
     """Mirror ConfigHelper.CheckValue, including its float equality tolerance."""
     if value is None:
         return False
-    if isinstance(value, bool):
-        want = str(expected).strip().lower()
-        if want in ("true", "false"):
-            want = want == "true"
-            if op == "=":
-                return value == want
-            if op == "!=":
-                return value != want
-        return False
     try:
-        number = float(expected)
-    except (TypeError, ValueError):
+        number = _operand(op, expected, boolean=isinstance(value, bool))
+    except ValueError:
         return False
     if isinstance(value, float):
         # Flydigi uses a tolerance of 1.0 for float equality. Replicated so the
@@ -173,19 +194,7 @@ def _compare(value, op, expected):
             return abs(value - number) < 1.0
         if op == "!=":
             return abs(value - number) > 1.0
-    if op == "=":
-        return value == number
-    if op == "!=":
-        return value != number
-    if op == "<":
-        return value < number
-    if op == "<=":
-        return value <= number
-    if op == ">":
-        return value > number
-    if op == ">=":
-        return value >= number
-    return False
+    return game_rules.COMPARISONS[op](value, number)
 
 
 def _match(action, packet, last):
@@ -194,7 +203,7 @@ def _match(action, packet, last):
     Folds left to right with no operator precedence, exactly as ConfigHelper does.
     """
     result = False
-    condition = (action.get("condition") or "and").lower()
+    condition = _condition(action)
     for i, filt in enumerate(action.get("filters") or []):
         key = filt.get("key")
         value = packet.get(key)
@@ -308,9 +317,39 @@ class Engine:
         return max(0.001, deadline - monotonic())
 
 
-def load_config(path):
-    with open(path) as fh:
-        return json.load(fh)
+def parse_config(raw: bytes) -> dict:
+    """Decode and check the same rules for installation and playback."""
+    config = files.decode(raw.decode("utf-8"), maximum=game_rules.MAX_CONFIG, label="Forza config")
+    if not isinstance(config, dict):
+        raise ValueError("expected a Forza config object")
+    actions = config.get("actions")
+    if not isinstance(actions, list) or not actions:
+        raise ValueError("invalid Forza rules")
+    for action in actions:
+        if (not isinstance(action, dict) or not isinstance(action.get("name", ""), str)
+                or not game_rules.valid_duration(action.get("duration", 0))
+                or not isinstance(action.get("filters"), list) or not action["filters"]):
+            raise ValueError("invalid Forza action or filters")
+        _condition(action)
+        for item in action["filters"]:
+            if (not isinstance(item, dict) or not isinstance(item.get("key"), str)
+                    or item["key"] not in FIELDS or type(item.get("changed", False)) is not bool):
+                raise ValueError("invalid Forza filter")
+            if not item.get("changed"):
+                _operand(item.get("op"), item.get("value"), boolean=item["key"] == "IsRaceOn")
+        for key in ("trigger", "afterTrigger"):
+            spec = action.get(key)
+            if key == "afterTrigger" and spec is None:
+                continue
+            side = spec.get("side") if isinstance(spec, dict) else None
+            if not isinstance(side, str) or side.lower() not in SIDE_BY_NAME:
+                raise ValueError("invalid Forza trigger side")
+            game_rules.validate_effect(spec, "params")
+    return config
+
+
+def load_config(path: Path | str) -> dict:
+    return parse_config(files.read(path, maximum=game_rules.MAX_CONFIG, label="Forza config"))
 
 
 def listen(port=FORZA_DATA_OUT_PORT, bind="127.0.0.1"):

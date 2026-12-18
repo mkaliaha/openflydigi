@@ -123,6 +123,21 @@ def test_condition_ops():
     return ok
 
 
+def test_missing_match_type():
+    """A change to the second define alone must engage and release the effect."""
+    items = [dict(use_define="speed", op=">", value=0), dict(use_define="gear", op="=", value=2)]
+    rule = dict(vCondition=dict(items=items), trigger=dict(right=dict(mode=1)))
+    rec = Recorder()
+    engine = monitor.Engine(dict(vFilters=[rule], trigger_default=dict(right=dict(mode=0))), rec)
+    engine.values = dict(speed=10)
+    engine.evaluate(["speed"])
+    for gear in (2, 1):
+        engine.values["gear"] = gear
+        engine.evaluate(["gear"])
+    modes = [mode for _, mode, _ in rec.sent]
+    return check("missing match_type requires every condition", modes == [0, 1, 0], f"sent={modes}")
+
+
 def test_engine_with_real_config():
     """Drive the Sekiro config with synthetic values and check effects fire."""
     path = os.path.join(ROOT, "work/monitor/035/mods/sekiro/configs/sekiro.json")
@@ -163,8 +178,9 @@ def main():
     print("shipped configs:")
     r3 = test_real_configs()
     print("engine:")
+    match_type_ok = test_missing_match_type()
     r4 = test_engine_with_real_config()
-    ok = all([r1, r2, r3, r4])
+    ok = all([r1, r2, r3, r4, match_type_ok])
     print(f"\n{'all passed' if ok else 'FAILURES'}")
     return 0 if ok else 1
 

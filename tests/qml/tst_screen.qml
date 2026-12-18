@@ -123,6 +123,9 @@ TestCase {
         verify(editions.visible && editions.enabled);
         compare(editions.model.length, 10);
         const download = findChild(page, "screenDownloadStock");
+        const warning = findChild(page, "screenDownloadWarning");
+        verify(warning.visible);
+        compare(warning.text, App.downloadWarning);
         verify(download.visible && download.enabled);
         compare(download.text, "Download from Flydigi");
         verify(download.description.includes("Apex 5"));
@@ -132,10 +135,12 @@ TestCase {
         verify(Fixture.loadStockImage());
         compare(editions.currentIndex, 7);
         compare(download.text, "Open downloaded image");
+        verify(!warning.visible);
         for (let i = 0; i < editions.model.length; ++i)
             compare(editions.model[i].includes("Downloaded"), [0, 6, 7].includes(i));
         editions.activated(1);
         compare(download.text, "Download from Flydigi");
+        verify(warning.visible);
         editions.activated(0);
         compare(download.text, "Open downloaded image");
         tryCompare(App.screen, "frameCount", 2);

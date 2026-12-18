@@ -63,7 +63,10 @@ def command(argv, context):
 
 def execute(args, ap, context):
 
-    config = monitor.load_config(args.config)
+    try:
+        config = monitor.load_config(args.config)
+    except (OSError, ValueError) as exc:
+        ap.exit(1, f"Could not read {args.config}: {exc}\n")
     process_name = args.process or config.get("process_name")
     log(f"{config.get('game_name') or '?'} -- process {process_name!r}, "
         f"{len(config.get('vDefines') or [])} defines, "

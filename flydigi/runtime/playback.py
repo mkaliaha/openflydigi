@@ -17,9 +17,9 @@ from ..codecs import renderer
 from .processes import Scanner
 
 
-def game_exited(process: str) -> bool:
+def game_exited(process: str, aliases: tuple[str, ...] = ()) -> bool:
     """Proton can close audio before the executable exits. Ignore launcher wrappers."""
-    scanner = Scanner(games.process_index([dict(processGameName=process)]))
+    scanner = Scanner(games.process_index([dict(processGameName=process, processGameNames=aliases)]))
     deadline = time.monotonic() + desktop.GAME_EXIT_GRACE
     while True:
         if not any(confidence for _, confidence in scanner.refresh().values()):
@@ -34,9 +34,10 @@ class Control:
     """One reader drains stderr, leaving the HID loop free of log and JSON work."""
 
     def __init__(self, stream: str = "", process: str | None = None,
-                 recorder: diagnostics.Recorder | None = None) -> None:
+                 recorder: diagnostics.Recorder | None = None, *, aliases: tuple[str, ...] = ()) -> None:
         self.stream = stream
         self.process = process
+        self.aliases = aliases
         self.recorder = recorder
         self.structured = False
         self.started = False
@@ -110,7 +111,7 @@ class Control:
             nodes = desktop.playback_nodes(running_only=False)
             if any(str(n["object.serial"]) == self.stream for n in nodes):
                 return status
-            if game_exited(self.process):
+            if game_exited(self.process, self.aliases):
                 self.event("Game exited after audio stream closed")
                 return 0
             self.event("Audio stream disappeared while the game was still running")
@@ -183,7 +184,7 @@ def control(selector: str, mode: str | None, game: str, stream: str | None, *,
     process = title.get("process") if title and mode == "Auto" and not preset else None
     with diagnostics.record(selector, mode, game, stream, preset=preset,
                             label=title["label"] if title else None) as recorder:
-        yield Control(stream or "", process, recorder)
+        yield Control(stream or "", process, recorder, aliases=title.get("processGameNames", ()) if title else ())
 
 
 @contextmanager

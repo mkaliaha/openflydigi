@@ -3,11 +3,14 @@
 # SPDX-License-Identifier: MIT
 set -euo pipefail
 
+# Check the typed rule parsers in the legacy playback engines.
+mypy --follow-imports=silent flydigi/forza.py flydigi/monitor.py
+
 # Check contracts strictly, following calls into adapters with partial annotations.
 mypy --follow-imports=silent --check-untyped-defs --disallow-untyped-defs \
     gui/models/playback_status.py gui/navigation_policy.py gui/models/mapping_editor.py \
     flydigi/runtime/controller.py flydigi/runtime/inventory.py flydigi/runtime/library.py flydigi/runtime/apex_telemetry.py flydigi/runtime/gpa6_jobs.py flydigi/runtime/gpa6_sessions.py flydigi/runtime/settings.py gui/jobs/base.py gui/jobs/reports.py gui/jobs/requests.py \
-    flydigi/domain flydigi/application flydigi/storage flydigi/runtime/gpa6_reset.py \
+    flydigi/domain flydigi/application flydigi/storage flydigi/runtime/gpa6_reset.py flydigi/game_mods.py flydigi/codecs/game_rules.py \
     flydigi/codecs/renderer.py flydigi/runtime/processes.py flydigi/runtime/playback.py \
     flydigi/runtime/engines.py flydigi/runtime/supervisor.py \
     flydigi/runtime/auto.py flydigi/runtime/auto_output.py flydigi/auto_apex5.py flydigi/runtime/relay_workers.py \

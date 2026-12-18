@@ -26,6 +26,7 @@ from flydigi import device as flydigi_device
 from flydigi import motion, registry
 from flydigi.codecs import legacy
 from flydigi.codecs.legacy import layout
+from flydigi.storage import files
 from tests.fake_pad import bind_worker, blank_blob
 
 # Load-bearing: importing this runs the QmlElement decorators, which is what
@@ -538,7 +539,7 @@ class Fixture(QObject):
         image = screen_stock.StockImage(2, hashlib.sha256(data).hexdigest(), "test.bin")
         with tempfile.TemporaryDirectory() as root, patch.object(screen_stock.games, "DATA_DIR", Path(root)), \
                 patch.dict(screen_stock.IMAGES, {128: image, 149: image, 150: image}):
-            screen_stock.games.write_download(screen_stock.path_for(150), data)
+            files.write_atomic(screen_stock.path_for(150), data)
             screen = self._app.screen
             screen.refreshStockCache()
             if not screen.stockDownloaded:

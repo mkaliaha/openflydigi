@@ -4,15 +4,15 @@
 """Verify and reuse Flydigi stock animations without opening a device."""
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 import hashlib
 import io
 from pathlib import Path
-import subprocess
 
-from . import games
+from . import downloads, games
 from .codecs.panel import FRAME_LEN
-from .storage.files import read
+from .storage import files
 
 WEB = "https://space_station.flydigi.com/assets/"
 INSTALLER = ("https://tencent-android.cdn.flydigi.com/PC/SpaceStation4.0/"
@@ -81,7 +81,7 @@ def cached_files() -> dict[int, Path]:
             continue
         path = path_for(sku)
         try:
-            data = read(path, maximum=image.size, label="stock image")
+            data = files.read(path, maximum=image.size, label="stock image")
             editions = matching_editions(data, downloaded_for=sku)
         except (OSError, ValueError):
             continue
@@ -89,26 +89,10 @@ def cached_files() -> dict[int, Path]:
     return found
 
 
-def _download(url: str, size: int, *, partial: bool = False) -> bytes:
-    # Python's TLS hostname check rejects the underscore in space_station.
-    # curl verifies the vendor certificate and can fetch just the required range.
-    cmd = ["curl", "--disable", "--fail", "--silent", "--show-error", "--location",
-           "--proto", "=https", "--max-time", "90", "--max-filesize", str(size)]
-    if partial:
-        cmd.extend(["--range", f"0-{size - 1}"])
-    try:
-        result = subprocess.run([*cmd, url], capture_output=True)
-    except FileNotFoundError as exc:
-        raise ValueError("Install curl to download stock images or choose a local .bin file.") from exc
-    if result.returncode:
-        raise ValueError(result.stderr.decode(errors="replace").strip() or "Flydigi download failed.")
-    return result.stdout
-
-
 def _installer_images() -> dict[int, bytes]:
     import lzma
 
-    prefix = _download(INSTALLER, PREFIX_SIZE, partial=True)
+    prefix = downloads.read(INSTALLER, PREFIX_SIZE, timeout=90, partial=True)
     if len(prefix) != PREFIX_SIZE or hashlib.sha256(prefix).hexdigest() != PREFIX_SHA256:
         raise ValueError("Space Station 4.2.3.1 download failed SHA-256 verification.")
     compressed = io.BytesIO(prefix)
@@ -125,15 +109,17 @@ def _installer_images() -> dict[int, bytes]:
         return images
 
 
-def fetch(device_type: int) -> Path:
+def fetch(device_type: int, *, before_download: Callable[[], None] | None = None) -> Path:
     image = IMAGES.get(device_type)
     if image is None:
         raise ValueError("No stock animation for this controller edition.")
     cached = cached_files()
     if device_type in cached:
         return cached[device_type]
+    if before_download is not None:
+        before_download()
     if isinstance(image.source, str):
-        images = {device_type: _download(WEB + image.source, image.size)}
+        images = {device_type: downloads.read(WEB + image.source, image.size, timeout=90)}
     else:
         images = _installer_images()
     # Check the whole batch before publishing any of it.
@@ -141,5 +127,5 @@ def fetch(device_type: int) -> Path:
         matching_editions(data, downloaded_for=sku)
     for sku, data in images.items():
         if sku not in cached:
-            games.write_download(path_for(sku), data)
+            files.write_atomic(path_for(sku), data)
     return path_for(device_type)

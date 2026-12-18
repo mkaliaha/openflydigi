@@ -9,7 +9,8 @@ import os
 from pathlib import Path
 import re
 
-from . import games, xhaptics_games as catalog, xhaptics_presets as presets
+from . import xhaptics_games as catalog, xhaptics_presets as presets
+from .storage import files
 
 
 def directory():
@@ -33,7 +34,7 @@ def _read(path):
 def _write(path, data):
     raw = json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False).encode() + b"\n"
     if not path.exists() or path.read_bytes() != raw:
-        games.write_download(path, raw)
+        files.write_atomic(path, raw)
 
 
 @contextmanager
@@ -65,7 +66,7 @@ def inventory():
     }
 
 
-def resolve(name):
+def resolve(name, *, packages=None):
     """Return a base profile and the ordered files that override it."""
     layers = [directory() / "global.json"]
     if name == "default":
@@ -81,7 +82,8 @@ def resolve(name):
     local = presets.directory() / "game_profiles" / (name + ".json")
     if local.is_file():
         return local, []
-    packages = catalog.catalog(include_telemetry=True)
+    if packages is None:
+        packages = catalog.catalog(include_telemetry=True)
     if not packages:
         raise ValueError("run tools/fetch-configs --xhaptics-list or add a custom game with tools/xhaptics-profiles add")
     package = catalog.select(packages, name)
@@ -164,8 +166,8 @@ def _validate(values):
 
 
 class Profile:
-    def __init__(self, name):
-        base, layers = resolve(name)
+    def __init__(self, name, *, packages=None):
+        base, layers = resolve(name, packages=packages)
         if not layers:
             raise ValueError("choose default, a catalog game or a registered custom game")
         self.inherited = _base_values(base)

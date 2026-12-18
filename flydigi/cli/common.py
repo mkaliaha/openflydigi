@@ -14,6 +14,11 @@ import sys
 from typing import Any, Callable, Iterator, Sequence, TextIO, Union
 
 
+def warn_download() -> None:
+    from ..downloads import WARNING
+    print(f"Warning! {WARNING}", file=sys.stderr, flush=True)
+
+
 class Effect(Enum):
     """What a parsed command can attempt, independent of live device support."""
     OFFLINE = "offline"

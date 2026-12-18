@@ -78,8 +78,27 @@ TestCase {
                "wrong message: " + placeholder.text);
         verify(findChild(page, "updateListPlaceholderAction"),
                "no way to fetch the list from the placeholder");
+        findChild(page, "updateListPlaceholderAction").trigger();
+        let prompt = findChild(page, "gameDownloadPrompt");
+        tryCompare(prompt, "visible", true);
+        compare(prompt.subtitle, App.downloadWarning);
+        verify(!App.fetchingGames);
+        prompt.reject();
+        tryCompare(prompt, "visible", false);
+        verify(!App.fetchingGames);
 
         Fixture.seedGames(sampleGames);
+    }
+
+    function test_update_list_warns_before_replacing_an_existing_list() {
+        findChild(page, "updateListAction").trigger();
+        let prompt = findChild(page, "gameDownloadPrompt");
+        tryCompare(prompt, "visible", true);
+        compare(prompt.subtitle, App.downloadWarning);
+        prompt.reject();
+        tryCompare(prompt, "visible", false);
+        verify(!App.fetchingGames);
+        compare(App.games.total, sampleGames.length);
     }
 
     function test_a_search_matching_nothing_is_not_a_missing_list() {

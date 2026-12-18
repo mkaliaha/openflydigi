@@ -31,9 +31,27 @@ Kirigami.ScrollablePage {
             text: App.fetchingGames ? "Updating…" : "Update list"
             icon.name: "download"
             enabled: !App.fetchingGames
-            onTriggered: App.fetchGameList()
+            onTriggered: downloadPrompt.open()
         }
     ]
+
+    Kirigami.PromptDialog {
+        id: downloadPrompt
+        objectName: "gameDownloadPrompt"
+        title: "Update the game list from Flydigi?"
+        subtitle: App.downloadWarning
+        standardButtons: Kirigami.Dialog.Cancel
+        customFooterActions: Kirigami.Action {
+            objectName: "confirmGameDownload"
+            text: "Update list"
+            icon.name: "download"
+            enabled: !App.fetchingGames
+            onTriggered: {
+                downloadPrompt.close()
+                App.fetchGameList()
+            }
+        }
+    }
 
     readonly property string selectedDetail: selectedRow < 0
                                              ? "" : App.games.detailAt(selectedRow)
@@ -125,7 +143,7 @@ Kirigami.ScrollablePage {
         text: "Update list"
         icon.name: "download"
         enabled: !App.fetchingGames
-        onTriggered: App.fetchGameList()
+        onTriggered: downloadPrompt.open()
     }
 
     Kirigami.Action {
@@ -170,8 +188,7 @@ Kirigami.ScrollablePage {
             icon.name: page.haveNoList ? "applications-games" : "edit-find"
             text: page.haveNoList ? "No game list yet" : "Nothing matches"
             explanation: page.haveNoList
-                ? "\"Update list\" fetches it from Flydigi's public API — "
-                  + "that is the only time this app contacts them."
+                ? "Choose “Update list” to download the adaptive-trigger game list from Flydigi."
                 : "None of the " + App.games.total + " games in the list match "
                   + "the search and the route filter."
             helpfulAction: page.haveNoList ? fetchAction : clearFiltersAction

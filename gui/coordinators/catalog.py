@@ -45,10 +45,7 @@ class Catalog(QObject):
 
     @Slot()
     def fetch(self):
-        """Download the game list from Flydigi's public API.
-
-        The only time this application contacts them, and only when asked.
-        """
+        """Refresh only the adaptive-trigger catalog when requested."""
         if self._fetch is not None:
             return
         self._fetch = FetchThread()

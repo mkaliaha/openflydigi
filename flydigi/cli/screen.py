@@ -54,7 +54,7 @@ import argparse
 from contextlib import contextmanager
 import sys
 
-from .common import Effect, register, resolve, run
+from .common import Effect, register, resolve, run, warn_download
 from flydigi.codecs import panel
 from flydigi import device, gpa6, identity, registry, screen, screen_stock, settings
 from flydigi.application.screens import (APEX6_MAX_FRAMES, LEGACY_MAX_FRAMES,
@@ -366,7 +366,7 @@ def do_animate(args):
 
 
 def do_fetch_stock(args):
-    print(screen_stock.fetch(args.device_type))
+    print(screen_stock.fetch(args.device_type, before_download=warn_download))
     return 0
 
 

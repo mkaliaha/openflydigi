@@ -93,7 +93,7 @@ class RendererTests(unittest.TestCase):
                     control.receive('XH_STATS {"input":0,"gripPeak":0,"triggerPeak":0,"voice":false}')
                     control.receive("xhaptics-render: playback stream ended")
                 self.assertEqual(control.complete(1), 0)
-                exited.assert_called_once_with(GAME["process"])
+                exited.assert_called_once_with(GAME["process"], ())
 
     def test_second_stream_cannot_repair_conflicting_capture_evidence(self):
         monitor = playback.Control("34", GAME["process"])
@@ -253,6 +253,17 @@ r = struct.pack("<4sB24f", b"XH01", 12, *([0,.5,-.25]*8))
                 data = diag.latest(PAD)
                 self.assertEqual(data["status"], "Stopped" if exits else "Failed")
                 self.assertIn("Game exited" if exits else "still running", data["log"])
+
+    def test_auto_exit_checks_the_alternate_executable(self):
+        title = dict(GAME, label="Example", processGameNames=("alternate.exe",))
+        with patch.object(desktop, "titles", return_value=([title], [])), \
+                patch.object(desktop, "playback_nodes", return_value=[]), \
+                patch.object(desktop, "GAME_EXIT_GRACE", 0), patch.object(playback, "Scanner") as scanner, \
+                playback.control(PAD, "Auto", "42", "34") as control:
+            scanner.return_value.refresh.return_value = {11: (title, 2)}
+            control.ready = control.capture_ended = True
+            self.assertEqual(control.result(1), 1)
+            self.assertIn("alternate", scanner.call_args.args[0])
 
     def test_capture_errors_are_not_game_exits(self):
         with patch.object(desktop, "titles", return_value=([dict(GAME, label="Example")], [])), \

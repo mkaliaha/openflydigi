@@ -27,6 +27,14 @@ native routines were disassembled and emulated offline. All 119 files in the
 5.0.1.4 release manifest matched their SHA-256 hashes. Its generation date is
 2026-09-21.
 
+The Space Station 4.2.2.3 renderer requests `/pc/adapter_trigger/list` with
+`version=0`. Its HTTP client sets `appVersion` from the app version and
+sends the interface language. The separate 5.0.2.12 Engine builds a
+versioned request with `appVersion` and `language`. On December 18, 2026,
+requests with desktop versions 4.2.2.3 and 4.2.3.1 returned the same games.
+The [catalog comparison](../development/game-detection.md#catalog-downloads)
+records how the Engine response differed.
+
 First-party inputs:
 
 - [Web Space Station](https://space_station.flydigi.com/).

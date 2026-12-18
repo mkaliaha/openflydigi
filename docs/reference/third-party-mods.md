@@ -142,18 +142,36 @@ snapshot instead of relying on a URL copied into documentation:
 tools/fetch-configs --all-mods
 ```
 
-The command refreshes the game list and Forza rules, then downloads all
-listed mod archives to the checkout’s ignored `mods/` directory. It names each file
-using the game ID and English title.
+Before any network request, the command warns about unverified third-party
+executables. Type **yes** to continue. Pressing Enter or Ctrl+C at the
+prompt cancels the entire command, including any requested config updates.
+
+After confirmation, the command refreshes the game list and Forza rules, then downloads all
+listed mod archives to the checkout’s ignored `mods/` directory. Packaged
+builds use the shared game data directory. Each filename contains the
+game ID and English title.
 
 ```text
 <three-digit-id>_<normalized-English-name>.zip
 ```
 
 Spaces and slashes become underscores and the full base name is truncated to
-48 characters before `.zip` is appended. An existing nonempty file is skipped.
-The downloader retries empty files.
+48 characters before `.zip` is appended. The command skips existing files
+recognized as ZIPs. It retries empty or unrecognized files and reports a
+nonzero exit status if a download fails.
+
+The [archive reader](../../flydigi/game_mods.py) accepts known paths on
+`api-web.cdn.flydigi.com` and `tencent-android.cdn.flydigi.com`. It upgrades
+older HTTP links on the first host to HTTPS and refuses redirects. The limits
+are 32 MiB per download, 1,024 entries and 128 MiB of declared expanded data.
+The desktop list supplies no trusted archive hash. A ZIP check cannot verify
+the software inside. OpenFlydigi never runs it.
 
 Use `tools/fetch-configs --monitor-configs` to extract XGameMonitor JSON files
 to `configs/monitor/` under the [game data directory](../development/game-detection.md#route-inventory).
-This option keeps only the extracted JSON from those archives.
+This option keeps only one JSON file matching the game's process per archive.
+Both monitor and Forza configs must fit within 4 MiB. Before replacing
+existing rules, the downloader checks timing, filters and trigger parameters
+as well as monitor offsets and Forza trigger sides.
+Combining `--monitor-configs` and `--all-mods` uses each download for both
+the config and the saved ZIP.

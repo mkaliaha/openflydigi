@@ -329,7 +329,11 @@ class GameListModel(QAbstractListModel):
     def load(self):
         """Read the cached gamelist. Returns False if there is not one yet."""
         try:
-            self.setGames(games.load())
+            entries = games.load()
+            # Older caches predate download validation. Check executable
+            # names before resetting the model and joining them for display.
+            games.process_index(entries)
+            self.setGames(entries)
         except (OSError, ValueError, KeyError):
             self.setGames([])
             return False

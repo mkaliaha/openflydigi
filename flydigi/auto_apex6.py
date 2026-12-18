@@ -12,7 +12,7 @@ from typing import Callable, Iterable
 from . import ds5_session, games, xhaptics_desktop as desktop, xhaptics_games
 from .domain.devices import Driver
 from .runtime.auto_playback import Owners, Poll, Process, Routes, Sessions, Sources
-from .runtime.processes import Game, Matches, Scanner, executable
+from .runtime.processes import Game, Matches, Scanner, executable_names
 from .runtime.supervisor import report, stop_on_signal
 
 
@@ -23,7 +23,8 @@ def log(message: str) -> None:
 def matching_streams(matches: Matches, nodes: Iterable[dict]) -> dict[str, list[str]]:
     """Prefer a process ID. Wine/Pulse can also publish the Windows executable."""
     result: dict[str, list[str]] = {}
-    running = {game["key"]: game for game, confidence in matches.values() if confidence}
+    running = {game["key"]: executable_names((game["process"], *game.get("processGameNames", ())))
+               for game, confidence in matches.values() if confidence}
     for props in nodes:
         pid = str(props.get("application.process.id", ""))
         match = matches.get(int(pid)) if pid.isdecimal() else None
@@ -31,7 +32,7 @@ def matching_streams(matches: Matches, nodes: Iterable[dict]) -> dict[str, list[
             key = match[0]["key"]
         else:
             names = desktop.stream_names(props)
-            keys = [k for k, g in running.items() if executable(g["process"]) in names]
+            keys = [k for k, processes in running.items() if not processes.isdisjoint(names)]
             if len(keys) != 1:
                 continue
             key = keys[0]

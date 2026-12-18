@@ -5,15 +5,23 @@
 from __future__ import annotations
 
 import os
-from typing import Any, Mapping
+from typing import Any, Iterable, Mapping
 
 Game = dict[str, Any]
 Matches = dict[int, tuple[Game, int]]
 
 
+def _basename(name: str) -> str:
+    return os.path.basename(name.replace("\\", "/")).strip().lower()
+
+
 def executable(name: str) -> str:
     """Compare native process names and Windows paths on the same basis."""
-    return os.path.basename(name.replace("\\", "/")).lower().removesuffix(".exe")
+    return _basename(name).removesuffix(".exe")
+
+
+def executable_names(names: Iterable[str]) -> set[str]:
+    return {executable(name) for name in names} - {""}
 
 
 def command_names(pid: str) -> set[str]:
@@ -26,8 +34,7 @@ def command_names(pid: str) -> set[str]:
     for raw in parts:
         if not raw:
             continue
-        token = raw.decode("utf-8", "replace").replace("\\", "/")
-        base = os.path.basename(token).strip().lower()
+        base = _basename(raw.decode("utf-8", "replace"))
         if base:
             names.add(base)
     return names
@@ -41,12 +48,12 @@ def candidate_names(pid: str) -> set[str]:
     except (OSError, UnicodeError):
         return set()
     names = command_names(pid)
-    return {comm, *names, *(name[:-4] for name in names if name.endswith(".exe"))}
+    return {comm, *names, *(executable(name) for name in names if name.endswith(".exe"))}
 
 
 def has_executable_mapped(pid: str, exe_name: str) -> bool:
     """A launcher can pass the game on the command line without running it."""
-    wanted = exe_name.lower().removesuffix(".exe") + ".exe"
+    wanted = executable(exe_name) + ".exe"
     try:
         with open(f"/proc/{pid}/maps") as stream:
             for line in stream:
@@ -106,8 +113,8 @@ class Scanner:
         except (OSError, UnicodeError):
             return 0
         # Linux can truncate comm to 15 bytes, including part of the .exe suffix.
-        stem = matched[:-4] if matched.endswith(".exe") else matched
-        if comm.removesuffix(".exe") == stem or os.fsencode(comm) == os.fsencode(stem + ".exe")[:15]:
+        stem = executable(matched)
+        if executable(comm) == stem or os.fsencode(comm) == os.fsencode(stem + ".exe")[:15]:
             return 1
         return 0
 
