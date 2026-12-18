@@ -22,6 +22,7 @@ from contextlib import contextmanager
 from functools import partial
 import json
 import os
+import subprocess
 import sys
 import tempfile
 from threading import Event
@@ -3558,6 +3559,43 @@ def test_dirty_tray_quit(qt_app):
             app.shutdown()
 
 
+def test_packaged_rules_action(qt_app):
+    def wait_for_setup():
+        deadline = time.monotonic() + 5
+        while app.setup.busy and time.monotonic() < deadline:
+            pump(qt_app, 1)
+        assert not app.setup.busy, "timed out waiting for Setup"
+
+    override = readiness.Check("rules", "udev rules", readiness.FAIL, "Local copy", "use-packaged-rules")
+    current = readiness.Check("rules", "udev rules", readiness.OK, "/usr/lib/udev/rules.d/")
+    with (patch.object(probes, "checks", return_value=[override]) as checks,
+          patch("gui.models.setup.install.request_rules") as request):
+        app, engine, root = load_shell(qt_app)
+        try:
+            root.openSection(ALL_SECTIONS.index("Setup"))
+            wait_for_setup()
+            button = root.findChild(QObject, "usePackagedRulesButton")
+            check("Setup offers only the packaged switch without prompting",
+                  button.isVisible() and button.isEnabled() and not request.called
+                  and not root.findChild(QObject, "installRulesButton").isVisible())
+            request.return_value = subprocess.CompletedProcess([], 126, "", "")
+            button.click()
+            wait_for_setup()
+            request.assert_called_once_with(capture=True, use_packaged=True)
+            check("cancelling keeps the override and allows a retry",
+                  button.isVisible() and "cancelled" in app.device.error)
+            checks.return_value = [current]
+            request.return_value = subprocess.CompletedProcess([], 0, "Saved /etc/rules.bak\n", "")
+            button.click()
+            wait_for_setup()
+            label = root.findChild(QObject, "rulesNotNeeded")
+            check("successful switch refreshes Setup and displays the backup path",
+                  request.call_count == 2 and not button.isVisible() and label.isVisible()
+                  and "/etc/rules.bak" in label.property("text"))
+        finally:
+            app.shutdown()
+
+
 def test_detection_at_launch(qt_app):
     def wait_for_setup():
         deadline = time.monotonic() + 5
@@ -3809,6 +3847,7 @@ def main():
                      test_vader5_retry_and_dock_visit,
                      test_discard_on_exit,
                      test_dirty_tray_quit,
+                     test_packaged_rules_action,
                      test_detection_at_launch,
                      test_tray_controls,
                      test_loading_the_window_is_warning_free):

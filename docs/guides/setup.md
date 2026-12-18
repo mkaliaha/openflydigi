@@ -103,13 +103,13 @@ Use `openflydigi-fetch-configs` for `tools/fetch-configs` and `xhaptics-render`
 for `bin/xhaptics-render`. The package stores optional mod archives in
 `$XDG_DATA_HOME/openflydigi/mods` (normally `~/.local/share/openflydigi/mods`).
 
-**Moving from a checkout.** Stop any active relay. In the source app’s **Setup**
+**Moving from a checkout or AppImage.** Stop any active relay. In the old app’s **Setup**
 page, remove any helper or launcher you installed using **Host helper → Remove
 helper** and **Desktop → Menu entry → Remove**. Close the app, then install
 the package. Per-user files take precedence over packaged files. Removing the
-source helper also turns off game detection at login.
-Re-enable it in Setup if desired. Check for [older local device rules](#updating-local-device-rules)
-that override the package.
+per-user helper also turns off game detection at login.
+Re-enable it in Setup if desired. In the packaged app, open **Setup** and
+check for [local device rules](#updating-local-device-rules) that override the package.
 
 **Updates.** Open **Setup → Desktop → Releases and changelog** to see published releases.
 GitHub users can subscribe to release notifications using **Watch → Custom →
@@ -159,12 +159,20 @@ there. Save any local changes outside the rules directory before updating.
   updated app, or run `tools/apex5-setup install-rules` from the updated
   checkout on the host. This replaces the local `72-` file, removes the
   `99-` file and reloads the rules.
-- **RPM or DEB** — A local `72-` file takes precedence over
-  `/usr/lib/udev/rules.d/72-flydigi-apex5.rules`. Compare the files and move
-  obsolete OpenFlydigi copies out of `/etc/udev/rules.d/`. If you maintain a
-  custom copy, merge your changes into the new rules and omit
-  `KERNEL=="uhid", TAG+="uaccess"`. Run `sudo udevadm control --reload`
-  after manual edits.
+- **After switching to an RPM or DEB** — A local `72-` file takes precedence
+  over `/usr/lib/udev/rules.d/72-flydigi-apex5.rules`, even if the two files
+  match today. In the packaged app, choose **Setup → Device access → Use
+  packaged rules** or run `apex5-setup use-packaged-rules`. After authentication,
+  Setup moves an exact copy of the current or Beta 1–4 rules to a unique
+  `.bak` file in the same directory, reloads udev and checks that the package
+  now supplies the active file. Setup shows the backup path.
+
+If Setup asks for manual review, check for custom edits, symlinks, obsolete
+`99-` files and other overrides under `/run/udev/rules.d/` or
+`/usr/local/lib/udev/rules.d/`. Keep intentional overrides. Move obsolete
+copies outside the rules directories. If you maintain a custom copy, merge
+your changes into the new rules and omit `KERNEL=="uhid", TAG+="uaccess"`.
+Run `sudo udevadm control --reload` after manual edits.
 
 Reboot to clear any access left on the existing device node. Other software
 may grant its own access. Use **Setup → Check again** to check the installed rules.

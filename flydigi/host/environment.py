@@ -29,6 +29,10 @@ DESKTOP_PATH = os.path.join(DESKTOP_DIR, templates.DESKTOP_NAME)
 STALE_DESKTOP = os.path.join(DESKTOP_DIR, "flydigi-apex5.desktop")
 RULES_SOURCE = os.path.join(ROOT, "udev", templates.RULES_NAME)
 RULES_TARGET = os.path.join("/etc/udev/rules.d", templates.RULES_NAME)
+PACKAGE_RULES = os.path.join("/usr/lib/udev/rules.d", templates.RULES_NAME)
+# A file here would still override the package after moving the /etc copy.
+INTERMEDIATE_RULES = tuple(os.path.join(base, "udev/rules.d", templates.RULES_NAME)
+                           for base in ("/run", "/usr/local/lib"))
 STALE_RULES = os.path.join("/etc/udev/rules.d", "99-flydigi-apex5.rules")
 SETUP_CLI = os.path.join(ROOT, "tools", commands.SETUP)
 HELPER_UPDATE = ("Install the latest OpenFlydigi package." if PACKAGED else

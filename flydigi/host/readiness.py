@@ -22,12 +22,18 @@ class Check(NamedTuple):
     fix: str | None = None
 
 
+class RuleOverride(Enum):
+    STOCK = "stock"
+    MANUAL = "manual"
+
+
 @dataclass(frozen=True)
 class Rules:
     path: str
     expected: tuple[str, ...]
     installed: tuple[str, ...]
     obsolete: bool
+    override: RuleOverride | None = None
 
     @property
     def current(self) -> bool:
@@ -165,7 +171,16 @@ def _hardware(snapshot: Snapshot) -> Iterator[Check]:
 
 
 def _rules(rules: Rules, packaged: bool) -> Check:
-    if rules.obsolete:
+    if packaged and rules.override is not None:
+        detail = f"{rules.path} takes precedence over the packaged rules."
+        if rules.override is RuleOverride.STOCK:
+            return Check("rules", "udev rules", FAIL,
+                         detail + " Future changes to device permissions in the package won’t apply.",
+                         "use-packaged-rules")
+        detail += " Review the override manually."
+        if rules.obsolete:
+            detail += " The obsolete 99- rules are also installed."
+    elif rules.obsolete:
         detail = "The obsolete 99- rules are still installed."
     elif rules.current:
         return Check("rules", "udev rules", OK, rules.path)
