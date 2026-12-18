@@ -34,14 +34,7 @@ XML = f"""
     <method name="ListRelays">
       <arg name="relays" type="a{{sa{{sv}}}}" direction="out"/>
     </method>
-    <method name="ListEmulationSessions">
-      <arg name="relays" type="a{{sa{{sv}}}}" direction="out"/>
-    </method>
     <method name="StopRelay">
-      <arg name="controller_uuid" type="s" direction="in"/>
-      <arg name="stopped" type="b" direction="out"/>
-    </method>
-    <method name="StopEmulation">
       <arg name="controller_uuid" type="s" direction="in"/>
       <arg name="stopped" type="b" direction="out"/>
     </method>
@@ -65,16 +58,15 @@ def reply(method, args):
             services.systemctl("enable" if wanted else "disable", templates.SERVICE)
             state = services.detector_state("is-enabled")
         return GLib.Variant("(b)", (state,))
-    if method in ("StopRelay", "StopEmulation"):
+    if method == "StopRelay":
         uid, = args
         if not ds5_session.full_selector(uid):
             raise ValueError(f"{method} requires a full controller UUID")
-        stopped = dsmode.stop_pad(uid, include_hid=method == "StopEmulation")
+        stopped = dsmode.stop_pad(uid)
         return GLib.Variant("(b)", (stopped,))
-    if method in ("ListRelays", "ListEmulationSessions"):
+    if method == "ListRelays":
         relays = {}
-        sessions = ds5_session.active_sessions(include_hid=method == "ListEmulationSessions")
-        for uid, record in sessions.items():
+        for uid, record in ds5_session.active_sessions().items():
             status = ds5_session.public_status(record)
             fields = {key: GLib.Variant("b", status[key]) for key in ds5_session.PUBLIC_FLAGS}
             fields["pid"] = GLib.Variant("u", status["pid"])

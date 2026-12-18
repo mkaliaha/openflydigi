@@ -121,7 +121,10 @@ def escalation_for(program: str, *args: str) -> list[str]:
     to signal to stop.
     """
     if APPIMAGE:
-        action = {name: key for key, name in commands.HOST_ACTIONS.items()}[os.path.basename(program)]
+        script = os.path.basename(program)
+        if script in commands.RELAYS:
+            script = commands.RELAY
+        action = {name: key for key, name in commands.HOST_ACTIONS.items()}[script]
         return [host_python(), "-I", os.path.join(ROOT, "host-action.py"), action, *args]
     cmd = ["pkexec", program, *args]
     if is_flatpak() and shutil.which("flatpak-spawn"):

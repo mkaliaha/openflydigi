@@ -8,7 +8,8 @@ from dataclasses import dataclass
 
 
 SETUP = "apex5-setup"
-RELAY = "flydigi-ds5-usbip"
+RELAY = "flydigi-ds5"
+RELAYS = (RELAY, "flydigi-ds5-usbip")
 SERVICE = "openflydigi-host"
 DAEMON = "flydigid"
 APEX6 = "flydigi-apex6"
@@ -38,8 +39,7 @@ COMMANDS = (
     Command("flydigi-auto", "auto"),
     Command("flydigi-charger", "charger"),
     Command("flydigi-devices", "devices"),
-    Command("flydigi-ds5", "ds5"),
-    Command(RELAY, "ds5_usbip"),
+    *(Command(name, "ds5_usbip") for name in RELAYS),
     Command(DSX, "dsx"),
     Command(FORZA, "forza"),
     Command("flydigi-haptics", "haptics"),
@@ -79,6 +79,6 @@ HOST_SCRIPTS = (SERVICE, *dependencies(DAEMON))
 
 def appimage_commands() -> str:
     """Installed name, execution mode and file, one row per public command."""
-    rows = [f"{item.installed} {'relay' if item.script == RELAY else 'python'} {item.script}"
+    rows = [f"{item.installed} {'relay' if item.script in RELAYS else 'python'} {item.script}"
             for item in COMMANDS]
     return "\n".join([*rows, f"{RENDERER} binary {RENDERER}"]) + "\n"

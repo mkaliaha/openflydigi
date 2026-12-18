@@ -48,10 +48,10 @@ def serve(directory):
     runpy.run_path(str(ROOT / "tools/openflydigi-host"), run_name="__main__")
 
 
-def claim(directory, selector, usb=True):
+def claim(directory, selector):
     ds5_session._directory = lambda: directory
     route = ds5_session.LEGACY if selector == FIRST else ds5_session.APEX6
-    with ds5_session.claim(selector, route=route, motors=usb, usb=usb, fusion_triggers=route == ds5_session.APEX6) as publish:
+    with ds5_session.claim(selector, route=route, motors=True, fusion_triggers=route == ds5_session.APEX6) as publish:
         publish(dict(model="Apex 5" if selector == FIRST else "Apex 6 Pro", nickname="Desk"))
         print("ready", flush=True)
         time.sleep(60)
@@ -119,16 +119,16 @@ class HostHelperTests(unittest.TestCase):
         for child in (first, second):
             self.assertEqual(child.stdout.readline(), "ready\n")
 
-        self.assertEqual(set(host_client.sessions()), {FIRST, SECOND})
-        for include_hid in (False, True):
-            with self.subTest(include_hid=include_hid):
-                sessions = host_client.sessions(include_hid=include_hid)
-                self.assertFalse(dsmode.state(FIRST, sessions=sessions)["fusion_triggers"])
-                self.assertTrue(dsmode.state(SECOND, sessions=sessions)["fusion_triggers"])
-                with patch.object(host_client, "_call", side_effect=host_client.MissingHelper), \
-                     patch.object(ds5_session, "_directory", return_value=self.directory), \
-                     patch.object(environment, "is_flatpak", return_value=False):
-                    self.assertEqual(host_client.sessions(include_hid=include_hid), sessions)
+        sessions = host_client.sessions()
+        self.assertEqual(set(sessions), {FIRST, SECOND})
+        self.assertTrue(all(session["usb"] for session in sessions.values()))
+        self.assertEqual(sessions[FIRST]["pad"]["nickname"], "Desk")
+        self.assertFalse(dsmode.state(FIRST, sessions=sessions)["fusion_triggers"])
+        self.assertTrue(dsmode.state(SECOND, sessions=sessions)["fusion_triggers"])
+        with patch.object(host_client, "_call", side_effect=host_client.MissingHelper), \
+                patch.object(ds5_session, "_directory", return_value=self.directory), \
+                patch.object(environment, "is_flatpak", return_value=False):
+            self.assertEqual(host_client.sessions(), sessions)
         self.assertTrue(host_client.set_login(True))
         self.assertEqual(host_client.detection(), [False, True])
         self.assertTrue(host_client.set_detection(True))
@@ -155,18 +155,6 @@ class HostHelperTests(unittest.TestCase):
             host_client._call(host_client.INTERFACE, "StopRelay", "s", str(second.pid))
         self.assertTrue(host_client.stop_relay(SECOND))
         self.assertEqual(host_client.sessions(), {})
-
-        hid = self.process(sys.executable, __file__, "claim-hid", self.directory, FIRST)
-        self.assertEqual(hid.stdout.readline(), "ready\n")
-        self.assertEqual(host_client.sessions(), {})
-        self.assertTrue(host_client.stop_relay(FIRST))
-        sessions = host_client.sessions(include_hid=True)
-        self.assertEqual(set(sessions), {FIRST})
-        self.assertFalse(sessions[FIRST]["usb"])
-        self.assertEqual(sessions[FIRST]["pad"]["nickname"], "Desk")
-        self.assertTrue(host_client.stop_relay(FIRST, include_hid=True))
-        hid.wait(timeout=1)
-        self.assertEqual(host_client.sessions(include_hid=True), {})
 
     def test_install_upgrade_and_remove(self):
         # The private bus really activates the installed host Python. Only
@@ -274,8 +262,8 @@ class HostHelperTests(unittest.TestCase):
 if __name__ == "__main__":
     if sys.argv[1:2] == ["serve"]:
         serve(Path(sys.argv[2]))
-    elif sys.argv[1:2] in (["claim"], ["claim-hid"]):
-        claim(Path(sys.argv[2]), sys.argv[3], usb=sys.argv[1] == "claim")
+    elif sys.argv[1:2] == ["claim"]:
+        claim(Path(sys.argv[2]), sys.argv[3])
     else:
         if "--distrobox" in sys.argv:
             index = sys.argv.index("--distrobox")

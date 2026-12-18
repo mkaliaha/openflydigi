@@ -89,8 +89,7 @@ class SetupWorker(QThread):
             self.done.emit(self.action, None, error)
             return
         try:
-            # Only the standalone Apex 5 CLI launches the legacy HID relay.
-            checks = probes.checks(include_uhid=False)
+            checks = probes.checks()
         except Exception as exc:
             checks = []
             error = " ".join(filter(None, (error, f"Could not check setup: {exc}")))

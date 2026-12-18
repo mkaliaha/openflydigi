@@ -3619,9 +3619,9 @@ def test_detection_at_launch(qt_app):
 
 def test_tray_controls(qt_app):
     first, second = "uid:" + "12" * 13, "uid:" + "34" * 16
-    active = {uid: {"pad": {"nickname": "Desk"}, "usb": usb, "native": usb,
+    active = {uid: {"pad": {"nickname": "Desk"}, "usb": True, "native": uid == second,
                     "pid": 123, "motors": False, "logged": False}
-              for uid, usb in ((first, True), (second, False))}
+              for uid in (first, second)}
     detector = [True, True]  # running now, enabled at login
     quits = []
 
@@ -3629,14 +3629,12 @@ def test_tray_controls(qt_app):
         detector[0] = running
         return running
 
-    def stop_relay(uid, *, include_hid):
-        assert include_hid
+    def stop_relay(uid):
         active.pop(uid)
         return True
 
-    def list_sessions(*, include_hid=False):
-        return {uid: session for uid, session in active.copy().items()
-                if include_hid or session["usb"]}
+    def list_sessions():
+        return active.copy()
 
     def wait_for(predicate):
         deadline = time.monotonic() + 5

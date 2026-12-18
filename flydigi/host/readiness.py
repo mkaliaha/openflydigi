@@ -73,12 +73,6 @@ class Driver(Enum):
 
 
 @dataclass(frozen=True)
-class Uhid:
-    driver: Driver
-    access: Access | None = None
-
-
-@dataclass(frozen=True)
 class Helper:
     local: bool
     detector_present: bool
@@ -110,7 +104,6 @@ class Snapshot:
     rules: Rules
     pads: tuple[Device, ...]
     docks: tuple[Device, ...]
-    uhid: Uhid | None
     vhci: Driver
     events: tuple[tuple[str, bool], ...]
     helper: Helper
@@ -139,17 +132,6 @@ def _screen(path: str, screen: Screen, rules: Rules) -> Check:
     return Check(key, label, OK, f"{path}: wired controller and bootloader rules available")
 
 
-def uhid_check(uhid: Uhid) -> Check:
-    label = "Legacy HID-only DualSense (/dev/uhid)"
-    if uhid.driver is Driver.AVAILABLE:
-        return Check("uhid", label, SKIP, "Optional. Load uhid on the host for legacy HID-only mode.")
-    if uhid.driver is Driver.ABSENT:
-        return Check("uhid", label, FAIL, "No uhid driver found for the running kernel.")
-    if uhid.access is None:
-        return Check("uhid", label, FAIL, "The host driver is active but /dev/uhid is unavailable here.")
-    return _access("uhid", label, uhid.access)
-
-
 def _hardware(snapshot: Snapshot) -> Iterator[Check]:
     for nodes, key, label in ((snapshot.pads, "hidraw", "Controller access"),
                               (snapshot.docks, "dock", "Charging dock access")):
@@ -163,9 +145,6 @@ def _hardware(snapshot: Snapshot) -> Iterator[Check]:
             yield _access(f"{key}:{path}", f"{label} · {node.name}", node.access)
             if node.screen is not None and node.access.accessible:
                 yield _screen(path, node.screen, snapshot.rules)
-
-    if snapshot.uhid is not None:
-        yield uhid_check(snapshot.uhid)
 
     label = "USB DualSense (vhci-hcd)"
     if snapshot.vhci is Driver.LOADED:

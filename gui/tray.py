@@ -48,7 +48,7 @@ def stop_background(target, name=None):
             errors.append(f"Game auto mode: {exc}")
 
         try:
-            targets = relay_labels(host_client.sessions(include_hid=True))
+            targets = relay_labels(host_client.sessions())
         except (RuntimeError, OSError, ValueError) as exc:
             targets = {}
             errors.append(f"Could not list DualSense sessions: {exc}")
@@ -57,7 +57,7 @@ def stop_background(target, name=None):
 
     for uid, label in targets.items():
         try:
-            if not host_client.stop_relay(uid, include_hid=True):
+            if not host_client.stop_relay(uid):
                 errors.append(f"DualSense emulation for {label} did not stop.")
         except (RuntimeError, OSError, ValueError) as exc:
             errors.append(f"DualSense emulation for {label}: {exc}")
@@ -70,7 +70,7 @@ def stop_background(target, name=None):
         except (RuntimeError, OSError, ValueError) as exc:
             errors.append(f"Could not verify game auto mode: {exc}")
         try:
-            active = relay_labels(host_client.sessions(include_hid=True))
+            active = relay_labels(host_client.sessions())
             if active:
                 errors.append("DualSense emulation still running: " + ", ".join(active.values()))
         except (RuntimeError, OSError, ValueError) as exc:
@@ -169,7 +169,7 @@ class DesktopTray(QObject):
             except Exception:
                 running = None
             try:
-                sessions = host_client.sessions(include_hid=True)
+                sessions = host_client.sessions()
             except Exception as exc:
                 self._sessions.emit({}, str(exc), running)
             else:

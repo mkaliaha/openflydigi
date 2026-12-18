@@ -7,6 +7,7 @@ from io import StringIO
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 
@@ -38,6 +39,8 @@ def setting(*args):
 
 
 assert tree in Path(settings.__file__).parents
+assert not list((tree / "flydigi").rglob("*uhid*.py"))
+assert "uhid" not in (tree / "udev/72-flydigi-apex5.rules").read_text()
 assert set(p.name for p in commands.iterdir()) == {*inventory.INSTALLED, "openflydigi"}
 assert set(p.name for p in (tree / "tools").iterdir()) == {*inventory.SCRIPTS, inventory.SERVICE}
 for item in inventory.COMMANDS:
@@ -63,10 +66,31 @@ run(xhaptics_desktop.RENDERER, "-h")
 image = stage / "AppRun"
 (commands / "python3").symlink_to(sys.executable)
 (tree / "commands").write_text(inventory.appimage_commands())
+# Intercept the AppImage's host action. Only the invalid invocation should
+# reach it. Run the copied script unprivileged to check the same preflight.
+stub = Path.cwd() / "pkexec"
+stub.write_text("""#!/bin/sh
+set -eu
+test "$2" = "-IB"
+test "${3##*/}" = "flydigi-ds5"
+echo relay
+exec "$@"
+""")
+stub.chmod(0o755)
+Path("dirname").symlink_to(shutil.which("dirname"))
+os.environ["PATH"] = os.pathsep.join((str(Path.cwd()), str(commands)))
+
 assert run(image, "--help").splitlines()[1:] == list(inventory.INSTALLED)
 assert "StagePad" in run(image, "flydigi-devices", "list")
-for command in ("openflydigi-fetch-configs", "flydigi-ds5-usbip"):
-    assert "usage:" in run(image, command, "--help").lower()
+assert "usage:" in run(image, "openflydigi-fetch-configs", "--help").lower()
+for command in ("flydigi-ds5", "flydigi-ds5-usbip"):
+    for launcher, marker in (((tree / "tools" / command,), ""), ((image, command), "relay\n")):
+        help_text = run(*launcher, "--help")
+        assert "--experimental-apex6" in help_text and "--motors" in help_text
+        assert not help_text.startswith("relay\n")
+        proc = subprocess.run([*launcher, "--hide-physical"], text=True, capture_output=True, timeout=15)
+        assert proc.returncode == 2 and "--hide-physical requires --device" in proc.stderr, proc
+        assert proc.stdout == marker, proc
 run(image, "xhaptics-render", "-h")
 for command in ("fetch-configs", inventory.SERVICE, "../tools/flydigi-devices"):
     run(image, command, "--help", expected=2)
