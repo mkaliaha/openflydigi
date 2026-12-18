@@ -6,8 +6,7 @@
 //
 // The game daemon needs the host process list. Service actions use the
 // host's systemd user manager, which must be reachable from the GUI.
-// Only installing udev rules requires elevated privileges. Offer that
-// action when a failed check names it as the fix.
+// Offer privileged rule changes only when the checklist recommends them.
 
 pragma ComponentBehavior: Bound
 
@@ -90,10 +89,11 @@ Kirigami.ScrollablePage {
 
                     Controls.Label {
                         text: checkRow.detail + (checkRow.fix === "install-rules"
-                              ? " Install or refresh the udev rules." : "")
+                              ? " Install or refresh the udev rules."
+                              : checkRow.fix === "use-packaged-rules" ? " See Device access below." : "")
                         font: Kirigami.Theme.smallFont
                         color: Kirigami.Theme.disabledTextColor
-                        wrapMode: Text.WordWrap
+                        wrapMode: Text.Wrap
                         Layout.fillWidth: true
                     }
                 }
@@ -230,10 +230,31 @@ Kirigami.ScrollablePage {
                 onClicked: App.setup.installRules()
             }
 
+            Controls.Button {
+                objectName: "usePackagedRulesButton"
+                Kirigami.FormData.label: "udev rules:"
+                text: "Use packaged rules"
+                icon.name: "security-high"
+                enabled: !App.setup.busy
+                visible: App.setup.canUsePackagedRules
+                onClicked: App.setup.usePackagedRules()
+            }
+
+            Controls.Label {
+                text: "After authentication, Setup will back up the local copy in /etc/udev/rules.d/ "
+                      + "and reload the rules supplied by your package."
+                visible: App.setup.canUsePackagedRules
+                wrapMode: Text.Wrap
+                Layout.maximumWidth: Kirigami.Units.gridUnit * 24
+            }
+
             Controls.Label {
                 objectName: "rulesNotNeeded"
                 Kirigami.FormData.label: "udev rules:"
-                text: "Installed."
+                text: App.setup.rulesMessage || "Installed."
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                Layout.maximumWidth: Kirigami.Units.gridUnit * 24
                 color: Kirigami.Theme.disabledTextColor
                 visible: !App.setup.rulesNeeded && App.setup.rulesInstalled
             }

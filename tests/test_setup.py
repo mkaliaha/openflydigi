@@ -5,6 +5,7 @@
 """Setup policy from captured facts, without probing devices or the user manager."""
 from contextlib import ExitStack
 from dataclasses import replace
+import hashlib
 from pathlib import Path
 import subprocess
 import sys
@@ -157,6 +158,151 @@ class EnvironmentTests(unittest.TestCase):
         command = templates.shell_command("/checkout", "/tmp/Game Pad.AppImage", extract=True)
         self.assertIn("exec '/tmp/Game Pad.AppImage' --appimage-extract-and-run", command)
         self.assertNotIn("checkout", command)
+
+
+class PackagedRulesTests(unittest.TestCase):
+    def setUp(self):
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        self.local = root / "etc" / templates.RULES_NAME
+        self.local.parent.mkdir()
+        self.package = root / "usr" / templates.RULES_NAME
+        self.package.parent.mkdir()
+        self.data = Path(environment.RULES_SOURCE).read_bytes()
+        self.package.write_bytes(self.data)
+        self.local.write_bytes(self.data)
+        source = root / "source"
+        source.symlink_to(self.package)
+        self.other = root / "run.rules"
+        self.obsolete = root / "99-flydigi-apex5.rules"
+        stack.enter_context(patch.multiple(
+            environment, PACKAGED=True, APPIMAGE=None, is_container=lambda: False, is_flatpak=lambda: False,
+            RULES_SOURCE=str(source), RULES_TARGET=str(self.local), PACKAGE_RULES=str(self.package),
+            INTERMEDIATE_RULES=(str(self.other),), STALE_RULES=str(self.obsolete)))
+        self.run = stack.enter_context(patch.object(subprocess, "run", return_value=subprocess.CompletedProcess(
+            [], 0, "", "")))
+
+    def row(self):
+        return checklist(packaged=True, rules=probes.rules())["rules"]
+
+    def test_equal_copy_still_blocks_updates_and_can_be_backed_up_repeatedly(self):
+        backups = set()
+        for _ in range(2):
+            self.local.write_bytes(self.data)
+            row = self.row()
+            self.assertEqual((row.state, row.fix), (readiness.FAIL, "use-packaged-rules"))
+            self.assertIn("Future changes", row.detail)
+            backup = Path(install.use_packaged_rules())
+            self.assertEqual(backup.parent, self.local.parent)
+            self.assertEqual(backup.suffix, ".bak")
+            backups.add(backup)
+            self.assertFalse(self.local.exists())
+            self.assertEqual(self.row().state, readiness.OK)
+            self.assertEqual(probes.installed_rules_path(), str(self.package))
+            with self.assertRaises(RuntimeError):
+                install.use_packaged_rules()
+        self.assertEqual(len(backups), 2)
+        for backup in backups:
+            self.assertEqual(backup.read_bytes(), self.data)
+        self.assertEqual([call.args[0] for call in self.run.call_args_list], [("udevadm", "control", "--reload")] * 2)
+
+    def test_known_prior_copy_and_recheck_after_authorization(self):
+        previous = self.data + b'KERNEL=="uhid", TAG+="uaccess"\n'
+        self.local.write_bytes(previous)
+        with patch.object(probes, "_BETA_RULES_SHA256", hashlib.sha256(previous).hexdigest()):
+            self.assertEqual(self.row().fix, "use-packaged-rules")
+            install.request_rules(capture=True, use_packaged=True)
+            self.run.assert_called_once_with(["pkexec", environment.SETUP_CLI, "use-packaged-rules"],
+                                             capture_output=True, text=True, timeout=300)
+            self.local.write_bytes(previous + b"# site policy\n")
+            self.assertIsNone(self.row().fix)
+            with self.assertRaises(RuntimeError):
+                install.use_packaged_rules()
+        self.assertEqual(self.run.call_count, 1)
+        self.assertEqual(self.local.read_bytes(), previous + b"# site policy\n")
+
+    def test_overrides_needing_review_never_prompt_or_move(self):
+        def refused():
+            row = self.row()
+            self.assertEqual((row.state, row.fix), (readiness.FAIL, None))
+            self.assertIn("manually", row.detail)
+            with self.assertRaises(RuntimeError):
+                install.request_rules(capture=True, use_packaged=True)
+            with self.assertRaises(RuntimeError):
+                install.use_packaged_rules()
+            self.run.assert_not_called()
+
+        self.local.write_bytes(self.data + b"# local note\n")
+        refused()
+        self.assertEqual(self.local.read_bytes(), self.data + b"# local note\n")
+        self.local.unlink()
+        for target in (self.package, "/dev/null", self.other):
+            self.local.symlink_to(target)
+            refused()
+            self.assertTrue(self.local.is_symlink())
+            self.local.unlink()
+        self.local.write_bytes(self.data)
+        for conflict in (self.other, self.obsolete):
+            conflict.write_bytes(self.data)
+            refused()
+            self.assertEqual(conflict.read_bytes(), self.data)
+            conflict.unlink()
+        self.package.unlink()
+        refused()
+        self.assertEqual(self.local.read_bytes(), self.data)
+
+    def test_source_and_appimage_cannot_switch(self):
+        for image in (None, "/tmp/test.AppImage"):
+            with patch.multiple(environment, PACKAGED=False, APPIMAGE=image):
+                self.assertIsNone(probes.rules().override)
+                with self.assertRaises(RuntimeError):
+                    install.request_rules(capture=True, use_packaged=True)
+                with self.assertRaises(RuntimeError):
+                    install.use_packaged_rules()
+        self.run.assert_not_called()
+        self.assertTrue(self.local.exists())
+
+    def test_reload_failure_or_shadowing_restores_local_copy(self):
+        self.run.return_value = subprocess.CompletedProcess([], 1, "", "reload failed")
+        with self.assertRaisesRegex(RuntimeError, "reload failed"):
+            install.use_packaged_rules()
+        self.assertEqual(self.local.read_bytes(), self.data)
+
+        def shadow(*args, **kwargs):
+            self.other.write_bytes(self.data)
+            return subprocess.CompletedProcess([], 0, "", "")
+
+        self.run.side_effect = shadow
+        with self.assertRaisesRegex(RuntimeError, "did not take effect"):
+            install.use_packaged_rules()
+        self.assertEqual(self.local.read_bytes(), self.data)
+        self.assertEqual(self.package.read_bytes(), self.data)
+
+    def test_change_during_move_is_restored_for_manual_review(self):
+        move = Path.replace
+
+        def edit_then_move(path, backup):
+            path.write_text("# edited during the switch")
+            return move(path, backup)
+
+        with patch.object(Path, "replace", edit_then_move), self.assertRaisesRegex(RuntimeError, "changed"):
+            install.use_packaged_rules()
+        self.assertEqual(self.local.read_text(), "# edited during the switch")
+        self.assertIsNone(self.row().fix)
+
+    def test_failed_switch_never_clobbers_a_new_override(self):
+        def replace_during_reload(*args, **kwargs):
+            self.local.write_text("# new override")
+            return subprocess.CompletedProcess([], 0, "", "")
+
+        self.run.side_effect = replace_during_reload
+        with self.assertRaisesRegex(RuntimeError, "Could not restore") as error:
+            install.use_packaged_rules()
+        self.assertEqual(self.local.read_text(), "# new override")
+        backup, = self.local.parent.glob("*.bak")
+        self.assertIn(str(backup), str(error.exception))
+        self.assertEqual(backup.read_bytes(), self.data)
 
 
 class InstallTests(unittest.TestCase):

@@ -67,6 +67,28 @@ class Dispatch(unittest.TestCase):
                 self.assertTrue(args.experimental_apex6 and args.hide_physical)
                 self.assertEqual(args.device, "Desk")
 
+    def test_setup_switches_rules_only_on_explicit_request(self):
+        from flydigi.cli import setup
+        from flydigi.host import install, probes, readiness
+
+        action = "use-packaged-rules"
+        row = readiness.Check("rules", "udev rules", readiness.FAIL, "override", action)
+        with patch.object(probes, "checks", return_value=[row]), patch("os.geteuid", return_value=1000) as uid, \
+                patch.object(install, "request_rules") as request, \
+                patch.object(install, "use_packaged_rules", return_value="/etc/test.bak") as switch:
+            self.assertEqual(setup.main([], self.context), 1)
+            self.assertIn("apex5-setup use-packaged-rules", self.context.stdout.getvalue())
+            request.assert_not_called()
+            request.return_value.returncode = 126
+            self.assertEqual(setup.main([action], self.context), 126)
+            self.assertTrue(request.call_args.kwargs["use_packaged"])
+            self.assertFalse(request.call_args.kwargs["capture"])
+            switch.assert_not_called()
+            uid.return_value = 0
+            self.assertEqual(setup.main([action], self.context), 0)
+            switch.assert_called_once_with()
+            self.assertIn("/etc/test.bak", self.context.stdout.getvalue())
+
     def test_incomplete_registration_fails_before_handler(self):
         parser = argparse.ArgumentParser()
         sub = parser.add_subparsers()

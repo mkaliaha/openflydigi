@@ -203,3 +203,5 @@ corresponding CLI commands are `tools/apex5-setup remove-desktop` and
 To retire a dedicated box, exit it, then run `distrobox stop openflydigi` and `distrobox rm openflydigi` on the host.
 Your saved profiles and downloaded game data are in your home directory.
 A locally installed udev rule remains in `/etc/udev/rules.d/72-flydigi-apex5.rules` until removed on the host.
+If you switch to an RPM or DEB, [use the packaged rules](setup.md#updating-local-device-rules)
+from the new app’s **Setup** page.
