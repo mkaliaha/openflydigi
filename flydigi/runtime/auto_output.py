@@ -20,7 +20,7 @@ from ..domain.devices import (
 from ..drivers import access, bus
 from ..host import commands
 from .auto import Cleanup, Node, Session, Target
-from .processes import Game
+from .processes import Game, executable
 from .supervisor import report
 
 
@@ -38,11 +38,9 @@ def monitor_config(game: Game) -> str | None:
     `tools/fetch-configs --monitor-configs` keeps each archive member's
     basename. Match the process stem followed by a dot, ignoring case.
     """
-    name = (game.get("processGameName") or "").strip().lower()
+    name = executable(game.get("processGameName") or "")
     if not name:
         return None
-    if name.endswith(".exe"):
-        name = name[:-4]
     directory = games.data_path("configs/monitor")
     try:
         entries = os.listdir(directory)

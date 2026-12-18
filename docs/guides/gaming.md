@@ -36,9 +36,20 @@ On Apex 5, use **Games → Update list** to fetch the current game list. On
 Apex 6, open **xHaptics → Downloads** for **Update game list** and
 **Download shared presets (61 MB)**.
 
-The GUI, CLI and detector share the downloaded game list and configs under
+The desktop and CLI use `curl` and warn before downloading from Flydigi.
+Install curl on the host if it is missing, including when using the AppImage.
+Flydigi supplies both the xHaptics game packages and their checksums.
+A match confirms that the downloaded bytes agree with the catalog.
+OpenFlydigi cannot establish that the contents are safe.
+
+The GUI, CLI and detector share two
+[separate game lists](../development/game-detection.md#catalog-downloads) and their configs under
 `$XDG_DATA_HOME/openflydigi/` (normally `~/.local/share/openflydigi/`).
-A checkout falls back to its local game list and configs when the shared
+Each update refreshes only the selected list. Both work offline after download.
+If you used Beta 4, choose **Update game list** in **xHaptics** once to
+include games missing from the old download. Your shared presets still work.
+
+A checkout falls back to its local Apex 5 game list and configs when the shared
 path is missing. `install-unit` copies only missing files into the shared
 directory. Source installs keep mod archives under `mods/` in the checkout.
 Native packages use the shared data directory. The downloads belong to Flydigi.

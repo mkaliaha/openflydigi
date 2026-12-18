@@ -116,6 +116,8 @@ class AutoTests(unittest.TestCase):
                 patch.object(desktop, "candidate_names", side_effect=lambda pid: {
                     "12": {"firefox"}, "13": {"onimushawots", "onimushawots.exe"}}[pid]):
             self.assertEqual([r["serial"] for r in desktop.streams("OnimushaWotS")], ["2", "3"])
+            self.assertEqual([r["serial"] for r in desktop.streams("Another.exe", ("OnimushaWotS.exe",))],
+                             ["2", "3"])
             self.assertEqual(desktop.streams("Another.exe"), [])
 
     def test_pid_and_proton_executable_matching(self):

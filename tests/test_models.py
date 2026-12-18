@@ -1741,6 +1741,16 @@ def make_games():
     return source, models.GameFilterModel(source)
 
 
+def test_invalid_cached_game_alias_does_not_break_startup():
+    from unittest.mock import patch
+    source, view = make_games()
+    with patch("flydigi.games.load", return_value=[dict(GAMES[0], processGameNames=["forza.exe", None])]):
+        check("an invalid cached alias leaves the game list available for refresh",
+              not source.load() and view.count == 0)
+    source.setGames(GAMES)
+    check("a valid game list loads after a bad cache", view.count == len(GAMES))
+
+
 def test_game_list_and_filters():
     source, view = make_games()
     check("every game is listed", view.count == 4, str(view.count))
@@ -5526,6 +5536,7 @@ def main():
                  test_rainbow_and_off_use_no_colours,
                  test_colours_cross_the_boundary_as_hex,
                  test_lighting_write_and_confirm,
+                 test_invalid_cached_game_alias_does_not_break_startup,
                  test_game_list_and_filters,
                  test_only_the_pad_side_route_can_be_applied,
                  test_route_wording_does_not_oversell_the_preset,

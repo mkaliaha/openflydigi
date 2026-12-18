@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
 # SPDX-License-Identifier: MIT
 
-"""Bounded local files and portable JSON for preferences and profile packages."""
+"""Bounded reads, atomic file replacement and portable JSON."""
 from __future__ import annotations
 
 import json
@@ -9,12 +9,26 @@ import math
 import os
 from pathlib import Path
 import stat
+import tempfile
 from typing import Any
 
 
 def nonblocking(name: str, flags: int) -> int:
     """Open before inspecting the file type, without waiting on a pipe."""
     return os.open(name, flags | os.O_NONBLOCK, 0o600)
+
+
+def write_atomic(path: Path | str, data: bytes) -> None:
+    """Publish a complete file in one rename, leaving the old one intact on failure."""
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temp = tempfile.NamedTemporaryFile(dir=target.parent, delete=False)
+    try:
+        with temp:
+            temp.write(data)
+        os.replace(temp.name, target)
+    finally:
+        Path(temp.name).unlink(missing_ok=True)
 
 
 def read(path: Path | str, *, maximum: int, label: str) -> bytes:

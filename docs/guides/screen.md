@@ -130,8 +130,11 @@ animation leave the controller untouched.
 
 The desktop and CLI reuse files in `$XDG_DATA_HOME/openflydigi/screen/`
 (usually `~/.local/share/openflydigi/screen/`) after checking size and
-SHA-256. One standard file covers Apex 5, Apex 6 and Apex 6 Pro. Downloads
-use `curl`. If verification fails, the previous files stay in place.
+SHA-256. One standard file covers Apex 5, Apex 6 and Apex 6 Pro. For a
+missing or invalid file, OpenFlydigi warns that it cannot guarantee the
+safety of content from Flydigi. It uses `curl` over HTTPS with certificate
+verification and rejects redirects. If verification fails, the previous
+files stay in place.
 
 | Apex 5 edition | Type | Source |
 |---|---:|---|

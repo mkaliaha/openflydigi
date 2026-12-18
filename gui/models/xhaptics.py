@@ -17,8 +17,12 @@ QML_IMPORT_NAME = "OpenFlydigi"
 QML_IMPORT_MAJOR_VERSION = 1
 
 
-def edit(game, selector, action, field, value):
+def edit(game, selector, action, field, value, *, downloaded=""):
     with profiles.editing():
+        # A concurrent refresh may replace the catalog between the write and
+        # the editor readback. Resolve both against this operation's snapshot.
+        packages = xhaptics_games.catalog(include_telemetry=True)
+        profile = None
         if action == "add":
             profiles.add(field, value or None)
             game = field
@@ -31,7 +35,7 @@ def edit(game, selector, action, field, value):
         elif action == "select":
             game = field
         elif action != "load":
-            profile = profiles.Profile(game)
+            profile = profiles.Profile(game, packages=packages)
             if action == "set":
                 profile.set({field: value})
             elif action == "reset":
@@ -42,10 +46,11 @@ def edit(game, selector, action, field, value):
                 profile.restore(field)
             else:
                 raise ValueError("Unknown xHaptics action")
-        titles, saved = desktop.titles()
+        titles, saved = desktop.titles(packages=packages)
         titles.insert(0, dict(key="default", label="Global defaults", process=""))
         selected = next((t for t in titles if t["key"] == game), titles[0])
         data = dict(titles=titles, saved=saved, game=selected["key"], process=selected["process"],
+                    aliases=selected.get("processGameNames", ()),
                     auto=desktop.automatic(), choices=xhaptics_games.module_choices(),
                     catalogCount=sum(t["key"].isdecimal() for t in titles),
                     audioPackage=selected.get("audioPackage", False),
@@ -54,11 +59,22 @@ def edit(game, selector, action, field, value):
                     racingSamples=selected.get("racingSamples", ""),
                     racingReady=selected.get("racingReady", False), modes=desktop.racing_modes())
         try:
-            profile = profiles.Profile(data["game"])
+            if profile is None or game != data["game"]:
+                profile = profiles.Profile(data["game"], packages=packages)
             data["values"], data["overrides"] = profile.editor_values()
             data["inherited"] = profile.inherited
         except (ValueError, OSError, KeyError, TypeError) as exc:
             data["mixError"] = str(exc)
+        if downloaded == "catalog":
+            data["notice"] = f"Game list updated. {data['catalogCount']} games available."
+        elif downloaded == "presets":
+            data["notice"] = "Shared presets verified and installed."
+        elif downloaded == "game" and data["racing"]:
+            data["notice"] = "Balanced and Enhanced racing presets installed."
+        elif downloaded == "game":
+            package = xhaptics_games.select(packages, game)
+            data["notice"] = ("Game tuning verified and installed." if package.override.is_file() else
+                              "Game tuning verified. It matches the shared defaults.")
         return data
 
 
@@ -253,17 +269,7 @@ class XHapticsModel(QObject):
 
         def run():
             try:
-                result = edit(game, selector, action, field, value)
-                if downloaded == "catalog":
-                    result["notice"] = f"Game list updated. {result['catalogCount']} games available."
-                elif downloaded == "presets":
-                    result["notice"] = "Shared presets verified and installed."
-                elif downloaded == "game" and result["racing"]:
-                    result["notice"] = "Balanced and Enhanced racing presets installed."
-                elif downloaded == "game":
-                    package = xhaptics_games.select(xhaptics_games.catalog(), game)
-                    result["notice"] = ("Game tuning verified and installed." if package.override.is_file() else
-                                        "Game tuning verified. It matches the shared defaults.")
+                result = edit(game, selector, action, field, value, downloaded=downloaded)
             except Exception as exc:
                 self._edited.emit(None, str(exc))
             else:
@@ -272,7 +278,8 @@ class XHapticsModel(QObject):
         self._pool.start(run)
 
     def _scope(self):
-        return self._data.get("game", "default"), self._data.get("process", ""), self._mode()
+        return (self._data.get("game", "default"), self._data.get("process", ""),
+                self._data.get("aliases", ()), self._mode())
 
     def _selection_changed(self):
         self._diagnostics_since = 0
@@ -322,9 +329,9 @@ class XHapticsModel(QObject):
                     voice = desktop.voice_status()
                 except Exception as exc:
                     voice = str(exc)
-            game, process, _ = scope
+            game, process, aliases, _ = scope
             try:
-                rows = desktop.streams(None if game == "default" else process or game)
+                rows = desktop.streams(None if game == "default" else process or game, aliases)
             except Exception as exc:
                 self._listed.emit([], str(exc), voice, scope)
             else:

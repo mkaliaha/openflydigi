@@ -535,9 +535,10 @@ distinct values against a control's 29 in the same run.
 - Tier-1 "vibration" games use `82`/SyncWithGrip, which routes the game's ordinary rumble into the
   trigger motors — no game integration and no trigger press required. This is trigger *haptics*,
   not adaptive resistance.
-- The game-list API is **public and unauthenticated**:
-  `GET https://api.flydigi.com/pc/adapter_trigger/list` → 94 games with per-game trigger configs
-  and mod download URLs. No app, no login, no headers.
+- The game-list API is public and unauthenticated. In August 2026 a plain
+  `GET https://api.flydigi.com/pc/adapter_trigger/list` returned 94 games with
+  per-game trigger configs and mod download URLs. The `appVersion` header
+  selects [different desktop and Engine lists](docs/development/game-detection.md#catalog-downloads).
 
 ---
 

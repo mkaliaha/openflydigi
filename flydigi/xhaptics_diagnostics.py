@@ -12,7 +12,8 @@ from pathlib import Path
 import sys
 import time
 
-from . import ds5_session, games
+from . import ds5_session
+from .storage import files
 
 
 def report(line: str) -> None:
@@ -89,7 +90,7 @@ class Recorder:
             self.data.update(input=0, gripPeak=0, triggerPeak=0)
         self.data.update(elapsed=int(now - self.started), log="\n".join(self.lines))
         try:
-            games.write_download(self.path, json.dumps(self.data).encode())
+            files.write_atomic(self.path, json.dumps(self.data).encode())
         except OSError as exc:
             if "error" not in self.data:
                 self.data["error"] = str(exc)

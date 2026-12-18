@@ -22,8 +22,9 @@ DAEMON = ROOT / "tools/flydigid"
 THIS = Path(__file__).resolve()
 sys.path.insert(0, str(ROOT))
 
-from flydigi import games, prefs
+from flydigi import prefs
 from flydigi.runtime import engines, supervisor
+from flydigi.storage import files
 
 
 def with_second_engine():
@@ -105,7 +106,7 @@ class AutoModeTests(unittest.TestCase):
             time.sleep(.025)
 
     def write_catalog(self, entries):
-        games.write_download(self.catalog, json.dumps({"data": entries}).encode())
+        files.write_atomic(self.catalog, json.dumps({"data": entries}).encode())
 
     def start_game(self, name, mapped=False):
         exe = self.directory / name
@@ -132,8 +133,8 @@ class AutoModeTests(unittest.TestCase):
         configs = self.catalog.parent / "configs"
         (configs / "monitor").mkdir(parents=True)
         (configs / "monitor" / (Path(name).stem + ".json")).write_text(
-            json.dumps({"process_name": name}))
-        (configs / "forza.json").write_text('{"actions":[]}')
+            json.dumps({"process_name": name, "vDefines": [{"name": "sample", "offset": [0]}], "vFilters": []}))
+        shutil.copyfile(ROOT / "tests/fixtures/synthetic-forza.json", configs / "forza.json")
         settings = prefs.Prefs(str(self.directory / "flydigi/games.json"))
         game = {"id": 1, "enGameName": "Test game", "processGameName": name,
                 "modDownLoadUrl": "test"}
@@ -183,7 +184,7 @@ class AutoModeTests(unittest.TestCase):
         invalid_updates = (b'{', b'{"data":{}}', b'{"data":[{"processGameNames":"bad"}]}',
                            json.dumps({"data": [dict(first, vibParamsRight=[1, 2])]}).encode())
         for count, invalid in enumerate(invalid_updates, 1):
-            games.write_download(self.catalog, invalid)
+            files.write_atomic(self.catalog, invalid)
             self.await_log("keeping previous game list", count=count)
         self.catalog.unlink()
         self.await_log("keeping previous game list", count=len(invalid_updates) + 1)

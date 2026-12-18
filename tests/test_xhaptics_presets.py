@@ -4,7 +4,6 @@
 
 """Exercise the pinned preset reader with a synthetic solid stream."""
 import hashlib
-import io
 import json
 import lzma
 from pathlib import Path
@@ -54,9 +53,9 @@ class PresetTests(unittest.TestCase):
         return installer
 
     def test_download(self):
-        with patch("urllib.request.urlopen", return_value=io.BytesIO(self.fixture())) as get:
+        with patch.object(presets.downloads, "read", return_value=self.fixture()) as get:
             dest = presets.fetch()
-        get.assert_called_once_with(presets.URL, timeout=90)
+        get.assert_called_once_with(presets.URL, presets.SIZE, timeout=90)
         self.assertEqual(dest, self.root / "xhaptics" / presets.VERSION)
         self.assertEqual(len(list(self.root.rglob("*.json"))), 23)
         self.assertEqual((dest / "racing/samples.bin").read_bytes(), self.samples)
@@ -65,7 +64,7 @@ class PresetTests(unittest.TestCase):
     def test_bad_samples_prevent_install(self):
         path = self.root / "installer"
         path.write_bytes(self.fixture(bad_samples=True))
-        with patch.object(presets.games, "write_download") as write:
+        with patch.object(presets.files, "write_atomic") as write:
             with self.assertRaisesRegex(ValueError, "racing sample SHA-256"):
                 presets.fetch(path)
             write.assert_not_called()
@@ -73,7 +72,7 @@ class PresetTests(unittest.TestCase):
     def test_offline_verification_precedes_writes(self):
         path = self.root / "installer"
         path.write_bytes(self.fixture(bad_digest=True))
-        with patch("urllib.request.urlopen") as get, patch.object(presets.games, "write_download") as write:
+        with patch.object(presets.downloads, "read") as get, patch.object(presets.files, "write_atomic") as write:
             with self.assertRaisesRegex(ValueError, "preset SHA-256"):
                 presets.fetch(path)
             path.write_bytes(b"bad" + path.read_bytes()[3:])

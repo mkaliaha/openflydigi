@@ -15,6 +15,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from flydigi import games, xhaptics_games, xhaptics_presets, xhaptics_profiles as profiles  # noqa: E402
+from flydigi.storage import files
 
 
 class ProfileFixture(unittest.TestCase):
@@ -36,9 +37,9 @@ class ProfileFixture(unittest.TestCase):
             for name in ("test", "alternate"):
                 path = dest / "dsp_profiles" / f"{pair}_dsp" / (name + ".json")
                 preset = dict(id=name, module=pair + "_dsp", algorithm="hpss-mapper-v2")
-                games.write_download(path, json.dumps(preset).encode())
+                files.write_atomic(path, json.dumps(preset).encode())
         self.original = json.dumps(config).encode()
-        games.write_download(self.base, self.original)
+        files.write_atomic(self.base, self.original)
 
 
 class ProfileTests(ProfileFixture):
@@ -83,11 +84,11 @@ class ProfileTests(ProfileFixture):
         self.assertEqual(self.cli("show", "default", "--overrides"), {})
 
     def test_catalog_uses_stable_id_and_download_then_global_then_game(self):
-        package = xhaptics_games.Package("42", "Sample Game", "sample.exe", "5", "", "")
+        package = xhaptics_games.Package("42", "Sample Game", "sample.exe", (), "5", "", "")
         data = json.loads(self.original)
         data["id"] = "42"
         data["runtime"]["gripActiveHoldSec"] = 42
-        games.write_download(package.override, json.dumps(data).encode())
+        files.write_atomic(package.override, json.dumps(data).encode())
         with patch.object(xhaptics_games, "catalog", return_value=[package]):
             self.assertEqual(profiles.Profile("sample.exe").show()["runtime"]["gripActiveHoldSec"], 42)
             profiles.Profile("default").set({"runtime.gripActiveHoldSec": 15})

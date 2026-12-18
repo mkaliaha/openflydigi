@@ -68,7 +68,10 @@ def execute(args, ap, context):
         forza.BUFFER_OFFSETS[length] = offset
         log(f"accepting {length}-byte packets with offset {offset}")
 
-    config = forza.load_config(args.config)
+    try:
+        config = forza.load_config(args.config)
+    except (OSError, ValueError) as exc:
+        ap.exit(1, f"Could not read {args.config}: {exc}\n")
     log(f"{len(config.get('actions') or [])} rules from {os.path.basename(args.config)}")
 
     if args.dump:

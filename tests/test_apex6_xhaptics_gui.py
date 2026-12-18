@@ -17,10 +17,34 @@ from tests.test_xhaptics_profiles import ProfileFixture
 from PySide6.QtCore import QEvent, QPointF, Qt
 from PySide6.QtGui import QWindow
 from PySide6.QtTest import QTest
-from flydigi import ds5_session, gpa6, mock, xhaptics_desktop as desktop, xhaptics_profiles as profiles
+from flydigi import ds5_session, games, gpa6, mock, xhaptics_desktop as desktop, xhaptics_games, xhaptics_profiles as profiles
+from gui.models.xhaptics import edit
 
 shell.QQuickStyle.setStyle("org.kde.desktop")
 QT = shell.QApplication.instance() or shell.QApplication([])
+
+
+class EditorTests(ProfileFixture):
+    def test_one_catalog_snapshot_per_operation(self):
+        path = self.base.parents[1] / "catalog.json"
+        digest = "a" * 64
+        package = dict(revision="1", sha256=digest, downloadUrl=f"{xhaptics_games.CDN}42/{digest}/game.zip")
+        entry = dict(gid=42, enGameName="Sample", processGameName="Sample",
+                     profilePackagesV1={"realtime-audio": package})
+        field = "trigger.mix.trigger.gain"
+        for action, downloaded in [("load", ""), ("set", ""), ("load", "game")]:
+            with self.subTest(action=action, downloaded=downloaded):
+                entry["processGameNames"] = [action + downloaded + ".exe"]
+                path.write_text(json.dumps(dict(status=0, data=[entry])))
+                with patch.object(xhaptics_games, "catalog", wraps=xhaptics_games.catalog) as read, \
+                        patch.object(games, "process_index", wraps=games.process_index) as index:
+                    data = edit("42", "", action, field, .6, downloaded=downloaded)
+                read.assert_called_once()
+                index.assert_called_once()
+                self.assertEqual(data["aliases"], (action + downloaded,))
+                self.assertEqual(data["values"][field], .3 if action == "load" and not downloaded else .6)
+                if downloaded:
+                    self.assertIn("shared defaults", data["notice"])
 
 
 class PageTests(ProfileFixture):
@@ -110,7 +134,8 @@ class PageTests(ProfileFixture):
         game = dict(serial="45", label="Game")
         rows = []
 
-        def scan(process):
+        def scan(process, aliases):
+            self.assertEqual(aliases, ())
             if process is None:
                 ready.set()
                 release.wait(3)
@@ -146,7 +171,7 @@ class PageTests(ProfileFixture):
         package = dict(revision="1", sha256=digest,
                        downloadUrl=f"https://api-web.cdn.flydigi.com/realtime-audio/42/{digest}/game.zip")
         catalog = dict(status=0, data=[
-            dict(gid=42, enGameName="Sample", processGameName="Sample",
+            dict(gid=42, enGameName="Sample", processGameName="Sample", processGameNames=["Alt.exe"],
                  profilePackagesV1={"realtime-audio": package}),
             dict(gid=3230, enGameName="ForzaHorizon6", processGameName="ForzaHorizon6", isRacingTelemetry=1)])
         tool.write_text("import sys, pathlib\n"
@@ -159,6 +184,9 @@ class PageTests(ProfileFixture):
             dialog = self.control("xhDownloads")
             dialog.open()
             self.until(lambda: dialog.property("visible"))
+            warning = self.control("xhDownloadWarning")
+            self.until(lambda: warning.property("visible"))
+            self.assertEqual(warning.property("text"), self.app.downloadWarning)
             dialog.findChild(shell.QObject, "xhUpdateList").click()
             self.until(lambda: not self.model.editor["busy"])
             self.assertEqual(self.model.editor["catalogCount"], 2)
@@ -169,7 +197,10 @@ class PageTests(ProfileFixture):
             self.assertEqual(profiles.Profile("3230").path.name, "3230.json")
             self.model.download("game")
             self.assertFalse(self.model.editor["busy"])
-            self.change("select", "42")
+            with patch.object(desktop, "streams", return_value=[]) as streams:
+                self.change("select", "42")
+                self.until(lambda: not self.model._scanning)
+                streams.assert_called_with("Sample", ("alt",))
             self.model.download("game")
             self.until(lambda: not self.model.editor["busy"])
             self.assertIn("shared defaults", self.model.editor["notice"])
@@ -229,6 +260,7 @@ class PageTests(ProfileFixture):
         with patch.object(desktop, "ROOT", root):
             for kind, label in (("presets", "Download shared presets (61 MB)"), ("game", "Download racing presets")):
                 self.assertTrue(warning.property("visible"))
+                self.assertIn(self.app.downloadWarning, warning.property("text"))
                 self.assertIn("racing presets", warning.property("text"))
                 self.assertEqual("shared presets" in warning.property("text"), kind == "presets")
                 self.assertEqual(action.property("text"), label)

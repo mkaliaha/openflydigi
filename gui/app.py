@@ -11,6 +11,8 @@ own lifetimes. Pad and dock selection are independent.
 from PySide6.QtCore import Property, QObject, Signal, Slot
 from PySide6.QtQml import QmlElement, QmlSingleton
 
+from flydigi import downloads
+
 from .models import (DeviceModel, DevicesModel, DockModel, DsModeModel,
                      GameFilterModel, GameListModel, LightingModel,
                      ProfileCatalog, ProfileModel, ScreenModel, SettingsModel, SetupModel,
@@ -348,6 +350,10 @@ class App(QObject):
     def refreshGameList(self):
         """Re-read the cached gamelist from disk."""
         return self._games.load()
+
+    @Property(str, constant=True)
+    def downloadWarning(self):
+        return downloads.WARNING
 
     @Property(bool, notify=fetchingChanged)
     def fetchingGames(self):

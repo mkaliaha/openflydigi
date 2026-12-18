@@ -6,6 +6,54 @@ one selected pad. [DualSense emulation](#dualsense-mode) is a separate,
 per-pad option for Apex 5, Apex 6 and Apex 6 Pro. The [Apex 6 catalog](#apex-6-xhaptics-catalog)
 describes Flydigi's data for the [audio renderer](xhaptics.md).
 
+## Catalog downloads
+
+The [shared downloader](../../flydigi/games.py) requests two views of
+[Flydigi's game list](https://api.flydigi.com/pc/adapter_trigger/list).
+The query and headers follow the [desktop and Engine clients](../research/apex6.md#evidence-and-versions).
+OpenFlydigi's desktop app and CLI use the same files under `$XDG_DATA_HOME/openflydigi/`.
+
+| Consumer | Query | `appVersion` | `language` | Cache |
+|---|---|---|---|---|
+| Adaptive triggers | `version=0` | `4.2.3.1` | `en` | `gamelist.json` |
+| xHaptics | `version=5.0.2.12` | `5.0.2.12` | `en-US` | `xhaptics/5.0.2.12/catalog.json` |
+
+On December 18, 2026 the desktop request returned 95 games and the Engine
+request returned 81. Only 43 game IDs (`gid`) overlapped. Without `appVersion`,
+both the bare URL and the Engine query returned the same desktop data,
+with 39 enabled audio games. Sending the Engine version in `appVersion`
+gave 76 enabled audio games and three Horizon telemetry packages.
+
+Both replies include mod URLs and audio metadata. The desktop list enabled
+`isMod` on 80 entries. The Engine list enabled it on none. On refresh the
+downloader checks that distinction before replacing a cache. If Flydigi
+changes these flags, recheck both requests. Existing files, including older
+xHaptics lists fetched without headers, remain usable offline.
+
+Both lists use primary executable names before aliases, ignoring case and
+an optional `.exe` suffix. xHaptics resolves aliases across the full Engine
+list before filtering games for Auto. This keeps one Uncharted game from
+claiming the other's executable when only one has Auto enabled. CLI lookup,
+stream selection and game exit checks use the same aliases.
+Each xHaptics editor operation reads the catalog once and uses that snapshot
+for profile edits, title selection and readback. The next operation picks
+up a replacement catalog.
+
+The [shared curl transport](../../flydigi/downloads.py) handles catalogs,
+mod archives, xHaptics packages, shared presets and stock LCD images.
+It accepts direct HTTPS responses from known Flydigi hosts and ignores
+user curl configuration. Each timeout applies separately to connection
+setup and sustained speeds below one byte per second. Transfers have no
+overall deadline. Only the Space Station installer prefix uses a range
+request and requires HTTP 206. All other downloads require HTTP 200.
+Each catalog is limited to 4 MiB before and after gzip decoding. A successful
+response must have status zero, a nonempty list and valid game metadata.
+Each client checks its own routes or publications before an atomic file
+replacement. A later archive failure leaves that archive's prior file intact.
+The CLI prints the Flydigi download warning once per online command on
+standard error. Reading cached files and importing an installer from disk
+do not contact Flydigi.
+
 ## Route inventory
 
 The Apex 5 game-list snapshot checked on August 23, 2026 contains 94 games.
@@ -31,10 +79,16 @@ Only Fallout 4 offers two routes in this snapshot, a bespoke mod and a
 vibration preset. A stored route that is no longer offered by a
 refreshed game list is ignored.
 
+In the December 18 desktop list, Monster Hunter World was absent and
+Onimusha and Phantom Blade Zero added vibration routes. All 93 returning
+game IDs kept their routes. The list offered 30 monitor configs and four
+telemetry downloads.
+
 ### Apex 6 xHaptics catalog
 
-On December 10, 2026 the [versioned catalog](https://api.flydigi.com/pc/adapter_trigger/list?version=5.0.2.12)
-returned 95 games. All 39 entries with `isRealtimeAudio=1` had two audio
+The December 10, 2026 [query without client headers](https://api.flydigi.com/pc/adapter_trigger/list?version=5.0.2.12)
+returned 95 games. The comparisons below cover the 39 enabled audio games
+in that snapshot. All 39 entries with `isRealtimeAudio=1` had two audio
 packages. The remaining 56 had neither. The catalog also records process names,
 platform IDs and supported integrations. Forza Horizon 4–6 had racing
 telemetry and Phantom Blade Zero had native support.
@@ -214,6 +268,12 @@ The engine looks for the first entry in the selected `configs/monitor/`
 directory whose name begins with the singular `processGameName` plus a dot.
 It strips a trailing `.exe` and ignores case. A missing match skips the
 helper and logs the problem once until preferences reload.
+
+The downloader and the local helpers use the same [XGameMonitor](../../flydigi/monitor.py)
+and [Forza](../../flydigi/forza.py) rule parsers. For a monitor filter,
+an omitted `vCondition.match_type` means `and`. Every item must match.
+An explicit `or` requires one match. An unknown value fails validation
+before a download can replace the existing config.
 
 ### Steam launch wrapper
 

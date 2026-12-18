@@ -57,6 +57,12 @@ def main():
     # Built from this same list, so entries can be compared by identity.
     index = games.process_index(all_games)
 
+    primary = dict(processGameName="Title")
+    other = dict(processGameName="Sibling", processGameNames=["TITLE.exe"])
+    claims = games.process_index([other, primary])
+    results.append(check("an alias with .exe cannot displace a primary without it",
+                         claims.get("title.exe") is claims.get("title") is primary))
+
     results.append(check("every game is detectable",
                          all(g.get("processGameName") or g.get("processGameNames")
                              for g in all_games)))

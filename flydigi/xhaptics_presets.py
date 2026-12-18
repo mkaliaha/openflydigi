@@ -5,9 +5,9 @@
 import hashlib
 import json
 from pathlib import Path
-import urllib.request
 
-from . import games
+from . import downloads, games
+from .storage import files
 
 VERSION = "5.0.2.12"
 URL = f"https://tencent-api.cdn.flydigi.com/app/Flydigi-Engine-{VERSION}-x64-setup.exe"
@@ -89,9 +89,13 @@ def _extract(installer):
 
 def fetch(installer=None):
     """Validate the entire set before replacing any installed file."""
-    with (open(installer, "rb") if installer else urllib.request.urlopen(URL, timeout=90)) as src:
-        profiles = _extract(src.read(SIZE + 1))
+    if installer:
+        with open(installer, "rb") as src:
+            data = src.read(SIZE + 1)
+    else:
+        data = downloads.read(URL, SIZE, timeout=90)
+    profiles = _extract(data)
     dest = directory()
     for path, content in profiles.items():
-        games.write_download(dest / path, content)
+        files.write_atomic(dest / path, content)
     return dest

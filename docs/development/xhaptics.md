@@ -90,11 +90,15 @@ tools/fetch-configs --xhaptics-list
 tools/fetch-configs --xhaptics-game helldivers2
 ```
 
+Either command updates the [Engine list](game-detection.md#catalog-downloads).
+Run one after upgrading from Beta 4 to pick up the additional audio games.
 The list shows the game ID, title, process name, published revision and backend.
-Use the ID for an ambiguous title. Each audio game check refreshes the catalog,
-verifies the package SHA-256, checks the game ID and resolves the referenced
-DSP presets. It prints the active preset IDs. The [December comparison](game-detection.md#apex-6-xhaptics-catalog)
-found the same settings for all 39 audio games.
+Use the ID for an ambiguous title. For audio and racing, the downloader
+checks the ZIP against the SHA-256 in the refreshed Engine list. Each
+package is limited to 1 MiB both compressed and expanded. An audio check
+also verifies the game ID, resolves the referenced DSP presets and prints
+the active preset IDs. The [December comparison](game-detection.md#apex-6-xhaptics-catalog)
+found the same settings for the 39 audio games checked on December 10.
 
 The launcher resolves `--profile 3216`, `--profile helldivers2` and other
 catalog names offline after either command. It uses the shared default

@@ -139,7 +139,8 @@ Kirigami.ScrollablePage {
                 visible: page.needsRacingSetup
                 type: Kirigami.MessageType.Warning
                 readonly property bool needsSamples: page.editor.racingSamples !== "ready"
-                text: {
+                text: setupHint + "\n" + App.downloadWarning
+                readonly property string setupHint: {
                     if (!needsSamples)
                         return "UDP playback needs this game’s racing presets."
                     if (page.editor.racingSamples === "unavailable")
@@ -187,6 +188,13 @@ Kirigami.ScrollablePage {
 
         ColumnLayout {
             enabled: !page.locked && !page.owner.path
+            Kirigami.InlineMessage {
+                objectName: "xhDownloadWarning"
+                Layout.fillWidth: true
+                visible: true
+                type: Kirigami.MessageType.Warning
+                text: App.downloadWarning
+            }
             FormCard.FormButtonDelegate {
                 objectName: "xhUpdateList"
                 Layout.fillWidth: true

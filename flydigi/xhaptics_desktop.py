@@ -11,10 +11,10 @@ import sys
 from .codecs import renderer
 from .domain.devices import Driver
 from .host import commands
-from .runtime.processes import candidate_names, executable
+from .runtime.processes import candidate_names, executable_names
 from .storage import files
 from .storage.preferences import MAX_PREFERENCES_SIZE
-from . import ds5_session, games, xhaptics_games, xhaptics_presets, xhaptics_profiles as profiles
+from . import ds5_session, xhaptics_games, xhaptics_presets, xhaptics_profiles as profiles
 
 ROOT = Path(__file__).resolve().parents[1]
 RENDERER = ROOT / "bin" / commands.RENDERER
@@ -66,19 +66,21 @@ def playback_nodes(*, running_only=True):
 
 
 def stream_names(props):
-    return {executable(str(props.get(k, ""))) for k in
-            ("application.process.binary", "application.name", "node.name")}
+    return executable_names(str(props.get(k, "")) for k in
+                            ("application.process.binary", "application.name", "node.name"))
 
 
-def _game_streams(process):
-    wanted = executable(process)
+def _game_streams(process, aliases=()):
+    wanted = executable_names((process, *aliases))
+    if not wanted:
+        return []
     rows = []
     for props in playback_nodes(running_only=False):
         # A Proton node can identify Wine as its binary. Check the owning
         # client's command line as well, without scanning unrelated processes.
-        if wanted not in stream_names(props):
+        if wanted.isdisjoint(stream_names(props)):
             pid = str(props.get("application.process.id", ""))
-            if not pid.isdecimal() or wanted not in candidate_names(pid):
+            if not pid.isdecimal() or wanted.isdisjoint(candidate_names(pid)):
                 continue
         serial = str(props["object.serial"])
         labels = [str(props.get(k) or "") for k in ("application.name", "node.name", "media.name")]
@@ -86,11 +88,11 @@ def _game_streams(process):
     return rows
 
 
-def streams(process=None):
+def streams(process=None, aliases=()):
     if not os.access(RENDERER, os.X_OK):
         raise ValueError("Missing renderer. Run make -C xhaptics")
     if process is not None:
-        return _game_streams(process) if executable(process) else []
+        return _game_streams(process, aliases)
     result = subprocess.run([RENDERER, "-list"], capture_output=True, text=True, timeout=5,
                             env={**os.environ, renderer.EVENTS: "1"})
     if result.returncode:
@@ -110,18 +112,21 @@ def _racing_samples_status() -> str:
     return "ready" if size == xhaptics_presets.RACING_SAMPLE_SIZE else "outdated"
 
 
-def titles():
+def titles(*, packages=None):
+    if packages is None:
+        packages = xhaptics_games.catalog(include_telemetry=True)
     inventory = profiles.inventory()
     custom = [dict(key=g["name"], label=g["name"] + " (custom)", process=g["process"] or "")
               for g in inventory["custom"]]
     catalog = []
     samples = _racing_samples_status()
-    for game in xhaptics_games.catalog(include_telemetry=True):
+    for game in packages:
         audio = isinstance(game, xhaptics_games.Package)
         racing = isinstance(game, xhaptics_games.RacingPackage) and game.gid in xhaptics_games.HORIZON_GAMES
         installed = racing and game.racing_path.is_file()
         catalog.append(dict(key=game.gid, label=game.name if audio or racing else game.name + " (audio only)",
-                            process=game.process, audioPackage=audio, telemetry=not audio, racing=racing,
+                            process=game.process, processGameNames=game.aliases,
+                            audioPackage=audio, telemetry=not audio, racing=racing,
                             racingInstalled=installed, racingSamples=samples if racing else "",
                             racingReady=installed and samples == "ready"))
     return custom + sorted(catalog, key=lambda g: g["label"].casefold()), inventory["saved"]
@@ -149,7 +154,7 @@ def _routes(name):
 
 def _write_routes(name, routes):
     raw = files.encode(routes, maximum=MAX_PREFERENCES_SIZE, label=name)
-    games.write_download(profiles.directory() / name, raw)
+    files.write_atomic(profiles.directory() / name, raw)
 
 
 def automatic():

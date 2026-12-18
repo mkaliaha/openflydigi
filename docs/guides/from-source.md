@@ -85,6 +85,9 @@ Addons (FormCard), and KDE Qt Quick Controls desktop style together. A PyPI
 PySide6 wheel carries its own Qt and can fail to load the system's QML plugins.
 Choose the command for your distro and run it once.
 
+For optional downloads from Flydigi, install `curl` in the environment where
+you run OpenFlydigi. Controller setup and local files work without it.
+
 **Arch Linux** uses packages from its official repositories.
 
 ~~~bash

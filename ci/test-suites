@@ -43,6 +43,7 @@ backend tests/test_dsmode.py
 backend tests/test_dsx.py
 backend tests/test_evdev.py
 backend tests/test_forza.py
+backend tests/test_game_downloads.py
 backend tests/test_games.py
 backend tests/test_gpa6_cli.py
 backend tests/test_gpa6_family.py

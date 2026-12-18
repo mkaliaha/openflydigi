@@ -1,20 +1,17 @@
 # SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
 # SPDX-License-Identifier: MIT
 
-"""Flydigi's versioned realtime-audio and Horizon telemetry packages."""
+"""Realtime audio and Horizon telemetry in Flydigi's Engine catalog."""
 from dataclasses import dataclass
 import hashlib
-import io
 import json
 import math
 import re
-import urllib.request
-import zipfile
-import zlib
 
-from . import games, xhaptics_presets as presets
+from . import downloads, games, xhaptics_presets as presets
+from .runtime.processes import executable
+from .storage import files
 
-CATALOG = f"{games.API_URL}?version={presets.VERSION}"
 CDN = "https://api-web.cdn.flydigi.com/realtime-audio/"
 MAX_PACKAGE = 1024 * 1024
 HORIZON_GAMES = ("444", "268", "3230")
@@ -26,6 +23,7 @@ class Game:
     gid: str
     name: str
     process: str
+    aliases: tuple[str, ...]
 
     @property
     def path(self):
@@ -33,11 +31,24 @@ class Game:
 
 
 @dataclass(frozen=True)
-class Package(Game):
+class _Publication(Game):
     revision: str
     digest: str
     url: str
 
+    def contents(self, *names):
+        blob = downloads.read(self.url, MAX_PACKAGE)
+        if hashlib.sha256(blob).hexdigest() != self.digest:
+            raise ValueError(f"SHA-256 mismatch for game {self.gid}")
+        with downloads.archive(blob, maximum=MAX_PACKAGE, members=len(names),
+                               label="xHaptics package") as archive:
+            if sorted(archive.namelist()) != sorted(names):
+                raise ValueError(f"unexpected xHaptics package contents for game {self.gid}")
+            return {name: archive.read(name) for name in names}
+
+
+@dataclass(frozen=True)
+class Package(_Publication):
     @property
     def override(self):
         return presets.directory() / "packages" / f"{self.gid}.json"
@@ -48,152 +59,136 @@ class Package(Game):
 
 
 @dataclass(frozen=True)
-class RacingPackage(Game):
-    revision: str
-    digest: str
-    url: str
-
+class RacingPackage(_Publication):
     @property
     def racing_path(self):
         # The inherited path remains the shared mix for audio sessions.
         return presets.directory() / "racing" / f"{self.gid}.json"
 
 
-def _racing(game, field):
-    backends = json.loads(field) if isinstance(field, str) else field
-    if not isinstance(backends, dict) or "racing-telemetry" not in backends:
-        return game
-    item = backends["racing-telemetry"]
+def _backends(field):
+    if not field:
+        return {}
+    if isinstance(field, str):
+        field = files.decode(field, maximum=games.MAX_CATALOG, label="game packages")
+    if not isinstance(field, dict):
+        raise ValueError("invalid game packages")
+    return field
+
+
+def _publication(entry, owners):
+    # Only V1 has the renderer's single-config audio format. The other
+    # field carries StyleSpec audio and the separate racing publication.
+    audio = {} if entry.get("isRealtimeAudio") == 0 else _backends(entry.get("profilePackagesV1"))
+    racing = "realtime-audio" not in audio
+    if racing and entry.get("isRacingTelemetry") != 1:
+        return None
+    gid = str(entry.get("gid"))
+    name = entry.get("enGameName") or entry.get("gameName") or gid
+    process = (entry.get("processGameName") or "").strip()
+    if (not re.fullmatch(r"[1-9][0-9]{0,15}", gid)
+            or not isinstance(name, str)):
+        raise ValueError(f"invalid game identity for {gid}")
+    aliases = games.owned_aliases(entry, owners)
+    if racing:
+        name = re.sub(r"^ForzaHorizon *(\d+)$", r"Forza Horizon \1", name)
+        backends = _backends(entry.get("profilePackages"))
+        if "racing-telemetry" not in backends:
+            return Game(gid, name, process, aliases)
+        item = backends["racing-telemetry"]
+    else:
+        item = audio["realtime-audio"]
     if not isinstance(item, dict):
-        raise ValueError(f"invalid telemetry publication for game {game.gid}")
+        raise ValueError(f"invalid publication for game {gid}")
     revision = str(item.get("revision"))
     digest = str(item.get("sha256"))
-    url = str(item.get("downloadUrl"))
-    if (not re.fullmatch(r"[0-9]{1,20}", revision) or not re.fullmatch(r"[0-9a-f]{64}", digest)
-            or not re.fullmatch(r"https?://api-web\.cdn\.flydigi\.com/pcspacegame/"
-                                r"[0-9]{4}/[0-9]{2}/[0-9]{2}/[a-f0-9]{32}\.zip", url)):
-        raise ValueError(f"invalid telemetry publication for game {game.gid}")
-    return RacingPackage(game.gid, game.name, game.process, revision, digest,
-                         url.replace("http://", "https://", 1))
+    url = item.get("downloadUrl")
+    if not re.fullmatch(r"[0-9]{1,20}", revision) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+        raise ValueError(f"invalid publication for game {gid}")
+    if racing:
+        return RacingPackage(gid, name, process, aliases, revision, digest, downloads.archive_url(url))
+    pattern = re.escape(f"{CDN}{gid}/{digest}/") + r"[A-Za-z0-9_.-]+\.zip"
+    if not isinstance(url, str) or not re.fullmatch(pattern, url):
+        raise ValueError(f"invalid realtime-audio URL for game {gid}")
+    return Package(gid, name, process, aliases, revision, digest, url)
 
 
-def install_racing(package):
-    """Replace both Horizon presets together after verifying the whole release."""
-    blob = _download(package.url, MAX_PACKAGE)
-    if hashlib.sha256(blob).hexdigest() != package.digest:
-        raise ValueError(f"SHA-256 mismatch for game {package.gid}")
-    profiles = {}
-    names = RACING_PRESETS
-    files = ["manifest.json", *(f"profiles/{name}.json" for name in names)]
-    try:
-        with zipfile.ZipFile(io.BytesIO(blob)) as archive:
-            if (sorted(archive.namelist()) != files
-                    or sum(info.file_size for info in archive.infolist()) > MAX_PACKAGE):
-                raise ValueError("unexpected racing archive contents or size")
-            manifest = json.loads(archive.read("manifest.json"))
-            slot = manifest["slots"]["telemetry"]
-            if (manifest["schemaVersion"] != 1 or manifest["gameId"] != package.gid
-                    or manifest["revision"] != package.revision or manifest["backend"] != "racing-telemetry"
-                    or manifest["adapter"]["implementation"] != "forza-horizon-v1"
-                    or slot["defaultProfileId"] != "balanced" or set(slot["profiles"]) != set(names)):
-                raise ValueError("unsupported Horizon telemetry manifest")
-            for name in names:
-                path = f"profiles/{name}.json"
-                if slot["profiles"][name]["file"] != path:
-                    raise ValueError(f"invalid racing profile path for {name}")
-                profile = json.loads(archive.read(path))
-                algorithm = profile["algorithm"]
-                config = algorithm["config"]
-                settings = config["settings"]
-                if (profile["schemaVersion"] != 1 or algorithm["implementation"] != "forza-haptics-v1"
-                        or config["version"] != 53 or not isinstance(settings, dict) or not settings
-                        or any(type(v) not in (int, float, bool) or not math.isfinite(v)
-                               for v in settings.values())):
-                    raise ValueError(f"unsupported racing profile {name}")
-                profiles[name] = settings
-    except (zipfile.BadZipFile, zlib.error, EOFError, RuntimeError, KeyError, TypeError,
-            AttributeError, OverflowError) as exc:
-        raise ValueError(f"invalid racing package for {package.gid}: {exc}") from exc
-    payload = dict(gameId=package.gid, revision=package.revision, version=53, profiles=profiles)
-    games.write_download(package.racing_path, json.dumps(payload, allow_nan=False).encode())
-    return names
-
-
-def _download(url, limit):
-    with urllib.request.urlopen(url, timeout=30) as response:
-        data = response.read(limit + 1)
-    if len(data) > limit:
-        raise ValueError(f"download exceeds {limit} bytes")
-    return data
-
-
-def _catalog(raw, *, include_telemetry=False):
-    payload = json.loads(raw)
-    if not isinstance(payload, dict) or payload.get("status") != 0 or not isinstance(payload.get("data"), list):
-        raise ValueError("invalid xHaptics catalog response")
-    packages = {}
-    for entry in payload["data"]:
-        # profilePackages (without V1) contains a different StyleSpec format.
-        if not isinstance(entry, dict):
-            raise ValueError("invalid xHaptics catalog entry")
-        field = entry.get("profilePackagesV1")
-        if not field or entry.get("isRealtimeAudio") == 0:
+def _packages(entries, owners):
+    """Check all publications before caching even for audio-only callers."""
+    audio, telemetry = [], []
+    seen = set()
+    for entry in entries:
+        game = _publication(entry, owners)
+        if game is None:
             continue
-        backends = json.loads(field) if isinstance(field, str) else field
-        if not isinstance(backends, dict):
-            raise ValueError("invalid profilePackagesV1")
-        if "realtime-audio" not in backends:
-            continue
-        gid = str(entry.get("gid"))
-        item = backends["realtime-audio"]
-        if not isinstance(item, dict) or not re.fullmatch(r"[1-9][0-9]{0,15}", gid) or gid in packages:
-            raise ValueError(f"invalid or duplicate realtime-audio game ID {gid}")
-        rev = str(item.get("revision"))
-        digest = str(item.get("sha256"))
-        url = str(item.get("downloadUrl"))
-        if (not re.fullmatch(r"[0-9]{1,20}", rev) or not re.fullmatch(r"[0-9a-f]{64}", digest)
-                or not re.fullmatch(re.escape(f"{CDN}{gid}/{digest}/") + r"[A-Za-z0-9_.-]+\.zip", url)):
-            raise ValueError(f"invalid realtime-audio publication for game {gid}")
-        name = entry.get("enGameName") or entry.get("gameName") or gid
-        process = entry.get("processGameName") or ""
-        if not isinstance(name, str) or not isinstance(process, str):
-            raise ValueError(f"invalid name for game {gid}")
-        packages[gid] = Package(gid, name, process, rev, digest, url)
-    if not packages:
+        if game.gid in seen:
+            raise ValueError(f"duplicate xHaptics game ID {game.gid}")
+        seen.add(game.gid)
+        (audio if isinstance(game, Package) else telemetry).append(game)
+    if not audio:
         raise ValueError("no single-config realtime-audio packages in the catalog")
-    if include_telemetry:
-        # Windows also lists racing titles with a separate UDP engine. They
-        # can use the shared audio mix, but have no audio package to install.
-        for entry in payload["data"]:
-            gid = str(entry.get("gid"))
-            if entry.get("isRacingTelemetry") != 1 or gid in packages:
-                continue
-            name = entry.get("enGameName") or entry.get("gameName") or gid
-            process = entry.get("processGameName") or ""
-            if (re.fullmatch(r"[1-9][0-9]{0,15}", gid) and isinstance(name, str)
-                    and isinstance(process, str)):
-                name = re.sub(r"^ForzaHorizon *(\d+)$", r"Forza Horizon \1", name)
-                packages[gid] = _racing(Game(gid, name, process), entry.get("profilePackages"))
-    return list(packages.values())
+    return audio + telemetry
 
 
 def catalog(refresh=False, *, include_telemetry=False):
     path = presets.directory() / "catalog.json"
-    if not refresh:
-        return _catalog(path.read_bytes(), include_telemetry=include_telemetry) if path.is_file() else []
-    raw = _download(CATALOG, 4 * MAX_PACKAGE)
-    packages = _catalog(raw, include_telemetry=include_telemetry)
-    games.write_download(path, raw)
-    return packages
+    if not refresh and not path.is_file():
+        return []
+    packages = games.catalog(path, refresh=refresh, engine_version=presets.VERSION, parse=_packages)
+    return packages if include_telemetry else [p for p in packages if isinstance(p, Package)]
+
+
+def publications(*, refresh=False):
+    """Limit download selection to games with an actual release."""
+    return [p for p in catalog(refresh=refresh, include_telemetry=True) if isinstance(p, _Publication)]
+
+
+def install_racing(package):
+    """Replace both Horizon presets together after verifying the whole release."""
+    profiles = {}
+    names = RACING_PRESETS
+    contents = package.contents("manifest.json", *(f"profiles/{name}.json" for name in names))
+    try:
+        manifest = files.decode(contents["manifest.json"], maximum=MAX_PACKAGE, label="racing manifest")
+        slot = manifest["slots"]["telemetry"]
+        if (manifest["schemaVersion"] != 1 or manifest["gameId"] != package.gid
+                or manifest["revision"] != package.revision or manifest["backend"] != "racing-telemetry"
+                or manifest["adapter"]["implementation"] != "forza-horizon-v1"
+                or slot["defaultProfileId"] != "balanced" or set(slot["profiles"]) != set(names)):
+            raise ValueError("unsupported Horizon telemetry manifest")
+        for name in names:
+            path = f"profiles/{name}.json"
+            if slot["profiles"][name]["file"] != path:
+                raise ValueError(f"invalid racing profile path for {name}")
+            profile = files.decode(contents[path], maximum=MAX_PACKAGE, label="racing profile")
+            algorithm = profile["algorithm"]
+            config = algorithm["config"]
+            settings = config["settings"]
+            if (profile["schemaVersion"] != 1 or algorithm["implementation"] != "forza-haptics-v1"
+                    or config["version"] != 53 or not isinstance(settings, dict) or not settings
+                    or any(type(v) not in (int, float, bool) or not math.isfinite(v)
+                           for v in settings.values())):
+                raise ValueError(f"unsupported racing profile {name}")
+            profiles[name] = settings
+    except (KeyError, TypeError, AttributeError, OverflowError) as exc:
+        raise ValueError(f"invalid racing package for {package.gid}: {exc}") from exc
+    payload = dict(gameId=package.gid, revision=package.revision, version=53, profiles=profiles)
+    files.write_atomic(package.racing_path, json.dumps(payload, allow_nan=False).encode())
+    return names
 
 
 def select(packages, query):
     needle = query.strip().casefold()
     if not needle:
         raise ValueError("specify a game name, process or game ID")
-    matches = [p for p in packages if needle in (p.gid, p.name.casefold(), p.process.casefold())]
+    stem = executable(query)
+    matches = [p for p in packages if needle in (p.gid, p.name.casefold())
+               or (stem and stem == executable(p.process))]
     if not matches and not needle.isdecimal():
-        matches = [p for p in packages if needle in p.name.casefold() or needle in p.process.casefold()]
+        matches = [p for p in packages if stem in p.aliases]
+    if not matches and not needle.isdecimal():
+        matches = [p for p in packages if needle in p.name.casefold() or needle in p.process.casefold()
+                   or any(needle in alias for alias in p.aliases)]
     if not matches:
         raise ValueError(f"no xHaptics package matching {query!r}. Run tools/fetch-configs --xhaptics-list")
     if len(matches) > 1:
@@ -266,21 +261,15 @@ def validate_profile(config, gid):
 def install(package):
     """Verify the published archive before replacing the active game JSON."""
     default = json.loads(presets.default_profile().read_bytes())
-    blob = _download(package.url, MAX_PACKAGE)
-    if hashlib.sha256(blob).hexdigest() != package.digest:
-        raise ValueError(f"SHA-256 mismatch for game {package.gid}")
+    raw = package.contents("config.json")["config.json"]
     try:
-        with zipfile.ZipFile(io.BytesIO(blob)) as archive:
-            if archive.namelist() != ["config.json"] or archive.getinfo("config.json").file_size > MAX_PACKAGE:
-                raise ValueError("expected a single bounded config.json")
-            raw = archive.read("config.json")
-        config = json.loads(raw)
+        config = files.decode(raw, maximum=MAX_PACKAGE, label="audio profile")
         refs = validate_profile(config, package.gid)
-    except (zipfile.BadZipFile, zlib.error, EOFError, RuntimeError, KeyError, TypeError, AttributeError) as exc:
+    except (KeyError, TypeError, AttributeError, OverflowError) as exc:
         raise ValueError(f"invalid xHaptics package for {package.gid}: {exc}") from exc
     # Keep one shared baseline. A refresh may also retire a previous override.
     if config == dict(default, id=package.gid):
         package.override.unlink(missing_ok=True)
     else:
-        games.write_download(package.override, raw)
+        files.write_atomic(package.override, raw)
     return refs

@@ -171,7 +171,9 @@ The protocol was determined by reverse engineering for interoperability. Laws
 vary by jurisdiction; check what applies where you are.
 
 To download game catalogs, presets or configs from Flydigi, use the desktop
-download controls or `tools/fetch-configs`. Downloads are stored locally.
+download controls or `tools/fetch-configs`. All online downloads, including
+stock screen animations, use the host's `curl` command. Cached files and
+local imports work offline without curl.
 
 The software is provided as-is, without warranty. Writing configuration or
 factory data to a controller carries the ordinary risk of writing device flash.

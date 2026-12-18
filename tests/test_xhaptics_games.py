@@ -15,8 +15,9 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from flydigi import xhaptics_profiles as profiles
+from flydigi import auto_apex6, xhaptics_desktop as desktop, xhaptics_profiles as profiles
 from flydigi import games, xhaptics_games as audio, xhaptics_presets as presets  # noqa: E402
+from flydigi.storage import files
 
 
 class GamePackages(unittest.TestCase):
@@ -35,10 +36,10 @@ class GamePackages(unittest.TestCase):
             source = dict(enabled=True, gain=1, profile=f"{module}/test")
             self.config[pair] = dict(mix={pair: source, "handoverMs": 70, "fusion": {"enabled": False}})
             preset = dict(id="test", module=module, algorithm="hpss-mapper-v2")
-            games.write_download(presets.directory() / "dsp_profiles" / module / "test.json",
+            files.write_atomic(presets.directory() / "dsp_profiles" / module / "test.json",
                                  json.dumps(preset).encode())
         self.default = presets.directory() / "game_profiles/default.json"
-        games.write_download(self.default, json.dumps(dict(self.config, id="default")).encode())
+        files.write_atomic(self.default, json.dumps(dict(self.config, id="default")).encode())
 
     def archive(self, extra=False):
         buf = io.BytesIO()
@@ -51,21 +52,24 @@ class GamePackages(unittest.TestCase):
     def catalog(self, blob, gid=42):
         digest = hashlib.sha256(blob).hexdigest()
         info = dict(revision="5", sha256=digest, downloadUrl=f"{audio.CDN}{gid}/{digest}/game.zip")
-        return dict(gid=gid, enGameName=f"Sample {gid}", processGameName=f"sample{gid}",
+        return dict(gid=gid, isMod=0, enGameName=f"Sample {gid}", processGameName=f"sample{gid}",
                     profilePackagesV1=json.dumps({"realtime-audio": info}))
 
     def fetch(self, blob, *entries):
         raw = json.dumps(dict(status=0, data=list(entries) or [self.catalog(blob)])).encode()
-        with patch("urllib.request.urlopen", return_value=io.BytesIO(raw)) as get:
+        with patch.object(audio.downloads, "read", return_value=raw) as get:
             packages = audio.catalog(refresh=True)
-        get.assert_called_once_with(audio.CATALOG, timeout=30)
+        get.assert_called_once_with(f"{games.API_URL}?version={presets.VERSION}", games.MAX_CATALOG,
+                                    timeout=30, headers={"appVersion": presets.VERSION,
+                                                         "language": "en-US", "Accept-Encoding": "gzip"})
         return packages
 
     def test_select_and_isolate(self):
         blob = self.archive()
-        packages = self.fetch(blob, self.catalog(blob), self.catalog(blob, 43), {"profilePackages": "{}"})
+        other = dict(gid=44, isMod=0, enGameName="Other", processGameName="other", profilePackages="{}")
+        packages = self.fetch(blob, self.catalog(blob), self.catalog(blob, 43), other)
         self.assertEqual(len(packages), 2)
-        with patch("urllib.request.urlopen") as get:
+        with patch.object(audio.downloads, "read") as get:
             for query in ("42", "Sample 42", "SAMPLE42"):
                 self.assertEqual(profiles.resolve(query)[0], self.default)
             with self.assertRaisesRegex(ValueError, "ambiguous"):
@@ -75,12 +79,40 @@ class GamePackages(unittest.TestCase):
             get.assert_not_called()
         self.assertFalse((games.DATA_DIR / "gamelist.json").exists())
 
+    def test_aliases_survive_cache_and_respect_other_primary_processes(self):
+        blob = self.archive()
+        first = dict(self.catalog(blob), processGameNames=["sample42", " Alt.EXE ", "alt", "sample43.exe"])
+        second = dict(self.catalog(blob, 43), processGameNames=["sample42", "Sample43"])
+        with patch.object(games, "process_index", wraps=games.process_index) as index:
+            self.fetch(blob, first, second)
+        index.assert_called_once()
+        packages = audio.catalog()
+        self.assertEqual(packages[0].aliases, ("alt",))
+        for alias in ("Alt", "ALT.exe", "sample42", r"C:\Games\alt.EXE", "/games/sample42.exe"):
+            self.assertEqual(audio.select(packages, alias).gid, "42")
+        self.assertEqual(audio.select(packages, "sample43.exe").gid, "43")
+        self.assertEqual(profiles.resolve("alt")[1][-1].name, "42.json")
+
+        # A disabled sibling still owns its primary process.
+        engine = auto_apex6.Engine()
+        with patch.object(auto_apex6.Scanner, "refresh", return_value={}):
+            engine.candidates({"pad": {"42": "audio"}})
+        self.assertEqual(engine.index["alt"]["key"], "42")
+        self.assertNotIn("sample43", engine.index)
+        self.assertNotIn("sample43.exe", engine.index)
+        nodes = [{"object.serial": 1, "application.process.binary": r"C:\Games\Alt.exe"},
+                 {"object.serial": 2, "application.process.binary": "sample43.exe"},
+                 {"object.serial": 3, "application.process.id": 99}]
+        with patch.object(auto_apex6.Scanner, "refresh", return_value={99: (engine.index["alt"], 2)}), \
+                patch.object(desktop, "playback_nodes", return_value=nodes):
+            self.assertEqual(engine.candidates({"pad": {"42": "audio"}}), {("42", "audio"): ["1", "3"]})
+
     def test_default_custom_revert(self):
         for gain, custom in ((1, False), (.75, True), (1, False)):
             self.config["grip"]["mix"]["grip"]["gain"] = gain
             blob = self.archive()
             package, = self.fetch(blob)
-            with patch("urllib.request.urlopen", return_value=io.BytesIO(blob)):
+            with patch.object(audio.downloads, "read", return_value=blob):
                 self.assertEqual(audio.install(package), ["grip_dsp/test", "trigger_dsp/test"])
             self.assertEqual(package.override.exists(), custom)
             self.assertEqual(profiles.resolve("sample42")[0], package.override if custom else self.default)
@@ -89,17 +121,17 @@ class GamePackages(unittest.TestCase):
     def test_reject_invalid_updates(self):
         original = self.archive()
         package, = self.fetch(original)
-        games.write_download(package.override, b"previous")
+        files.write_atomic(package.override, b"previous")
         def reject(blob, message, digest_of=None):
             p, = self.fetch(digest_of or blob)
-            with patch("urllib.request.urlopen", return_value=io.BytesIO(blob)):
+            with patch.object(audio.downloads, "read", return_value=blob):
                 with self.assertRaisesRegex(ValueError, message):
                     audio.install(p)
             self.assertEqual(p.override.read_bytes(), b"previous")
 
         reject(b"corrupt", "SHA-256", original)
         reject(b"bad zip", "invalid xHaptics")
-        reject(self.archive(extra=True), "single bounded")
+        reject(self.archive(extra=True), "unexpected xHaptics package contents")
         self.config["id"] = "23"
         reject(self.archive(), "wrong schema")
         self.config["id"] = "42"
@@ -116,7 +148,7 @@ class GamePackages(unittest.TestCase):
         entry = self.catalog(blob)
         previous = self.fetch(blob)
         bad = dict(entry, profilePackagesV1=entry["profilePackagesV1"].replace("https:", "file:"))
-        for entries in [(bad,), (entry, entry), ({"profilePackages": "{}"},)]:
+        for entries in [(bad,), (entry, entry), (dict(entry, profilePackagesV1=None),)]:
             with self.assertRaises(ValueError):
                 self.fetch(blob, *entries)
             self.assertEqual(audio.catalog(), previous)
@@ -138,7 +170,7 @@ class GamePackages(unittest.TestCase):
         blob = buf.getvalue()
         item = dict(revision="7", sha256=hashlib.sha256(blob).hexdigest(),
                     downloadUrl="http://api-web.cdn.flydigi.com/pcspacegame/2026/08/27/" + "a"*32 + ".zip")
-        race = dict(gid=3230, enGameName="ForzaHorizon6", isRacingTelemetry=1,
+        race = dict(gid=3230, isMod=0, enGameName="ForzaHorizon6", processGameName="fh6", isRacingTelemetry=1,
                     profilePackages=json.dumps({"racing-telemetry": item}))
         self.fetch(blob, self.catalog(blob), race)
         return audio.catalog(include_telemetry=True)[1], blob
@@ -149,29 +181,33 @@ class GamePackages(unittest.TestCase):
         self.assertEqual(package.path, self.default)
         self.assertTrue(package.url.startswith("https://"))
         self.assertEqual(len(audio.catalog()), 1)
-        with patch.object(audio, "_download", return_value=blob):
+        with patch.object(audio.downloads, "read", return_value=blob):
             self.assertEqual(audio.install_racing(package), ("balanced", "enhanced"))
         previous = package.racing_path.read_bytes()
         self.assertTrue(json.loads(previous)["profiles"]["balanced"]["enable_rpm_haptics"])
         for bad, data in [(package, b"wrong digest"), self.racing(extra=True),
                           self.racing(version=54), self.racing(gid="444")]:
-            with patch.object(audio, "_download", return_value=data), self.assertRaises(ValueError):
+            with patch.object(audio.downloads, "read", return_value=data), self.assertRaises(ValueError):
                 audio.install_racing(bad)
             self.assertEqual(package.racing_path.read_bytes(), previous)
             self.assertEqual(package.path, self.default)
 
     def test_cli(self):
         blob = self.archive()
-        catalog = json.dumps(dict(status=0, data=[self.catalog(blob)])).encode()
+        entry = dict(self.catalog(blob), processGameNames=["other.exe"])
+        catalog = json.dumps(dict(status=0, data=[entry])).encode()
         for flags, replies, expected in [
             (["--xhaptics-list"], [catalog], "Sample 42"),
             (["--xhaptics-game", "sample42"], [catalog, blob], "shared default"),
+            (["--xhaptics-game", "other"], [catalog, blob], "shared default"),
         ]:
             with patch("sys.argv", ["fetch-configs", *flags]), patch("sys.stdout", io.StringIO()) as out, \
-                    patch("urllib.request.urlopen", side_effect=[io.BytesIO(b) for b in replies]):
+                    patch("sys.stderr", io.StringIO()) as err, \
+                    patch.object(audio.downloads, "read", side_effect=replies):
                 from flydigi.cli.fetch_configs import main
                 self.assertEqual(main(flags), 0)
             self.assertIn(expected, out.getvalue())
+            self.assertEqual(err.getvalue().count(audio.downloads.WARNING), 1)
 
 
 if __name__ == "__main__":

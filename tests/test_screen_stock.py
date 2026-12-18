@@ -7,14 +7,13 @@ import hashlib
 import io
 import lzma
 from pathlib import Path
-import subprocess
 import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from flydigi import screen_stock as stock
+from flydigi import downloads, screen_stock as stock
 from flydigi.cli import screen
 from flydigi.cli.common import Context
 from flydigi.codecs import panel
@@ -48,15 +47,17 @@ class StockTests(unittest.TestCase):
     def test_cli_download_verifies_before_replacing(self):
         image = stock.StockImage(1, self.digest, "test.bin")
         log = Context(stdout=io.StringIO(), stderr=io.StringIO())
-        with patch.dict(stock.IMAGES, {128: image}), patch.object(stock, "_download") as download, \
+        with patch.dict(stock.IMAGES, {128: image}), patch.object(downloads, "read") as download, \
                 patch.object(screen, "upload_screen") as upload:
             download.return_value = self.data
             self.assertEqual(screen.main(["fetch-stock", "128"], log), 0)
-            download.assert_called_once_with(stock.WEB + "test.bin", len(self.data))
+            download.assert_called_once_with(stock.WEB + "test.bin", len(self.data), timeout=90)
             path = stock.path_for(128)
             self.assertEqual(log.stdout.getvalue().strip(), str(path))
+            self.assertIn(downloads.WARNING, log.stderr.getvalue())
             self.assertEqual(screen.main(["fetch-stock", "128"], log), 0)
             download.assert_called_once()
+            self.assertEqual(log.stderr.getvalue().count(downloads.WARNING), 1)
             for bad in [self.data[:-1], self.data + b"!", self.data[:-1] + b"!"]:
                 path.write_bytes(bad)
                 self.assertNotIn(128, stock.cached_files())
@@ -70,7 +71,7 @@ class StockTests(unittest.TestCase):
     def test_existing_download_works_for_every_identical_edition(self):
         image = stock.StockImage(1, self.digest, "shared.bin")
         shared = {128: image, 149: image, 150: image}
-        with patch.dict(stock.IMAGES, shared), patch.object(stock, "_download") as download:
+        with patch.dict(stock.IMAGES, shared), patch.object(downloads, "read") as download:
             download.return_value = self.data
             original = stock.fetch(150)
             self.assertEqual(stock.cached_files(), dict.fromkeys(shared, original))
@@ -93,7 +94,7 @@ class StockTests(unittest.TestCase):
             filters=[{"id": lzma.FILTER_LZMA1, "dict_size": 8 << 20}])
         with patch.multiple(stock, PREFIX_SIZE=len(prefix), STREAM_START=4,
                             PREFIX_SHA256=hashlib.sha256(prefix).hexdigest()), \
-                patch.dict(stock.IMAGES, images), patch.object(stock, "_download", return_value=prefix) as get:
+                patch.dict(stock.IMAGES, images), patch.object(downloads, "read", return_value=prefix) as get:
             with patch.dict(stock.IMAGES, {136: stock.StockImage(1, self.digest, images[136].source)}):
                 with self.assertRaisesRegex(ValueError, "SHA-256"):
                     stock.fetch(129)
@@ -103,7 +104,7 @@ class StockTests(unittest.TestCase):
             self.assertEqual(set(stock.cached_files()), set(skus))
             for sku in skus:
                 self.assertEqual(stock.fetch(sku).read_bytes(), self.data[:-1] + bytes([sku]))
-            get.assert_called_once_with(stock.INSTALLER, len(prefix), partial=True)
+            get.assert_called_once_with(stock.INSTALLER, len(prefix), timeout=90, partial=True)
 
     def test_special_edition_checks_prefix_and_extracted_image(self):
         prefix = b"stub" + lzma.compress(
@@ -112,33 +113,25 @@ class StockTests(unittest.TestCase):
         image = stock.StockImage(1, self.digest, 4)
         with patch.multiple(stock, PREFIX_SIZE=len(prefix), STREAM_START=4,
                             PREFIX_SHA256=hashlib.sha256(prefix).hexdigest()), \
-                patch.dict(stock.IMAGES, {129: image}, clear=True), patch.object(stock.subprocess, "run") as get:
-            get.return_value = subprocess.CompletedProcess([], 0, stdout=prefix)
+                patch.dict(stock.IMAGES, {129: image}, clear=True), patch.object(downloads, "read") as get:
+            get.return_value = prefix
             self.assertEqual(stock.fetch(129).read_bytes(), self.data)
-            cmd = get.call_args.args[0]
-            self.assertEqual(cmd[-1], stock.INSTALLER)
-            self.assertEqual(cmd[cmd.index("--range") + 1], f"0-{len(prefix) - 1}")
-            self.assertEqual(cmd[cmd.index("--max-filesize") + 1], str(len(prefix)))
             stock.path_for(129).unlink()
-            with patch.object(stock.games, "write_download") as write:
+            with patch.object(stock.files, "write_atomic") as write:
                 stock.IMAGES[129] = stock.StockImage(1, self.digest, 3)
                 with self.assertRaisesRegex(ValueError, "stock image"):
                     stock.fetch(129)
-                get.return_value.stdout = b"x" + prefix[1:]
+                get.return_value = b"x" + prefix[1:]
                 with self.assertRaisesRegex(ValueError, "Space Station"):
                     stock.fetch(129)
                 write.assert_not_called()
 
     def test_missing_edition_or_failed_download(self):
-        with patch.object(stock.subprocess, "run") as get:
+        with patch.object(downloads, "read", side_effect=ValueError("HTTP 404")) as get:
             with self.assertRaises(ValueError):
                 stock.fetch(999)
             get.assert_not_called()
-            get.return_value = subprocess.CompletedProcess([], 22, stderr=b"HTTP 404")
             with self.assertRaisesRegex(ValueError, "404"):
-                stock.fetch(152)
-            get.side_effect = FileNotFoundError()
-            with self.assertRaisesRegex(ValueError, "curl"):
                 stock.fetch(152)
             self.assertFalse(stock.path_for(152).exists())
 
