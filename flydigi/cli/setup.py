@@ -44,11 +44,13 @@ def show(args):
 
 
 def change_rules(args):
-    use_packaged = args.cmd == "use-packaged-rules"
     if os.geteuid() != 0:
-        return install.request_rules(capture=False, use_packaged=use_packaged,
+        return install.request_rules(capture=False, action=args.cmd,
                                      announce=lambda cmd: print(f"escalating: {cmd}", flush=True)).returncode
-    if use_packaged:
+    if args.cmd == "remove-rules":
+        print(f"Removed {install.remove_rules()} and reloaded udev. "
+              "Reconnect your devices or reboot to clear old permissions.")
+    elif args.cmd == "use-packaged-rules":
         print(f"Using packaged rules. Saved the local copy as {install.use_packaged_rules()}. "
               "Reconnect your devices. Reboot to clear any access left over from the old rules.")
     else:
@@ -72,6 +74,7 @@ def command(argv, context):
             ("start", set_running, "start game detection now"),
             ("stop", set_running, "stop game detection and keep the host helper available"),
             ("install-rules", change_rules, "copy the udev rules into /etc (needs root)"),
+            ("remove-rules", change_rules, "delete the local OpenFlydigi rules installed from source or AppImage (needs root)"),
             ("use-packaged-rules", change_rules, "back up a stock /etc override and use the RPM or DEB rules (needs root)"),
     ):
         register(sub.add_parser(name, help=help_text), handler, Effect.HOST)

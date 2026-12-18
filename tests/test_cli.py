@@ -81,13 +81,30 @@ class Dispatch(unittest.TestCase):
             request.assert_not_called()
             request.return_value.returncode = 126
             self.assertEqual(setup.main([action], self.context), 126)
-            self.assertTrue(request.call_args.kwargs["use_packaged"])
+            self.assertEqual(request.call_args.kwargs["action"], action)
             self.assertFalse(request.call_args.kwargs["capture"])
             switch.assert_not_called()
             uid.return_value = 0
             self.assertEqual(setup.main([action], self.context), 0)
             switch.assert_called_once_with()
             self.assertIn("/etc/test.bak", self.context.stdout.getvalue())
+
+    def test_remove_rules_routes_only_the_named_action(self):
+        from flydigi.cli import setup
+        from flydigi.host import install
+
+        with patch("os.geteuid", return_value=1000) as uid, patch.object(install, "request_rules") as request, \
+                patch.object(install, "remove_rules", return_value="/etc/test.rules") as remove:
+            self.assertEqual(setup.main(["remove-rules", "/etc/test.rules"], self.context), 2)
+            request.assert_not_called()
+            request.return_value.returncode = 126
+            self.assertEqual(setup.main(["remove-rules"], self.context), 126)
+            self.assertEqual(request.call_args.kwargs["action"], "remove-rules")
+            remove.assert_not_called()
+            uid.return_value = 0
+            self.assertEqual(setup.main(["remove-rules"], self.context), 0)
+            remove.assert_called_once_with()
+            self.assertIn("Removed /etc/test.rules", self.context.stdout.getvalue())
 
     def test_incomplete_registration_fails_before_handler(self):
         parser = argparse.ArgumentParser()

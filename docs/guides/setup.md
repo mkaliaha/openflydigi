@@ -85,9 +85,9 @@ image and use **Host helper → Reinstall** if you previously installed the
 per-user helper. The launcher continues to use the same path.
 
 **Remove.** In Setup, remove the AppImage’s menu entry and optional per-user
-helper, then delete the AppImage. Profiles and downloads stay in your home
-directory. Device rules under `/etc/udev/rules.d/` are shared with other
-installations.
+helper. If no other installation needs the [local device rules](#removing-local-device-rules),
+choose **Device access → Remove local rules…** before deleting the AppImage.
+Profiles and downloads stay in your home directory.
 
 ## Using a packaged installation
 
@@ -140,6 +140,29 @@ on the host. Both paths use `pkexec` for administrator access when needed.
 The rule file must sort before systemd's `73-seat-late.rules` so that `TAG+="uaccess"` is
 acted on. The setup command also removes the obsolete
 `99-flydigi-apex5.rules` and reloads udev.
+
+### Removing local device rules
+
+Rules installed from a checkout or AppImage apply to everyone on the host.
+If other users or installations still need them, leave them in place.
+If you are switching to an RPM or DEB, [use the packaged rules](#updating-local-device-rules)
+to keep a backup.
+
+To delete the local copy, choose **Setup → Device access → Remove local rules…**.
+Check the filename, confirm removal and authenticate. From a terminal, run
+`tools/apex5-setup remove-rules` from the checkout or
+`~/Applications/OpenFlydigi.AppImage apex5-setup remove-rules` for the AppImage.
+
+Setup removes only `/etc/udev/rules.d/72-flydigi-apex5.rules` when it matches
+this installation’s file or the unmodified Beta 1–4 rules. It reloads udev
+and leaves packaged rules in place. If no other rules provide access, Setup
+will offer to install the rules again.
+
+If the app is gone or the file is custom, review it first. To delete a copy
+you no longer need, run `sudo rm -i -- /etc/udev/rules.d/72-flydigi-apex5.rules`.
+Check any old `99-flydigi-apex5.rules` separately. Preserve intentional symlinks
+and any local changes you need. Run `sudo udevadm control --reload` after
+manual removal. Reconnect devices or reboot to clear old permissions.
 
 ### Updating local device rules
 

@@ -36,6 +36,26 @@ Kirigami.ScrollablePage {
     // somebody opens this page.
     Component.onCompleted: App.setup.refresh()
 
+    Kirigami.PromptDialog {
+        id: removeRulesDialog
+        objectName: "removeRulesDialog"
+        title: "Remove local device rules?"
+        preferredWidth: Kirigami.Units.gridUnit * 28
+        subtitle: "This deletes " + App.setup.removableRulesPath + " for all users.\n\n"
+                  + "Other OpenFlydigi installations may lose device access. Packaged rules stay in place."
+        standardButtons: Kirigami.Dialog.Cancel
+        customFooterActions: Kirigami.Action {
+            objectName: "confirmRemoveRules"
+            text: "Remove local rules"
+            icon.name: "edit-delete"
+            enabled: !App.setup.busy && App.setup.removableRulesPath !== ""
+            onTriggered: {
+                removeRulesDialog.close()
+                App.setup.removeRules()
+            }
+        }
+    }
+
     ColumnLayout {
         spacing: Kirigami.Units.largeSpacing
 
@@ -231,6 +251,16 @@ Kirigami.ScrollablePage {
             }
 
             Controls.Button {
+                objectName: "removeRulesButton"
+                Kirigami.FormData.label: App.setup.rulesNeeded ? "" : "udev rules:"
+                text: "Remove local rules…"
+                icon.name: "edit-delete"
+                enabled: !App.setup.busy
+                visible: App.setup.removableRulesPath !== ""
+                onClicked: removeRulesDialog.open()
+            }
+
+            Controls.Button {
                 objectName: "usePackagedRulesButton"
                 Kirigami.FormData.label: "udev rules:"
                 text: "Use packaged rules"
@@ -250,13 +280,14 @@ Kirigami.ScrollablePage {
 
             Controls.Label {
                 objectName: "rulesNotNeeded"
-                Kirigami.FormData.label: "udev rules:"
+                Kirigami.FormData.label: App.setup.rulesNeeded ? "" : "udev rules:"
                 text: App.setup.rulesMessage || "Installed."
                 textFormat: Text.PlainText
                 wrapMode: Text.Wrap
                 Layout.maximumWidth: Kirigami.Units.gridUnit * 24
                 color: Kirigami.Theme.disabledTextColor
-                visible: !App.setup.rulesNeeded && App.setup.rulesInstalled
+                visible: App.setup.rulesMessage !== "" || (!App.setup.rulesNeeded
+                         && App.setup.rulesInstalled && App.setup.removableRulesPath === "")
             }
         }
 
