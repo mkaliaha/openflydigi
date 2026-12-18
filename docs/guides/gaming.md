@@ -229,33 +229,32 @@ select it and turn off **Present as a DualSense**.
 For terminal use, get the pad's `uid:…` selector from
 `tools/flydigi-devices list` and use the masked command for its model below.
 Wait for `Physical controller masked for new opens` before launching the
-game. On the Apex 5 uhid route, also wait for `virtual DualSense created`.
-Ctrl-C stops that relay and restores the pad.
+game. Ctrl-C stops that relay and restores the pad.
+
+Both `flydigi-ds5` and its alias `flydigi-ds5-usbip` use USB/IP. The host
+needs `vhci-hcd` and administrator access for the initial attachment.
+For the AppImage, replace `sudo tools/flydigi-ds5` in the examples with
+`~/Applications/OpenFlydigi.AppImage flydigi-ds5` and approve the Polkit prompt.
+See [updating local device rules](setup.md#updating-local-device-rules) when upgrading.
 
 ## Apex 5 virtual DualSense
 
-Before starting either relay, turn off **Controller → Let other software
+Before starting the relay, turn off **Controller → Let other software
 take the pad over**. The app blocks startup while this setting is on.
 The CLI can still start with [working motion but unresponsive sticks and buttons](../research/steam.md#feature-availability-with-third-party-control).
 
-For input, triggers, rumble and game haptic audio, use USB/IP. The uhid
-alternative carries input and HID effects. To start either relay with
-masking enabled, substitute the selected controller's UUID.
+For input, triggers, rumble and game haptic audio, substitute the selected
+controller's UUID.
 
 ~~~bash
-# USB/IP + vhci-hcd, including haptic audio
-sudo tools/flydigi-ds5-usbip --device uid:YOUR_UUID --hide-physical --motors
-
-# uhid input/effects only, without haptic audio
-sudo tools/flydigi-ds5 --device uid:YOUR_UUID --hide-physical
+sudo tools/flydigi-ds5 --device uid:YOUR_UUID --hide-physical --motors
 ~~~
 
-Omit `--hide-physical` to keep the physical pad visible. In that case the
-uhid relay can run as your usual user with write access to `/dev/uhid`.
+Omit `--hide-physical` to keep the physical pad visible. The Apex 5 translates
+DualSense effects into native force-trigger commands. `--motors` converts
+haptic audio to low- and high-frequency levels for its two rotary grip
+motors. Omit it to keep input, triggers and HID rumble without grip audio.
 
-The Apex 5 translates DualSense effects into native force-trigger commands.
-On USB/IP, `--motors` converts haptic audio to low- and high-frequency levels
-for its two rotary grip motors. The uhid relay supports HID rumble and triggers.
 If the Apex 5 sleeps, the virtual pad stays attached. On reconnect, the relay
 reapplies the last trigger effect for each side. A fatal USB/IP feedback
 error ends the session. Check the reported error before restarting it.
@@ -268,7 +267,7 @@ enabling **Present as a DualSense (experimental)**. For a terminal launch with
 those playback settings, use the UUID from `tools/flydigi-devices list`.
 
 ~~~bash
-sudo tools/flydigi-ds5-usbip --experimental-apex6 --device uid:YOUR_UUID --hide-physical --motors
+sudo tools/flydigi-ds5 --experimental-apex6 --device uid:YOUR_UUID --hide-physical --motors
 ~~~
 
 Both Apex 6 models use USB/IP. The command above enables per-pad masking.

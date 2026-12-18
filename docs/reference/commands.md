@@ -35,8 +35,8 @@ The Apex 6 CLI and backup format do not support Vader 5 Pro.
 | `tools/flydigi-forza` | [Apex 5 Forza Data Out](../guides/gaming.md#apex-5-per-game-routes) for adaptive triggers |
 | `tools/flydigi-dsx` | DSX UDP listener |
 | `tools/flydigi-monitor` | Game-memory route |
-| `tools/flydigi-ds5` | Virtual DualSense over uhid |
-| `tools/flydigi-ds5-usbip` | Virtual USB DualSense with optional haptic audio |
+| `tools/flydigi-ds5` | [Virtual DualSense over USB/IP](../development/dualsense.md#usbip-options) with optional haptic audio. Requires `vhci-hcd` and authorization to attach. |
+| `tools/flydigi-ds5-usbip` | Alias for `tools/flydigi-ds5` with the same options and checks. |
 | `tools/flydigi-haptics` | Apex-specific bridge from a real DualSense audio sink to grip motors |
 | `tools/flydigi-apex6` | Experimental Apex 6 settings, profile editing, backup/restore, local library, snapshots and waveform playback. Use [`forza-play`](../development/xhaptics.md#preview-and-test-horizon-playback) for Apex 6 Horizon UDP. |
 | `tools/xhaptics-profiles` | [Manage local Apex 6 audio mixes](../development/xhaptics.md#save-and-restore-settings), per-game overrides and named profiles |

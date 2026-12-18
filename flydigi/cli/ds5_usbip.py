@@ -98,7 +98,7 @@ def execute(args, ap, context):
 
     if os.geteuid() != 0:
         sys.exit("needs root: attaching to vhci is a privileged sysfs write.\n"
-                 "  sudo tools/flydigi-ds5-usbip --haptics --motors\n"
+                 "  sudo tools/flydigi-ds5 --haptics --motors\n"
                  "Root is given up again as soon as the attach is done, unless "
                  "--stay-root says otherwise.")
 

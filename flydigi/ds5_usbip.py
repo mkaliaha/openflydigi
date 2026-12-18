@@ -77,7 +77,7 @@ INPUT_REPORT_LEN = 64
 
 
 def feature_reports(pad=None):
-    """Give each emulated pad a stable local Bluetooth address on both transports."""
+    """Give each emulated pad a stable local Bluetooth address."""
     reports = dict(ds5_usb.FEATURE_REPORTS)
     if pad:
         address = bytearray(hashlib.sha256(pad.lower().encode()).digest()[:6])

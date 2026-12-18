@@ -21,6 +21,7 @@ export XDG_RUNTIME_DIR="$stage/run" XDG_CACHE_HOME="$stage/cache" XDG_STATE_HOME
 unset PYTHONPATH
 mkdir -m 700 "$HOME" "$XDG_RUNTIME_DIR"
 cp packaging/appimage/AppRun "$stage/"
+cp packaging/appimage/host-action.py "$tree/"
 check="$PWD/packaging/check-stage.py"
 (
     cd "$HOME"

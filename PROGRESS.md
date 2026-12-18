@@ -174,7 +174,7 @@ See the [xHaptics coverage and limits](docs/development/xhaptics.md#coverage-and
 | Forza telemetry | Forza Horizon 6 drove the triggers over UDP port 5300. The operator confirmed menu handling on Apex 5. A loopback test with a mock pad verified the 500 ms timeout. |
 | DSX listener | [Simulated packets](tests/test_dsx.py) on UDP port 7878. Third-party mods are separate. |
 | Memory monitor | Dark Souls: Remastered worked with its matching game configuration. |
-| Virtual DualSense | Deathloop worked over uhid and USB/IP. USB/IP adds haptic audio. The virtual pad and audio stream survived physical-pad sleep and reconnect. |
+| Virtual DualSense | Deathloop worked over USB/IP with haptic audio. The virtual pad and audio stream survived physical-pad sleep and reconnect. |
 
 Both Apex 6 models use USB/IP with independent trigger presets by default
 and optional shared Fusion. On Pro 9.0.8.6, [Deathloop](docs/research/apex6.md#trigger-routing-on-pro-firmware-9086)

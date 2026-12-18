@@ -128,10 +128,10 @@ The session bus name is `org.openflydigi.HostHelper` at
 `/org/openflydigi/HostHelper`. `GetInfo` on the interface of the same name
 returns the API version and update instructions. Version 1 uses
 `org.openflydigi.HostHelper1` for `GetGameDetection`, `SetGameDetection`,
-`SetStartAtLogin`, `ListRelays` and `StopRelay`. The tray uses
-`ListEmulationSessions` and `StopEmulation` for both relay types.
+`SetStartAtLogin`, `ListRelays` and `StopRelay`. The desktop, tray and CLI
+use the same per-controller USB/IP sessions.
 
-The lists expose the same [public fields](../../flydigi/ds5_session.py)
+`ListRelays` exposes the same [public fields](../../flydigi/ds5_session.py)
 as the [local fallback](../../flydigi/host_client.py). Missing optional flags,
 including `fusion_triggers`, default to false. The private start time stays
 in the ownership record used to verify a PID before stopping it.
@@ -157,10 +157,9 @@ refresh every row after recovering from an invalid document.
   session holds an Apex 6, the desktop keeps both pages available. The
   owner can stop its session. Starting competing output or writing a profile
   requires a fresh live observation after release. See [session tests](../../tests/test_apex6_xhaptics_gui.py).
-- **Relay transport.** [UHID](../../flydigi/runtime/uhid_relay.py) and
-  [USB/IP](../../flydigi/runtime/usbip_relay.py) hold the session lock until
-  cleanup finishes. [Workers](../../flydigi/runtime/relay_workers.py) report
-  failures to the owner. See [reconnect behavior](dualsense.md#reconnection-behavior-and-status-counters).
+- **Relay transport.** The [USB/IP relay](../../flydigi/runtime/usbip_relay.py)
+  holds the session lock until cleanup finishes.
+  [Workers](../../flydigi/runtime/relay_workers.py) report failures to the owner. See [reconnect behavior](dualsense.md#reconnection-behavior-and-status-counters).
 - **Renderer.** [Versioned events](../../flydigi/codecs/renderer.py) travel
   separately from binary audio. The [control reader](../../flydigi/runtime/playback.py)
   handles diagnostics and exits. Keep JSON and log writes off the packet

@@ -485,7 +485,7 @@ class PageTests(ProfileFixture):
         selector = picker.pad
         controller = self.app.navigation.currentGpa6
         self.window.openSection(shell.ALL_SECTIONS.index("DualSense"))
-        with patch.object(shell.host_client, "sessions", side_effect=ds5_session.usb_sessions), \
+        with patch.object(shell.host_client, "sessions", side_effect=ds5_session.active_sessions), \
                 patch.object(shell.host_client, "stop_relay", return_value=True) as stop:
             with ds5_session.claim(selector, route=route, hide_physical=True) as publish, unavailable:
                 publish(picker.entry(picker.currentIndex), masked=True)

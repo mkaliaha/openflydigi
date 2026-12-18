@@ -40,7 +40,32 @@ class Dispatch(unittest.TestCase):
         self.assertEqual(set(commands.HOST_SCRIPTS), tools | {"flydigid", "openflydigi-host"})
         self.assertEqual(set(commands.dependencies(*commands.SCRIPTS)), set(commands.SCRIPTS))
         self.assertEqual(len(commands.INSTALLED), len(set(commands.INSTALLED)))
-        self.assertEqual(set(commands.HOST_ACTIONS.values()), {"apex5-setup", "flydigi-ds5-usbip"})
+        self.assertEqual(set(commands.HOST_ACTIONS.values()), {"apex5-setup", "flydigi-ds5"})
+
+    def test_dualsense_commands_share_usbip_checks_and_dispatch(self):
+        from flydigi.cli import ds5_usbip
+
+        for name in ("flydigi-ds5", "flydigi-ds5-usbip"):
+            main = runpy.run_path(str(ROOT / "tools" / name))["main"]
+            self.assertIs(main, ds5_usbip.main)
+            with self.subTest(script=name), patch.object(ds5_usbip, "serve", return_value=0) as serve, \
+                    patch("os.geteuid", return_value=1000) as geteuid:
+                for args in (["--hide-physical"], ["--experimental-apex6"], ["--fusion-triggers"]):
+                    self.assertEqual(main(args, self.context), 2)
+                geteuid.assert_not_called()
+                self.assertEqual(main(["--dump"], self.context), 1)
+                self.assertIn("needs root", self.context.stderr.getvalue())
+                serve.assert_not_called()
+                geteuid.return_value = 0
+                self.assertEqual(main(["--motors", "--haptics"], self.context), 0)
+                args, _ = serve.call_args.args
+                self.assertTrue(args.motors and args.haptics)
+                self.assertFalse(args.experimental_apex6)
+                self.assertEqual(main(["--experimental-apex6", "--device", "Desk", "--hide-physical"],
+                                      self.context), 0)
+                args, _ = serve.call_args.args
+                self.assertTrue(args.experimental_apex6 and args.hide_physical)
+                self.assertEqual(args.device, "Desk")
 
     def test_incomplete_registration_fails_before_handler(self):
         parser = argparse.ArgumentParser()
@@ -107,14 +132,13 @@ class Dispatch(unittest.TestCase):
                     self.assertIn("usage:", leaf.format_help())
 
     def test_failed_live_commands_restore_process_handlers(self):
-        from flydigi.cli import ds5, ds5_usbip, run as launch
+        from flydigi.cli import ds5_usbip, run as launch
         signals = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
         before = tuple(map(signal.getsignal, signals))
-        for module in (ds5, ds5_usbip):
-            with patch("os.geteuid", return_value=0), patch.object(module, "serve", side_effect=KeyboardInterrupt):
-                with self.assertRaises(KeyboardInterrupt):
-                    module.main([], self.context)
-                self.assertEqual(tuple(map(signal.getsignal, signals)), before)
+        with patch("os.geteuid", return_value=0), patch.object(ds5_usbip, "serve", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                ds5_usbip.main([], self.context)
+            self.assertEqual(tuple(map(signal.getsignal, signals)), before)
         with patch.object(launch, "apply_config"), patch("subprocess.Popen") as proc:
             proc.return_value.wait.return_value = 7
             self.assertEqual(launch.main(["Game", "--", "game"], self.context), 7)

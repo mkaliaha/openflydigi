@@ -15,12 +15,12 @@ from unittest.mock import Mock, patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from flydigi import ds5, ds5_apex6, ds5_session, dsmode, identity, registry, relay, uhid, usbip
+from flydigi import ds5, ds5_apex6, ds5_session, dsmode, identity, registry, relay, usbip
 from flydigi.domain.devices import Operation, support
 from flydigi.drivers.access import observation
 from flydigi.mock.apex6 import FakeApex6, FakeVader5
 from flydigi.mock.pad import FakePad
-from flydigi.runtime import uhid_relay, usbip_relay
+from flydigi.runtime import usbip_relay
 from flydigi.runtime.legacy_relay import LegacyInput, connected_input
 from flydigi.runtime.legacy_feedback import Inbox, LegacyFeedback, MAX_EDGES, MAX_LATENCY
 from flydigi.runtime.relay_workers import RelayWorker, Wakeup
@@ -228,17 +228,6 @@ class HandleTests(unittest.TestCase):
                 reader.close.assert_called_once()
                 ctrl.close.assert_called_once()
 
-    def test_uhid_creation_and_destruction_release_the_fd_on_short_write(self):
-        for starting in (True, False):
-            with patch.object(uhid.os, "open", return_value=77), \
-                    patch.object(uhid.os, "close") as close, \
-                    patch.object(uhid.os, "write", return_value=1 if starting else uhid.EVENT_SIZE) as write:
-                with self.assertRaises(uhid.UHIDError):
-                    device = uhid.Device("mock", 1, 2, bytes(4))
-                    write.return_value = 1
-                    device.destroy()
-                close.assert_called_once_with(77)
-
 
 class WorkerTests(unittest.TestCase):
     def test_return_and_base_exception_wake_a_blocking_owner(self):
@@ -383,7 +372,7 @@ class TransportTests(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
 
-    def test_motion_battery_release_and_status_survive_transport_extraction(self):
+    def test_usb_motion_battery_release_and_status(self):
         self.pad.motion_on = True
         self.pad.ctrl.fd = 17
         self.pad.read_motion.side_effect = [
@@ -392,10 +381,9 @@ class TransportTests(unittest.TestCase):
         self.args.gyro_scale, self.args.accel_scale = 3, 5
         self.pad.drops, self.pad.connected, self.args.verify = 1, True, True
         source = LegacyInput(self.pad, self.args)
-        emitted = []
-        source.read([17], emit=emitted.append)
-        source.read([17], emit=emitted.append)
-        self.assertEqual(len(emitted), 1)
+        source.read([17])
+        source.read([17])
+        self.assertEqual(source.motion_frames, 1)
         self.assertEqual((source.state.gyro, source.state.accel), ([3, 6, 9], [20, 25, 30]))
         self.assertEqual(source.state.battery_charge, 6)
         self.pad.request_info.assert_called_once()
@@ -403,7 +391,7 @@ class TransportTests(unittest.TestCase):
         inbox.on_output(output(motors=(40, 90)))
         self.pad.poll.return_value = True
         self.pad.connected = False
-        self.assertTrue(source.poll(inbox))
+        source.poll(inbox)
         self.assertEqual(source.state.gyro, [0, 0, 0])
         self.assertEqual(inbox.take_levels().hid, (0, 0))
         device = SimpleNamespace(stalls=None, haptic_urbs=100)
@@ -414,12 +402,6 @@ class TransportTests(unittest.TestCase):
             reports.tick(10.099)
         self.assertEqual(dsmode.parse_status(logs[0]), dict(
             reports=0, evdev=0, motion=1, out=1, iso_urbs=100, pad=0, drops=1, loopback=0))
-
-    def test_virtual_creation_failure_still_releases_input_and_control(self):
-        with patch.object(uhid, "Device", side_effect=uhid.UHIDError("create failed")):
-            with self.assertRaisesRegex(uhid.UHIDError, "create failed"):
-                uhid_relay.serve_pad(self.args, None, None, None, lambda _: None)
-        self.pad.close.assert_called_once()
 
     def test_usb_server_failure_prevents_opening_any_physical_handle(self):
         @contextmanager
@@ -436,39 +418,32 @@ class TransportTests(unittest.TestCase):
             usbip_relay.serve(self.args, lambda _: None)
         self.pad.open.assert_not_called()
 
-    def test_uhid_initial_report_and_worker_failure_drain_before_physical_close(self):
+    def test_usb_host_poll_and_feedback_failure_release_the_physical_pad(self):
         events = []
-        device = Mock(fd=73)
-        device.poll.return_value = [(0, output(motors=(40, 80)))]
-        device.send_input.side_effect = lambda _: events.append("initial")
         self.pad.close.side_effect = lambda: events.append("release")
 
-        @contextmanager
-        def virtual(_selector):
-            try:
-                yield device
-            finally:
-                events.append("destroy")
+        def respond(server, endpoint, data):
+            if len(events) > 10:
+                self.fail("feedback failure did not reach the input owner")
+            self.assertEqual(endpoint, usbip_relay.EP_HID_IN)
+            self.assertEqual(len(data), 64)
+            events.append("report")
+            server.device.on_output(output(motors=(40, 80)))
+            return True
 
-        select_fd = select.select
+        def fail(ctrl, left, right, **kwargs):
+            if (left, right) == (40, 80):
+                events.append("feedback")
+                raise relay.DeviceBusy("claim failed")
 
-        def poll(readers, *args):
-            if not device.poll.called:
-                return [device.fd], [], []
-            ready = select_fd([readers[-1]], [], [], 1.0)
-            if not ready[0]:
-                raise AssertionError("feedback failure did not wake the owner")
-            return ready
-
-        def fail(*args, **kwargs):
-            events.append("feedback")
-            raise relay.DeviceBusy("claim failed")
-
-        with patch.object(uhid_relay, "_virtual", virtual), patch.object(select, "select", poll), \
+        with patch.object(dsmode, "attached", return_value=nullcontext((None, None, None))), \
+                patch.object(usbip.Server, "complete_one", respond), \
                 patch.object(relay.effects, "rumble", side_effect=fail):
             with self.assertRaisesRegex(RuntimeError, "claim failed"):
-                uhid_relay.serve_pad(self.args, None, None, None, lambda _: None)
-        self.assertEqual(events, ["initial", "feedback", "destroy", "release"])
+                usbip_relay.serve(self.args, lambda _: None)
+        self.assertEqual(events[0], "report")
+        self.assertIn("feedback", events)
+        self.assertEqual(events[-1], "release")
 
 
 def output(*, motors=None, left=None, right=None):

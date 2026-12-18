@@ -1,12 +1,12 @@
 # SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
 # SPDX-License-Identifier: MIT
 
-"""The input and physical ownership shared by both legacy DualSense transports."""
+"""Apex 5 input and physical controller ownership for USB/IP."""
 from contextlib import contextmanager
 import time
 
 from .. import ds5, dsmode, motion, relay
-from .legacy_feedback import LegacyFeedback, PERIOD
+from .legacy_feedback import LegacyFeedback
 
 
 @contextmanager
@@ -33,9 +33,9 @@ def connected_input(args, selector, publish, mask, log):
 
 
 @contextmanager
-def running_feedback(pad, inbox, wake, log, *, audio=None, period=PERIOD, idle_timeout=0.1):
+def running_feedback(pad, inbox, wake, log, *, audio=None):
     """Join output before the input owner releases its controller."""
-    feedback = LegacyFeedback(pad, inbox, log=log, audio=audio, period=period, idle_timeout=idle_timeout)
+    feedback = LegacyFeedback(pad, inbox, log=log, audio=audio)
     feedback.worker.on_exit = wake.notify
     try:
         feedback.worker.start()
@@ -55,22 +55,20 @@ class LegacyInput:
         self.frames = self.motion_frames = 0
         self.motion_seconds = 0.0
         self._next_info = 0.0
-        self._last_info = None
         relay.build_state(pad.reader, self.state)
 
     def poll(self, inbox):
         if not self.pad.poll():
-            return False
+            return
         if self.pad.connected:
             relay.build_state(self.pad.reader, self.state)
             inbox.changed.set()  # wake the writer to replay the latest triggers
         else:
             relay.release(self.state)
             inbox.disconnect()
-        return True
 
-    def read(self, ready, *, emit=None, battery_log=None):
-        """UHID reports changes immediately. USB/IP polls the state every 4 ms."""
+    def read(self, ready):
+        """Update the state sampled by the USB host every 4 ms."""
         pad = self.pad
         if pad.motion_on and pad.ctrl is not None and pad.ctrl.fd in ready:
             started = time.monotonic()
@@ -82,20 +80,16 @@ class LegacyInput:
                 self.state.accel = [v * self.args.accel_scale for v in accel]
                 self.state.sensor_timestamp += 188
                 self.motion_frames += 1
-                if emit:
-                    emit(self.state.pack())
             elif report and report[0] == "info":
-                self._battery(report[1], battery_log)
+                self._battery(report[1])
         if pad.motion_on and time.monotonic() >= self._next_info:
             self._next_info = time.monotonic() + 30.0
             pad.request_info()
         if pad.reader is not None and pad.reader.fileno() in ready and pad.read_input():
             relay.build_state(pad.reader, self.state)
             self.frames += 1
-            if emit:
-                emit(self.state.pack())
 
-    def _battery(self, info, log):
+    def _battery(self, info):
         level = info["battery_level"]
         if info["charging"]:
             self.state.battery_status = ds5.BATTERY_CHARGING
@@ -104,6 +98,3 @@ class LegacyInput:
             self.state.battery_charge = min(10, level * 2)
             self.state.battery_status = (
                 ds5.BATTERY_FULL if level >= motion.MAX_LEVEL else ds5.BATTERY_DISCHARGING)
-        if log and info != self._last_info:
-            self._last_info = info
-            log(f"battery {level}/5{' (charging)' if info['charging'] else ''}, {info['connect_type']}")

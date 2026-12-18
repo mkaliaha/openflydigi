@@ -200,10 +200,10 @@ on Vader 5 Pro. The CLI still lists Apex 5 buttons in `set` help.
 
 `udev/72-flydigi-apex5.rules` covers hidraw access for Apex 5 (`37d7:2501`),
 Apex 6 (`37d7:2502`) and CD2 (`37d7:6001`), plus the screen bootloader
-(`ffaa:5555`), `/dev/uhid` and DualSense input nodes. For the Vader 5 Pro
+(`ffaa:5555`) and DualSense input nodes. For the Vader 5 Pro
 receiver it grants access to interface 01 of `37d7:2401`. Access on a
 restricted host still needs verification.
-`setup.checks()` reports missing rules even when individual nodes are accessible.
+`flydigi.host.probes.checks()` reports missing rules even when individual nodes are accessible.
 
 **SDK mode switch (27).** NewXInput uses `[4]=3, [5]=mode, [6]=Crc(3, 3+3)`.
 `BluetoothMode` values are None 0, Switch 1, Xbox 2, Flashplay 3 and DInput 4.

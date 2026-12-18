@@ -21,7 +21,7 @@ BOOT = 'ATTRS{idVendor}=="ffaa", ATTRS{idProduct}=="5555", TAG+="uaccess"'
 SAMPLE = readiness.Snapshot(
     packaged=False,
     rules=readiness.Rules("/etc/sample", (BOOT, "pad"), (BOOT,), False),
-    pads=(), docks=(), uhid=None, vhci=readiness.Driver.AVAILABLE, events=(),
+    pads=(), docks=(), vhci=readiness.Driver.AVAILABLE, events=(),
     helper=readiness.Helper(local=False, detector_present=False, flatpak=False, version=1),
     desktop=readiness.Desktop("/menu", exists=False, current=False),
 )
@@ -48,13 +48,12 @@ class ChecklistTests(unittest.TestCase):
         rows = checklist(helper=replace(helper, detection_error=None, enabled=False, running=True))
         self.assertEqual((rows["enabled"].state, rows["running"].state), (readiness.SKIP, readiness.OK))
 
-    def test_bootloader_rules_are_independent_of_full_rules_and_hid(self):
+    def test_bootloader_rules_are_independent_of_full_rules(self):
         screen = readiness.Screen("Desk", supported=True, wired=True)
         pad = readiness.Device("Pad", readiness.Access("/pad"), screen)
-        rows = checklist(pads=(pad,), uhid=readiness.Uhid(readiness.Driver.AVAILABLE))
+        rows = checklist(pads=(pad,))
         self.assertEqual(rows["screen:/pad"].state, readiness.OK)
         self.assertEqual(rows["rules"].state, readiness.FAIL)
-        self.assertEqual(rows["uhid"].state, readiness.SKIP)
         self.assertEqual(rows["vhci"].state, readiness.OK)
         rows = checklist(pads=(pad,), rules=replace(SAMPLE.rules, installed=()))
         self.assertEqual(rows["screen:/pad"].fix, "install-rules")
@@ -89,11 +88,11 @@ class ChecklistTests(unittest.TestCase):
                 patch.object(probes, "_helper", return_value=SAMPLE.helper), \
                 patch.object(probes, "_vhci", return_value=SAMPLE.vhci), \
                 patch.object(probes, "desktop", return_value=SAMPLE.desktop), \
-                patch.object(probes, "rules", return_value=SAMPLE.rules), patch.object(probes, "uhid") as uhid:
-            rows = probes.checks(include_uhid=False)
+                patch.object(probes, "rules", return_value=SAMPLE.rules):
+            rows = probes.checks()
         self.assertEqual(rows[0].fix, "install-rules")
+        self.assertNotIn("uhid", {row.id for row in rows})
         probe.assert_not_called()
-        uhid.assert_not_called()
 
 
 class EnvironmentTests(unittest.TestCase):
@@ -110,6 +109,26 @@ class EnvironmentTests(unittest.TestCase):
                 mask.symlink_to(root / "absent")
                 self.assertEqual(probes.installed_rules_path(), environment.RULES_TARGET)
                 self.assertFalse(probes.rules_installed())
+
+    def test_old_local_rule_overrides_new_package_until_refreshed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            local = root / environment.RULES_TARGET.lstrip("/")
+            package = root / "usr/lib/udev/rules.d" / templates.RULES_NAME
+            for path in (local, package):
+                path.parent.mkdir(parents=True)
+            rules = Path(environment.RULES_SOURCE).read_text()
+            self.assertNotIn("uhid", rules)
+            self.assertIn('SUBSYSTEM=="input", ATTRS{name}=="Wireless Controller*", TAG+="uaccess"', rules)
+            package.write_text(rules)
+            local.write_text(rules + 'KERNEL=="uhid", TAG+="uaccess"\n')
+            with patch.object(environment, "host_path", side_effect=lambda path: str(root / path.lstrip("/"))):
+                outdated = probes.rules()
+                self.assertEqual(outdated.path, environment.RULES_TARGET)
+                self.assertEqual(checklist(rules=outdated)["rules"].fix, "install-rules")
+                self.assertEqual(checklist(rules=outdated, packaged=True)["rules"].state, readiness.FAIL)
+                local.write_text(rules)
+                self.assertTrue(probes.rules_installed())
 
     def test_packaged_desktop_does_not_use_checkout_or_container(self):
         with patch.object(environment, "PACKAGED", True), patch.object(environment, "container_name") as box:
@@ -132,6 +151,9 @@ class EnvironmentTests(unittest.TestCase):
                 argv = environment.escalation_for("/checkout/tools/" + script, "arg")
                 self.assertEqual(argv[:2], ["/host/python", "-I"])
                 self.assertEqual(argv[-2:], [action, "arg"])
+            for name in ("flydigi-ds5", "flydigi-ds5-usbip"):
+                argv = environment.escalation_for("/checkout/tools/" + name, "--dump")
+                self.assertEqual(argv[-2:], ["relay", "--dump"])
         command = templates.shell_command("/checkout", "/tmp/Game Pad.AppImage", extract=True)
         self.assertIn("exec '/tmp/Game Pad.AppImage' --appimage-extract-and-run", command)
         self.assertNotIn("checkout", command)

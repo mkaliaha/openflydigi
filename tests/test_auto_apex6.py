@@ -33,7 +33,7 @@ class AutoTests(unittest.TestCase):
     def test_lock_excludes_relays_in_both_directions(self):
         with ds5_session.claim(PAD, route=ds5_session.APEX6, playback={"path": "mock:pad0"}):
             self.assertFalse(ds5_session.current(PAD))
-            self.assertEqual(ds5_session.active_sessions(include_hid=True), {})
+            self.assertEqual(ds5_session.active_sessions(), {})
             self.assertIn(PAD, ds5_session.playback_sessions())
             with self.assertRaises(ValueError), ds5_session.claim(PAD, route=ds5_session.APEX6):
                 self.fail()

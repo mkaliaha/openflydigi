@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
 # SPDX-License-Identifier: MIT
 
-"""Legacy DualSense feedback for either transport.
+"""Apex 5 DualSense feedback over USB/IP.
 
 The host callbacks never claim a controller, run audio DSP, log or block on a
 full queue. HID and PCM levels are independent. Trigger edges keep wire order
@@ -154,14 +154,11 @@ class LegacyFeedback:
     """One physical writer. The input owner alone opens and closes descriptors."""
 
     def __init__(self, pad: relay.PadLink, inbox: Inbox, *, log: Callable[[str], None] | None = None,
-                 audio: haptics.UsbRumble | None = None, period: float = PERIOD,
-                 idle_timeout: float | None = 0.1) -> None:
+                 audio: haptics.UsbRumble | None = None) -> None:
         self.pad = pad
         self.inbox = inbox
         self.log = log
         self.audio = audio
-        self.period = period
-        self.idle_timeout = idle_timeout
         self.worker = RelayWorker("feedback worker", self._run, unblock=inbox.changed.set)
         self._generation: int | None = None
         self._effects: dict[str, bytes] = {}
@@ -257,14 +254,13 @@ class LegacyFeedback:
 
     def _run(self) -> None:
         # USB establishes a neutral baseline after 100 ms of silence.
-        # UHID waits for an explicit output event.
-        self.inbox.changed.wait(self.idle_timeout)
+        self.inbox.changed.wait(0.1)
         while not self.worker.cancelled.is_set():
             self.step()
             # Audio alone must fall silent even if the host stops sending
             # buffers. No periodic controller writes when the pad is idle.
             until = self._audio_until
-            delay = min(self.period, max(0.0, until - self.inbox.clock())) if until else self.period
+            delay = min(PERIOD, max(0.0, until - self.inbox.clock())) if until else PERIOD
             if self.worker.cancelled.wait(delay):
                 return
             self.inbox.changed.wait(max(0.0, until - self.inbox.clock()) if until else None)

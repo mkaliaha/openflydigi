@@ -14,7 +14,7 @@
 The Apex 5 engine re-reads the file on each poll.
 
 DualSense mode is not here. It is one switch per controller rather than a
-per-game route: `sudo tools/flydigi-ds5-usbip --haptics --motors`, or the app's
+per-game route: `sudo tools/flydigi-ds5 --haptics --motors`, or the app's
 DualSense page.
 """
 import argparse

@@ -99,7 +99,7 @@ with ds5_session.claim(sys.argv[2], route=getattr(ds5_session, sys.argv[3])):
                 children.append(proc)
                 assert proc.stdout.readline() == "ready\n"
             results.append(check("a fresh reader finds both live owners",
-                                 set(ds5_session.usb_sessions()) == {first, second}))
+                                 set(ds5_session.active_sessions()) == {first, second}))
             try:
                 with ds5_session.claim(first):
                     duplicate = True
@@ -289,7 +289,9 @@ def main():
                              b"python3\0" + dsmode.RELAY.encode() + b"\0--motors\0")))
     # A relative invocation records a relative path, so the name is compared
     # rather than the whole thing.
-    results.append(check("started by a relative path, it still is",
+    results.append(check("desktop starts the USB/IP relay under its primary name",
+                         dsmode.relay_argv()[0].endswith("/tools/flydigi-ds5")))
+    results.append(check("the relative compatibility alias still identifies the relay",
                          dsmode._is_relay(b"python3\0tools/flydigi-ds5-usbip\0")))
     results.append(check("an unrelated python process is not",
                          not dsmode._is_relay(b"python3\0tools/flydigi-screen\0")))

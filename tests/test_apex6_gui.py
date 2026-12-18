@@ -83,7 +83,7 @@ class MockBusTests(unittest.TestCase):
         self.addCleanup(contexts.close)
         directory = Path(contexts.enter_context(tempfile.TemporaryDirectory()))
         contexts.enter_context(patch.object(ds5_session, "_directory", return_value=directory / "relays"))
-        contexts.enter_context(patch.object(host_client, "sessions", ds5_session.usb_sessions))
+        contexts.enter_context(patch.object(host_client, "sessions", ds5_session.active_sessions))
         self.bus = directory / "bus.json"
         contexts.enter_context(patch.dict(os.environ, XDG_DATA_HOME=str(directory / "data")))
         contexts.enter_context(patch.dict(os.environ, {mock.ENV: str(self.bus)}))

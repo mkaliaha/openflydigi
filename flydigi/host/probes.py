@@ -140,14 +140,6 @@ def _access(path: str) -> readiness.Access:
     return readiness.Access(path)
 
 
-def uhid() -> readiness.Uhid:
-    # A root-only static node can exist before the kernel driver registers.
-    if not os.path.isdir("/sys/class/misc/uhid"):
-        return readiness.Uhid(readiness.Driver.AVAILABLE if usbip.module_installed("uhid") else readiness.Driver.ABSENT)
-    path = "/dev/uhid"
-    return readiness.Uhid(readiness.Driver.LOADED, _access(path) if os.path.exists(path) else None)
-
-
 def _screen(path: str) -> readiness.Screen:
     pad = registry.probe(path, registry.KIND_PAD, skip_busy=True)
     name = pad.get("model") or path
@@ -184,13 +176,12 @@ def _vhci() -> readiness.Driver:
     return readiness.Driver.AVAILABLE if usbip.module_available() else readiness.Driver.ABSENT
 
 
-def collect(*, include_uhid: bool = True) -> readiness.Snapshot:
+def collect() -> readiness.Snapshot:
     return readiness.Snapshot(
         packaged=environment.PACKAGED,
         rules=rules(),
         pads=tuple(_devices(device.FAMILY_PAD)),
         docks=tuple(_devices(device.FAMILY_DOCK)),
-        uhid=uhid() if include_uhid else None,
         vhci=_vhci(),
         events=tuple(_events()),
         helper=_helper(),
@@ -198,5 +189,5 @@ def collect(*, include_uhid: bool = True) -> readiness.Snapshot:
     )
 
 
-def checks(*, include_uhid: bool = True) -> list[readiness.Check]:
-    return readiness.checks(collect(include_uhid=include_uhid))
+def checks() -> list[readiness.Check]:
+    return readiness.checks(collect())
