@@ -9,11 +9,14 @@ import subprocess
 import sys
 import tempfile
 
+from unprivileged import drop_root
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 
 def main() -> None:
+    drop_root()
     with tempfile.TemporaryDirectory() as home:
         bus = Path(home, "bus.json")
         bus.write_text('{"hide_real":true,"devices":[]}')

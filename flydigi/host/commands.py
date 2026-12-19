@@ -56,7 +56,9 @@ COMMANDS = (
 
 SCRIPTS = tuple(item.script for item in COMMANDS)
 INSTALLED = tuple(item.installed for item in COMMANDS) + (RENDERER,)
-HOST_ACTIONS = {"setup": SETUP, "relay": RELAY}
+PRIVILEGED = "privileged.py"
+ISOLATED = (SETUP, *RELAYS)
+RULE_ACTIONS = ("install-rules", "remove-rules", "use-packaged-rules")
 
 
 def dependencies(*roots: str) -> tuple[str, ...]:

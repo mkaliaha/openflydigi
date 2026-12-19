@@ -80,7 +80,7 @@ class NavigationTests(unittest.TestCase):
         staged = replace(self.draft, profile_staged=True)
         self.assertFalse(staged.losses(Intent.RELOAD).needs_confirmation)
         self.assertTrue(staged.losses(Intent.SLOT).staged)
-        for intent in (Intent.CLOSE, Intent.TRAY, Intent.PAD):
+        for intent in (Intent.CLOSE, Intent.PAD):
             self.assertTrue(staged.losses(intent).needs_confirmation)
             self.assertTrue(lights.losses(intent).needs_confirmation)
             self.assertTrue(replace(self.draft, inactive_dirty=True).losses(intent).needs_confirmation)

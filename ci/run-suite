@@ -3,6 +3,9 @@
 # SPDX-License-Identifier: MIT
 set -euo pipefail
 
+if [[ $EUID == 0 && ( $1 == backend || $1 == stage ) ]]; then
+    exec python3 ci/unprivileged.py "$0" "$@"
+fi
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 export XDG_RUNTIME_DIR="$scratch" XDG_CONFIG_HOME="$scratch/config" XDG_CACHE_HOME="$scratch/cache"

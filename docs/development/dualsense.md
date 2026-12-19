@@ -50,19 +50,34 @@ The USB/IP relay serves the captured DualSense USB descriptors in userspace and
 attaches them locally to `vhci-hcd`. `hid-playstation` binds the HID interface
 and `snd-usb-audio` binds the sibling audio interfaces.
 
-No network socket is opened. The relay gives `vhci-hcd` one end of a local
-`AF_UNIX` stream socketpair, so there is no listening TCP port and no import
-service.
+The desktop starts the **user relay** on the host. The relay checks its
+arguments and resolves names or the default pad before requesting permission.
+A saved full UUID already identifies the target. The relay verifies the
+open controller again before using it. Polkit runs the [standalone helper](../../tools/privileged.py)
+once, with host Python `-I -S -B`. Only the helper loads `vhci-hcd` if needed
+and writes the attach request. It selects a free high-speed port, retrying
+a contested port, and attaches one end of a new local Unix stream socketpair.
+No network listener or USB/IP import service is involved.
 
-Attaching to vhci and loading `vhci-hcd` require root. The relay performs those
-steps before opening the physical controller or starting its service threads,
-then changes its real, effective, and saved UID/GID to the user identified by
-`PKEXEC_UID` or `SUDO_UID`. `--stay-root` disables the drop for debugging and
-should not be used for normal sessions.
+The [user client](../../flydigi/host/privilege.py) passes one end of a private
+Unix `SOCK_SEQPACKET` pair through standard input because
+[pkexec](https://github.com/polkit-org/polkit/blob/master/src/programs/pkexec.c)
+closes additional descriptors on exec. The helper checks the peer UID,
+waits for the matching request and sends the port number and the other
+stream endpoint with `SCM_RIGHTS`. The [vhci driver](https://github.com/torvalds/linux/blob/master/drivers/usb/usbip/vhci_sysfs.c)
+holds its own socket reference. With masking off the helper closes both
+copies and exits before the relay starts serving requests. With masking
+on it retains only the control channel for that session.
 
-Closing the socket makes vhci release the port. The long-running relay can be
-stopped by an ordinary user signal after the privilege drop. The physical
-controller is opened after the drop, so udev permissions remain required:
+Direct `sudo` launches use the same helper. A child waits for the request
+while the original process sets the invoking user's groups, GID and UID,
+then starts a fresh user interpreter before importing any application code.
+An invalid command never requests a port. A root shell without an invoking
+user cannot start a relay. The former debugging flag `--stay-root` is rejected.
+
+The user relay owns the UUID lock, USB traffic, device handles, feedback,
+audio processing and log. It accepts a normal user stop signal. Closing the
+stream releases the port. The physical controller still needs udev access.
 
 ```bash
 tools/apex5-setup install-rules
@@ -87,11 +102,17 @@ For the launch sequence, Steam settings and commands for each model, see
 The desktop switch **Hide this physical controller during emulation** remembers
 its setting by UUID and defaults to off. The CLI accepts `--hide-physical`
 with `--device`. The relay verifies the pad and opens its input and feedback
-handles first. A separate privileged helper then restricts new opens of that USB
-device’s input, hidraw, hiddev and USB bus nodes. It keeps references to the
+handles first. The relay passes an open evdev or hidraw descriptor to the same
+helper that attached the virtual pad. The helper checks the character
+device and physical Flydigi USB parent in sysfs and restricts new opens
+of that device’s input, hidraw, hiddev and USB bus nodes. It keeps references to the
 original inodes for restoration when the relay disconnects or exits, including
 loss of the relay process. Reconnection verifies the selected UUID again.
-Processes that opened the device earlier can retain access.
+The helper derives the paths from the kernel. UUID verification belongs to
+the user relay. A lost helper stops the relay. Processes that opened the
+device earlier can retain access.
+
+The following hardware observations predate the isolated helper handoff.
 
 A wired Apex 6 Pro on firmware `9.0.6.8` exposed 11
 physical nodes. Fresh SDL2 and SDL3 clients listed only the virtual DualSense
@@ -151,7 +172,6 @@ It cannot measure individual event rates or packet loss.
 | `--gate` | `0.015` | Rotary grips only. Ignore signal below this level. |
 | `--curve` | `0.7` | Rotary grips only. Output shaping exponent. |
 | `--verify` | off | Count virtual input reads that complete a frame. |
-| `--stay-root` | off | Keep root after attach; debugging only. |
 
 ## Haptic audio conversion
 
@@ -265,8 +285,9 @@ counts alone cannot identify the application or the vibration source.
   HID grip rumble is inactive. The [game tests](game-detection.md#dualsense-mode)
   also record what the operator felt.
 
-The desktop application deliberately leaves an active relay running when the
-window closes. Use the DualSense switch or send a termination signal to stop it.
+Hiding the desktop window in the tray keeps active relays running. Closing
+without a tray or choosing **Stop everything and quit** stops game detection
+and all listed relays. The DualSense switch stops just the selected relay.
 
 ## Multi-controller limitations
 
@@ -294,6 +315,8 @@ Run the model, translation and feedback tests without root, a pad or a vhci port
 
 ```bash
 python3 tests/test_dsmode.py
+python3 tests/test_privilege.py
+python3 tests/test_pad_mask.py
 python3 tests/test_relay.py
 python3 tests/test_ds5_apex6.py
 python3 tests/test_ds5_rotary.py

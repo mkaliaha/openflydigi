@@ -204,11 +204,14 @@ before capture, while polling and after Stop. A switch away and back
 between polls can escape detection. Reject late readiness or results for
 a cancelled recording.
 
+Unless the window hides in the tray, closing it runs the same shutdown as
+**Stop everything and quit**. `DesktopTray` verifies that game detection and
+all DualSense sessions have stopped and rechecks the draft before quitting.
+
 Shutdown requests cancellation, drains dispatched work and closes each
 handle on the owning thread. `DeviceThread.stop()` continues waiting after
 the initial ten-second timeout. Shutdown also waits for pending file,
-setup and relay stop requests. Independently running relays can outlive
-the desktop.
+setup and relay stop requests.
 
 ## Apex 6 routing
 

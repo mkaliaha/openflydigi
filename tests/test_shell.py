@@ -173,6 +173,8 @@ def load_shell(qt_app, pad=None, controller=None):
 
     engine.load(QUrl.fromLocalFile(os.path.join(gui_main.QML_DIR, "Main.qml")))
     roots = engine.rootObjects()
+    if roots:
+        gui_main.DesktopTray(app_object, roots[0])
     return app_object, engine, (roots[0] if roots else None)
 
 
@@ -2080,8 +2082,9 @@ def test_vader5_sleep_input(qt_app):
                   and requested[-1] == 79 and field.property("displayText") == "79" and not vader.busy)
             cancel_prompt(qt_app, window, prompt)
         type_number(window, field, 77)
-        window.close()
-        pump(qt_app, 8)
+        with patch("gui.tray.stop_background", return_value=[]):
+            window.close()
+            pump(qt_app, 8)
         check("the quit dialog cannot submit pending Device settings",
               window.findChild(QObject, "confirmQuitDiscard").property("enabled")
               and requested[-1] == 79 and not vader.busy)
@@ -2268,8 +2271,9 @@ def test_gpa6_profile_number_submission(qt_app):
             QTest.keyClick(window, Qt.Key.Key_Return)
             check(f"{code} reverting to the applied value clears the draft", not owner.dirty)
             type_number(window, field, 95)
-            window.close()
-            pump(qt_app, 4)
+            with patch("gui.tray.stop_background", return_value=[]):
+                window.close()
+                pump(qt_app, 4)
             check(f"{code} resolves a typed-only edit before the first quit confirmation",
                   window.isVisible() and owner.dirty and triggers.start == 95
                   and window.findChild(QObject, "confirmQuitDiscard").property("enabled"))
@@ -3410,7 +3414,7 @@ def test_vader5_write_blocks_quit(qt_app):
         app, engine, root = load_shell(qt_app)
         editor = app.vader5
         owner = editor.gpa6Controller
-        tray = gui_main.DesktopTray(app, root)
+        tray = root.findChild(gui_main.DesktopTray)
         quits = []
         tray.quitRequested.connect(lambda: quits.append(True))
         started, resume = Event(), Event()
@@ -3445,7 +3449,11 @@ def test_vader5_write_blocks_quit(qt_app):
                 wait_for_vader(qt_app, editor)
             check("Save completes once and releases the quit guard",
                   not owner.writing and sum(cmd == 0xa7 for cmd, _ in pad.history) == 1)
-            check("window can close once Save finishes", root.close())
+            root.close()
+            tray._pool.waitForDone(5000)
+            pump(qt_app, 5)
+            check("window stops services and quits once Save finishes",
+                  stop.call_count == 1 and quits == [True])
         finally:
             resume.set()
             tray.shutdown()
@@ -3493,8 +3501,13 @@ def test_vader5_retry_and_dock_visit(qt_app):
 
 
 def test_discard_on_exit(qt_app):
-    with isolated_pad_bus({"kind": "pad", "code": "f5", "dialect": "gpa6"}):
+    with (isolated_pad_bus({"kind": "pad", "code": "f5", "dialect": "gpa6"}),
+          patch("gui.tray.stop_background", return_value=[]) as stop):
         app, engine, root = load_shell(qt_app)
+        tray = root.findChild(gui_main.DesktopTray)
+        prompts = []
+        app.confirmQuitRequested.connect(lambda: prompts.append(True))
+        tray.quitRequested.connect(root.close)
         wait_for_vader(qt_app, app.vader5)
         app.vader5.gpa6.buttons.addAction()
         prompt = root.findChild(QObject, "quitDiscardDialog")
@@ -3505,10 +3518,15 @@ def test_discard_on_exit(qt_app):
         check("a change since the quit prompt invalidates consent", not confirm.property("enabled"))
         QMetaObject.invokeMethod(prompt, "close")
         pump(qt_app, 5)
-        check("cancelling close retains edits", root.isVisible() and app.vader5.gpa6Controller.dirty)
+        check("cancelling close retains edits and leaves services running",
+              root.isVisible() and app.vader5.gpa6Controller.dirty and not stop.called)
         root.close()
         QMetaObject.invokeMethod(confirm, "trigger")
-        check("confirmed close exits the ordinary window", not root.isVisible())
+        tray._pool.waitForDone(5000)
+        pump(qt_app, 5)
+        check("confirmed close stops services once and exits without another prompt",
+              stop.call_count == 1 and not root.isVisible() and len(prompts) == 2)
+        tray.shutdown()
         app.shutdown()
 
 
@@ -3520,7 +3538,7 @@ def test_dirty_tray_quit(qt_app):
           patch("gui.tray.stop_background", return_value=[]) as stop):
         app, engine, root = load_shell(qt_app)
         wait_for_vader(qt_app, app.vader5)
-        tray = gui_main.DesktopTray(app, root)
+        tray = root.findChild(gui_main.DesktopTray)
         quits = []
         tray.quitRequested.connect(lambda: quits.append(True))
         try:
@@ -3725,7 +3743,7 @@ def test_tray_controls(qt_app):
           patch.object(host_client, "stop_relay", side_effect=stop_relay) as stop,
           patch.object(QSystemTrayIcon, "isSystemTrayAvailable", return_value=True) as available):
         app, engine, root = load_shell(qt_app)
-        tray = gui_main.DesktopTray(app, root)
+        tray = root.findChild(gui_main.DesktopTray)
         tray.quitRequested.connect(lambda: quits.append(True))
         try:
             check("system tray defaults off", not app.setup.keepInTray and not tray.icon.isVisible())
@@ -3803,12 +3821,28 @@ def test_tray_controls(qt_app):
             available.return_value = False
             tray.refresh()
             check("losing the tray restores the hidden window", root.isVisible())
-            check("close works normally without a tray host", root.close())
+            root.close()
+            wait_for(lambda: not tray._busy)
+            check("without a tray host a failed stop keeps the window open",
+                  root.isVisible() and not quits and "Desk" in app.device.error)
             available.return_value = True
+            app.setup.keepInTray = False
             stop.side_effect = stop_relay
-            tray._quit.trigger()
+            with patch.object(app.relays, "busy", return_value=True):
+                root.close()
+                wait_for(lambda: not tray._busy)
+                check("a pending relay start blocks exit with the tray disabled",
+                      root.isVisible() and not quits and "in progress" in app.device.error)
+            active.update({uid: {"pad": {"nickname": "Desk"}} for uid in (first, second)})
+            detector[0] = True
+            stop.reset_mock()
+            change.reset_mock()
+            check("close waits for shutdown with the tray disabled", not root.close() and root.isVisible())
+            root.close()
             wait_for(lambda: bool(quits))
-            check("retry releases the last relay before quit", not active and detector == [False, True])
+            check("closing stops both relays and detection once and preserves login",
+                  not active and detector == [False, True] and quits == [True]
+                  and stop.call_count == 2 and change.call_count == 1)
         finally:
             app.setup.keepInTray = False
             tray.shutdown()

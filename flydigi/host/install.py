@@ -4,16 +4,16 @@
 """Explicit host setup actions shared by the CLI and desktop."""
 from __future__ import annotations
 
-from contextlib import contextmanager, suppress
+from contextlib import suppress
 import os
 from pathlib import Path
 import shlex
 import subprocess
 import tempfile
-from typing import Callable, Iterator
+from typing import Callable
 
 from .. import host_client
-from . import environment, probes, readiness, runtime, services, templates
+from . import commands, environment, privilege, probes, readiness, runtime, services, templates
 
 
 def _write(path: Path, content: bytes, mode: int = 0o600) -> None:
@@ -170,86 +170,14 @@ def request_rules(*, capture: bool, action: str = "install-rules",
         environment.require_source_install()
     else:
         raise ValueError(f"Unknown rule action: {action}")
-    argv = environment.escalation(action)
-    if announce:
-        announce(shlex.join(argv))
-    try:
-        return subprocess.run(argv, capture_output=capture, text=True, timeout=300 if capture else None)
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        if action != "install-rules":
-            raise RuntimeError(f"Could not run {shlex.join(argv)}: {exc}") from exc
-        copy = shlex.join(["sudo", "cp", environment.RULES_SOURCE, environment.RULES_TARGET])
-        raise RuntimeError(f"Could not run {shlex.join(argv)}: {exc}. Run on the host instead:\n"
-                           f"  {copy}\n  sudo udevadm control --reload && sudo udevadm trigger") from exc
-
-
-def install_rules() -> str:
-    """Copy the rules into /etc and reload udev. Requires root on the host."""
-    environment.require_source_install()
-    _write(Path(environment.RULES_TARGET), Path(environment.RULES_SOURCE).read_bytes(), 0o644)
-    with suppress(OSError):
-        os.unlink(environment.STALE_RULES)
-    _udevadm("control", "--reload")
-    _udevadm("trigger")
-    return environment.RULES_TARGET
-
-
-def _udevadm(*args: str) -> None:
-    argv = ("udevadm", *args)
-    try:
-        result = subprocess.run(argv, capture_output=True, text=True, timeout=60)
-    except subprocess.TimeoutExpired as exc:
-        raise RuntimeError(f"Timed out running {shlex.join(argv)}") from exc
-    if result.returncode:
-        raise RuntimeError(f"{shlex.join(argv)}: {result.stderr.strip() or 'failed'}")
-
-
-@contextmanager
-def _move_local_rules() -> Iterator[str]:
-    """Move the local file out of udev's search path and restore it on failure."""
-    local = Path(environment.RULES_TARGET)
-    # Reserve a unique name outside udev's *.rules glob, even on repeat migrations.
-    fd, backup = tempfile.mkstemp(dir=local.parent, prefix=local.name + ".", suffix=".bak")
-    os.close(fd)
-    try:
-        local.replace(backup)
-    except OSError:
-        os.unlink(backup)
-        raise
-    try:
-        if not probes.stock_rules_file(Path(backup)):
-            raise RuntimeError("The local rules changed during the operation. Review them in Setup.")
-        _udevadm("control", "--reload")
-        yield backup
-    except (OSError, RuntimeError) as exc:
+    with privilege.command(action) as argv:
+        if announce:
+            announce(shlex.join(argv))
         try:
-            # Never overwrite a new override installed during the reload.
-            os.link(backup, local, follow_symlinks=False)
-        except OSError as restore:
-            raise RuntimeError(f"{exc} Could not restore {local} from {backup}: {restore}") from exc
-        os.unlink(backup)
-        with suppress(OSError, RuntimeError):
-            _udevadm("control", "--reload")
-        raise
-
-
-def use_packaged_rules() -> str:
-    """Recheck after authentication, then keep a backup of the known /etc copy."""
-    _require_stock_override()
-    with _move_local_rules() as backup:
-        active = probes.rules()
-        if active.path != environment.PACKAGE_RULES or not active.current or active.obsolete:
-            raise RuntimeError("The packaged rules did not take effect.")
-        return backup
-
-
-def remove_rules() -> str:
-    """Delete only the recognized local copy after a successful reload on the host."""
-    _require_removable_rules()
-    if environment.host_path(environment.RULES_TARGET) != environment.RULES_TARGET:
-        raise RuntimeError("Remove the rules on the host.")
-    with _move_local_rules() as backup:
-        if os.path.lexists(environment.RULES_TARGET) or not probes.stock_rules_file(Path(backup)):
-            raise RuntimeError("The local rules changed during removal. Review them in Setup.")
-        os.unlink(backup)
-    return environment.RULES_TARGET
+            return subprocess.run(argv, capture_output=capture, text=True, timeout=300 if capture else None)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            message = f"Could not run {shlex.join(argv)}: {exc}"
+            if action == "install-rules" and not environment.APPIMAGE:
+                tool = os.path.join(environment.ROOT, "tools", commands.SETUP)
+                message += "\nRun on the host instead: " + shlex.join(["sudo", tool, action])
+            raise RuntimeError(message) from exc

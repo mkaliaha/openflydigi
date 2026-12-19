@@ -15,11 +15,9 @@ needs none: it presents a DualSense, and any DS5-aware game gets it, including
 games Flydigi has never heard of. Each physical pad has its own control,
 and `flydigi/prefs.py` no longer offers "ps5" as a per-game choice.
 
-**Privilege.** The relay starts through pkexec and attaches to vhci as root.
-When physical masking is requested, a separate helper retains the privileges
-to restrict and restore the selected device nodes. The relay drops back to the
-invoking user before opening the pad or serving USB requests. The session can
-stop it with SIGTERM. Closing the socket returns the vhci port to VDEV_ST_NULL.
+**Privilege.** The user relay requests one local attachment from the isolated
+host helper. Only masking keeps that helper alive to restrict and restore the
+selected device nodes. Closing the stream returns the port to VDEV_ST_NULL.
 
 That is also why there is no unit and no standing polkit rule. An unattended
 attach would mean granting the desktop session permanent permission to emulate
@@ -37,7 +35,7 @@ import subprocess
 import time
 
 from . import ds5_session, pad_mask, usbip
-from .host import commands, environment
+from .host import commands, environment, privilege
 from .ds5_usbip import feature_reports
 
 ROOT = environment.ROOT
@@ -74,39 +72,6 @@ STATUS_KEYS = ("reports", "evdev", "motion", "out", "iso_urbs", "loopback",
 STOP_GRACE = 5.0
 
 
-def drop_privileges():
-    """Become the user who invoked pkexec again. Returns the uid, or None.
-
-    Called by the relay once the attach is done. `setuid` from root sets the
-    real, effective *and* saved uid, so this is one-way -- which is the point,
-    and also what makes the process killable by the session that started it: a
-    signal needs the sender's uid to match the target's real or saved uid, and
-    a process that merely dropped its effective uid would keep root as the saved
-    one and refuse the signal.
-    """
-    if os.geteuid() != 0:
-        return None
-    for name in ("PKEXEC_UID", "SUDO_UID"):
-        raw = os.environ.get(name)
-        if raw and raw.isdigit() and int(raw) != 0:
-            uid = int(raw)
-            break
-    else:
-        return None
-
-    import pwd
-    entry = pwd.getpwuid(uid)
-    # initgroups before setgid before setuid: every one of them needs the
-    # privilege the next one gives up, and doing them out of order leaves the
-    # process in the invoker's uid with root's supplementary groups.
-    os.initgroups(entry.pw_name, entry.pw_gid)
-    os.setgid(entry.pw_gid)
-    os.setuid(uid)
-    os.environ["HOME"] = entry.pw_dir
-    os.environ["USER"] = os.environ["LOGNAME"] = entry.pw_name
-    return uid
-
-
 def log_path(device):
     if not ds5_session.full_selector(device):
         raise ValueError("A relay log needs a full controller UUID")
@@ -115,31 +80,27 @@ def log_path(device):
 
 @contextmanager
 def attached(server, args, log, *, route=ds5_session.LEGACY):
-    """Attach while privileged, then bind the physical UUID before serving USB."""
-    if not usbip.module_loaded() and not usbip.load_module():
-        raise RuntimeError("vhci-hcd is not loaded and modprobe could not load it")
+    """Resolve the target before prompting, then claim it before serving USB."""
+    selector = ds5_session.target(args.device, route=route)
+    hide = getattr(args, "hide_physical", False)
     with ExitStack() as cleanup:
-        cleanup.callback(server.detach)
-        port = server.attach(serve=False)
+        stream, port, channel = cleanup.enter_context(privilege.attachment(hide, args.desktop_log))
         log(f"virtual DualSense attached on vhci port {port}")
-        hide = getattr(args, 'hide_physical', False)
-        with pad_mask.mask_session(hide, log) as mask:
-            if not args.stay_root:
-                drop_privileges()
-            selector = ds5_session.target(args.device, route=route)
-            with ds5_session.claim(selector, route=route, motors=args.motors,
-                                   logged=args.desktop_log, hide_physical=hide,
-                                   fusion_triggers=getattr(args, "fusion_triggers", False)) as publish:
-                # Once the UUID is ours, keep it through callback-thread
-                # termination, socket shutdown and physical mask restoration.
-                with ExitStack() as session:
-                    if mask:
-                        session.callback(mask.restore)
-                        mask.changed = publish
-                    session.callback(cleanup.close)
-                    server.device.features = feature_reports(selector)
-                    server.start()
-                    yield selector, publish, mask
+        with ds5_session.claim(selector, route=route, motors=args.motors,
+                               logged=args.desktop_log, hide_physical=hide,
+                               fusion_triggers=getattr(args, "fusion_triggers", False)) as publish:
+            # Close the server, restore the mask and reap its helper before
+            # allowing another session to claim the same physical controller.
+            with cleanup.pop_all() as session:
+                mask = pad_mask.PhysicalMask(channel, log) if hide else None
+                if mask:
+                    mask.changed = publish
+                    session.callback(mask.restore)
+                session.callback(server.detach)
+                server.attach(stream, port)
+                server.device.features = feature_reports(selector)
+                server.start()
+                yield selector, publish, mask
 
 
 def relay_argv(haptics=True, motors=True, quiet=True, extra=(), device=None,
@@ -166,8 +127,10 @@ def relay_argv(haptics=True, motors=True, quiet=True, extra=(), device=None,
 
 
 def start_argv(**kwargs):
-    """The full command the app runs: pkexec (or host-spawn) plus the relay."""
-    return environment.escalation_for(*relay_argv(**kwargs))
+    """Run the user relay on the host. It requests authorization after parsing."""
+    # In an AppImage, RELAY already points inside the desktop's mount.
+    # Its shebang selects host Python and the desktop stops relays before exit.
+    return environment.on_host(*relay_argv(**kwargs))
 
 
 RELAY_NAMES = tuple(name.encode() for name in commands.RELAYS)
@@ -241,9 +204,7 @@ def stop(pids=None, grace=STOP_GRACE):
         try:
             os.kill(pid, signal.SIGTERM)
         except OSError as exc:
-            # ESRCH: already gone. EPERM: still in its privileged phase, which
-            # lasts milliseconds -- the wait below then reports the failure
-            # rather than this raising out of a worker thread.
+            # ESRCH: already gone. EPERM: another user's relay.
             if exc.errno not in (errno.ESRCH, errno.EPERM):
                 raise
     deadline = time.monotonic() + grace
@@ -267,8 +228,7 @@ def _alive(pid):
     answers that signal: a relay started by this process exits, stays in the
     table until it is reaped, and `kill(pid, 0)` keeps saying yes. That made
     `stop()` wait out its whole grace period and then SIGKILL something that had
-    been dead for five seconds. Permission does not enter into it either, which
-    matters while the relay is still in its privileged phase.
+    been dead for five seconds. Permission does not enter into it either.
     """
     try:
         with open(f"/proc/{pid}/stat", "rb") as handle:
@@ -284,18 +244,16 @@ _DEFAULT_LOG = object()
 
 
 def start(log=_DEFAULT_LOG, **kwargs):
-    """Start the relay, escalating first. Returns the Popen.
+    """Start the user relay. Returns the Popen.
 
     Output goes to a file rather than a pipe, and that is not a detail. The
     relay runs for a whole play session and prints a status line every ten
     seconds; a pipe nobody drains fills at about 4 kB and blocks the writer,
     which here is the process serving USB URBs on a 4 ms deadline. A file needs
-    no reader alive at all, which also means the app can quit without taking the
-    pad away from a running game.
+    no reader while the window is hidden in the tray.
 
     Truncated per run, so nothing reads a previous session's last words as this
-    one's. The file is opened by the caller and inherited, so it keeps being
-    written after the relay drops back to the invoking user.
+    one's. The caller opens the log and passes it to the user relay.
 
     The caller keeps the handle to notice an early exit -- a cancelled
     authentication, no pad, no free vhci port -- but must not use it to answer
@@ -313,7 +271,7 @@ def start(log=_DEFAULT_LOG, **kwargs):
         handle = open(log, "a")
         try:
             # Two windows may request the same pad while polkit is still open.
-            # stdout keeps the lock alive across exec and privilege drop.
+            # stdout keeps the lock alive across exec.
             try:
                 fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:

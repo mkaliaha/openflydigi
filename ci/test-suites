@@ -75,6 +75,7 @@ backend tests/test_monitor.py
 backend tests/test_pad_mask.py
 backend tests/test_playback_workload.py
 backend tests/test_prefs.py
+backend tests/test_privilege.py
 backend tests/test_profile_replies.py
 qml tests/test_qml.py
 backend tests/test_registry.py

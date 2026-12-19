@@ -56,56 +56,25 @@ Kirigami.ApplicationWindow {
     }
     onForegroundChanged: App.setWindowActive(foreground)
 
-    property int closeReview: 0
-
     function finishNumberEdit() {
         const field = activeFocusItem?.parent as EditorSpinBox
         field?.finishBeforeDiscard()
     }
 
-    onClosing: (event) => {
-        if (closeReview) {
-            event.accepted = App.navigation.confirmClose(closeReview)
-            return
-        }
-        const review = App.navigation.prepare("close")
-        if (!review) {
-            event.accepted = false
-            root.showPassiveNotification(App.device.error)
-        } else if (App.navigation.requiresConfirmation) {
-            event.accepted = false
-            quitPrompt.request(false)
-        } else {
-            event.accepted = App.navigation.confirmClose(review)
-        }
-    }
-
     Kirigami.PromptDialog {
         id: quitPrompt
         objectName: "quitDiscardDialog"
-        property bool tray
         property int review
-        function request(fromTray: bool) {
-            tray = fromTray
-            review = App.navigation.validReview
-            open()
-        }
-        title: tray ? "Stop everything and quit?" : "Quit with unsaved changes?"
+        title: "Stop everything and quit?"
         subtitle: App.navigation.warning
         standardButtons: Kirigami.Dialog.Cancel
         onClosed: App.navigation.cancel(review)
         customFooterActions: Kirigami.Action {
             objectName: "confirmQuitDiscard"
-            text: quitPrompt.tray ? "Discard, stop and quit" : "Discard and quit"
+            text: "Discard, stop and quit"
             enabled: quitPrompt.review > 0 && quitPrompt.review === App.navigation.validReview
             onTriggered: {
-                if (quitPrompt.tray) {
-                    App.navigation.confirmTrayQuit(quitPrompt.review)
-                } else {
-                    root.closeReview = quitPrompt.review
-                    root.close()
-                    root.closeReview = 0
-                }
+                App.navigation.confirmClose(quitPrompt.review)
                 quitPrompt.close()
             }
         }
@@ -183,8 +152,9 @@ Kirigami.ApplicationWindow {
     }
     Connections {
         target: App
-        function onConfirmTrayQuitRequested() {
-            quitPrompt.request(true)
+        function onConfirmQuitRequested() {
+            quitPrompt.review = App.navigation.validReview
+            quitPrompt.open()
         }
         function onConfirmPadRequested(selector: string, configure: bool) {
             switchPad.selector = selector

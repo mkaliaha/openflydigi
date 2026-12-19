@@ -540,6 +540,8 @@ class PadLink:
         must rebuild what it selects on -- and, if `connected` is now true,
         that this pad remembers nothing it was told before.
         """
+        if self.mask:
+            self.mask.check()
         now = self._now() if now is None else now
         changed = False
         if self.broken:

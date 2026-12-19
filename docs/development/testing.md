@@ -75,6 +75,15 @@ on their existing runners. CI also runs `python -B ci/check-runtime.py`
 on Python 3.9 for backend imports and packaged help. The Steam launch
 wrapper uses a literal game name and has no help option.
 
+[Privilege tests](../../tests/test_privilege.py) use a simulated vhci
+endpoint, a private socketpair and an isolated Python subprocess.
+[Mask tests](../../tests/test_pad_mask.py) restrict only temporary files.
+[Setup tests](../../tests/test_setup.py) stub udev reloads. Staging uses
+a fake `pkexec` to check the helper arguments, AppImage files and cancellation.
+These checks do not exercise live Polkit, USB enumeration or hardware.
+Root-owned CI containers drop to an unprivileged user for the backend,
+staging and minimum-runtime launchers.
+
 The Python suites get private XDG directories. Each Qt suite first loads the
 required PySide6 bindings, QtTest, Kirigami, FormCard and KDE desktop style.
 The backend runner invokes the scripts directly so their custom assertions run.

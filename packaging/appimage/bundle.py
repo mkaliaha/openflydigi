@@ -50,8 +50,7 @@ with tempfile.TemporaryDirectory() as directory:
     entry = stage.templates.desktop_text("OpenFlydigi")
     (app / "openflydigi.desktop").write_text(entry.replace("Icon=input-gaming", "Icon=openflydigi"))
 
-for name in ("desktop.py", "host-action.py"):
-    copy_file(recipe / name, runtime / name)
+copy_file(recipe / "desktop.py", runtime / "desktop.py")
 copy_file(recipe / "AppRun", app / "AppRun")
 (runtime / "version").write_text(version + "\n")
 (runtime / "commands").write_text(stage.inventory.appimage_commands())

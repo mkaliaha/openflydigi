@@ -9,8 +9,8 @@ Apex 6 and Apex 6 Pro require --experimental-apex6 and --device. Both use
 XInput gamepad input and render trigger effects as vibrations. The base model
 uses rotary grips. The Pro streams stereo waveforms to its linear grips.
 
-Start the USB/IP relay with sudo to attach the virtual controller. It drops
-root before opening the physical pad. Add --motors to play the game's grip
+Approve the prompt to attach the virtual controller or start with sudo.
+The relay runs as your user. Add --motors to play the game's grip
 audio and --haptics to meter USB audio channels. Use --hide-physical with
 --device to hide the selected physical pad from newly launched games. See the
 virtual DualSense sections in docs/guides/gaming.md for model-specific commands and Steam
@@ -24,7 +24,6 @@ feedback and wait for fresh game output. Stop the relay with Ctrl-C or SIGTERM.
 import argparse
 import math
 import os
-import sys
 
 from .common import Effect, interrupt_on_stop, register, resolve, run
 from flydigi import haptics as haptics_dsp, motion, registry, usbip
@@ -66,10 +65,6 @@ def command(argv, context):
     ap.add_argument("--crossover", type=float, default=haptics_dsp.USB_CROSSOVER_HZ)
     ap.add_argument("--gate", type=float, default=haptics_dsp.GATE)
     ap.add_argument("--curve", type=float, default=haptics_dsp.CURVE)
-    ap.add_argument("--stay-root", action="store_true",
-                    help="do not drop back to the invoking user after the "
-                         "attach (for debugging; the relay needs no privilege "
-                         "once the port is up)")
     ap.add_argument("--verify", action="store_true",
                     help="read our own virtual pad back from evdev, to prove "
                          "input reaches the OS independently of any game")
@@ -96,11 +91,8 @@ def execute(args, ap, context):
     elif args.accel_scale is None:
         args.accel_scale = motion.ACCEL_SCALE
 
-    if os.geteuid() != 0:
-        sys.exit("needs root: attaching to vhci is a privileged sysfs write.\n"
-                 "  sudo tools/flydigi-ds5 --haptics --motors\n"
-                 "Root is given up again as soon as the attach is done, unless "
-                 "--stay-root says otherwise.")
+    if os.geteuid() == 0:
+        raise RuntimeError("The DualSense relay must run as a regular user")
 
     with interrupt_on_stop():
         return serve(args, log)

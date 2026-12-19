@@ -155,8 +155,8 @@ def target(selector, *, route=LEGACY):
 
 
 def _directory():
-    # pkexec strips XDG variables. Both sides need the invoking user's same
-    # directory, even when the desktop runs inside a distrobox.
+    # The host relay and a desktop in Distrobox need the same directory
+    # even when the two sessions have different XDG variables.
     runtime = Path("/run/user") / str(os.getuid())
     return (runtime if runtime.is_dir() else Path.home() / ".cache") / "flydigi-relays"
 

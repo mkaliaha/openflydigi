@@ -3,8 +3,8 @@
 You can run the controller tools directly from a checkout with Git and Python
 3.9 or newer. The core CLI uses the standard library. The desktop adds Qt and
 KDE libraries. Go is only needed if you choose to build the xHaptics renderer.
-For a release on a recent x86_64 desktop, the [AppImage](setup.md#appimage)
-includes the GUI dependencies and renderer.
+On a recent x86_64 desktop with FUSE, the [AppImage](setup.md#appimage)
+includes the GUI dependencies and renderer. The checkout works without FUSE.
 
 | What do you want to do? | Where to start |
 |---|---|

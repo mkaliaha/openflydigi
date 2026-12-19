@@ -136,6 +136,13 @@ as the [local fallback](../../flydigi/host_client.py). Missing optional flags,
 including `fusion_triggers`, default to false. The private start time stays
 in the ownership record used to verify a PID before stopping it.
 
+The session bus service runs as the user. It can list and stop relays.
+Each [USB attachment](dualsense.md#usbip-architecture-and-privilege-boundary)
+and each explicit device-rule action goes through a separate
+[host client](../../flydigi/host/privilege.py) and a private
+[standard-library script](../../tools/privileged.py). Keep application
+imports, USB request handling and game state in the user processes.
+
 ## Shared preferences
 
 [Prefs](../../flydigi/prefs.py) batches changes. The [store](../../flydigi/storage/preferences.py)

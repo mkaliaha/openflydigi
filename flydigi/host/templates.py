@@ -73,12 +73,10 @@ SystemdService={HELPER_SERVICE}
 """
 
 
-def shell_command(root: str, appimage: str | None = None, *, extract: bool = False) -> str:
+def shell_command(root: str, appimage: str | None = None) -> str:
     """Quote the checkout for Bash, then encode one desktop Exec argument."""
     if appimage:
         inner = f"exec {shlex.quote(appimage)}"
-        if extract:
-            inner += " --appimage-extract-and-run"
     else:
         inner = f"cd {shlex.quote(root)} && exec python3 -m gui"
     # Desktop files decode backslashes before parsing quoted Exec arguments.

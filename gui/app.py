@@ -54,8 +54,8 @@ class App(QObject):
     padSelectionChanged = Signal()
     dsModeChanged = Signal()
     confirmPadRequested = Signal(str, bool)
-    confirmTrayQuitRequested = Signal()
-    trayQuitConfirmed = Signal(int)
+    confirmQuitRequested = Signal()
+    quitConfirmed = Signal(int)
     draftRevisionChanged = Signal()
 
     def __init__(self, parent=None):
