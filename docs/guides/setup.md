@@ -48,17 +48,18 @@ version and `sudo apt remove openflydigi` to uninstall.
 
 ## AppImage
 
-Use the x86_64 AppImage on a glibc-based Linux desktop. The build targets
-Debian 13’s glibc 2.41 and newer and uses the host’s graphics drivers. Arch
-Linux is the cross-distro test target. An immutable desktop can keep the file
-in the home directory. The image bundles Python, PySide6, Qt, Kirigami,
-Pillow and the voice-enabled renderer.
+Use the x86_64 AppImage on a glibc-based Linux desktop with FUSE. If your
+system cannot mount AppImages, [run from a source checkout](from-source.md#get-the-checkout).
+
+The build targets Debian 13’s glibc 2.41 and newer and uses the host’s
+graphics drivers. Arch Linux is the cross-distro test target. An immutable
+desktop can keep the file in the home directory. The image bundles Python,
+PySide6, Qt, Kirigami, Pillow and the voice-enabled renderer.
 
 1. Save the file in a permanent location, for example
    `~/Applications/OpenFlydigi.AppImage`. In file properties, allow execution
    and open it. From a terminal, `chmod +x ~/Applications/OpenFlydigi.AppImage`
-   enables execution. If FUSE mounting is unavailable, launch
-   `~/Applications/OpenFlydigi.AppImage --appimage-extract-and-run`.
+   enables execution.
 2. In **Devices**, check for the controller. If **Setup → Device access**
    requests rules, choose **Install (asks for your password)**, reconnect
    the device, and choose **Check again**. This uses the host’s Polkit agent,
@@ -70,7 +71,7 @@ Pillow and the voice-enabled renderer.
    The helper uses the desktop’s systemd user session, D-Bus, `busctl`
    and host Python 3.9+ with PyGObject/Gio (`python-gobject` on Arch).
    The helper, game detector and renderer then run from
-   `~/.local/lib/openflydigi/current` after the AppImage exits.
+   `~/.local/lib/openflydigi/current` independently of the AppImage mount.
    Choose when to start detection under [Host helper](#host-helper).
    Live xHaptics capture uses the host’s `pw-dump` and `pw-record`.
    DualSense emulation uses the host kernel’s `vhci-hcd`.
@@ -137,6 +138,11 @@ source app, open **Setup → Device access**. If a check calls for udev rules,
 choose **Install (asks for your password)**. Reconnect the controller or dock
 and choose **Check again**. From the CLI, use `tools/apex5-setup install-rules`
 on the host. Both paths use `pkexec` for administrator access when needed.
+Native packages install the privileged helper as a system-owned file.
+Checkouts and AppImages supply their own copy. Only approve operations from
+a checkout or image you trust. No separate helper installation is required
+for device access or DualSense attachment.
+
 The rule file must sort before systemd's `73-seat-late.rules` so that `TAG+="uaccess"` is
 acted on. The setup command also removes the obsolete
 `99-flydigi-apex5.rules` and reloads udev.
@@ -167,10 +173,10 @@ manual removal. Reconnect devices or reboot to clear old permissions.
 ### Updating local device rules
 
 `flydigi-ds5` now uses USB/IP, including when grip audio and masking are off.
-Stop any older relay before upgrading. If you used the old UHID command,
-add `sudo` to checkout or native package invocations. The AppImage prompts
-through Polkit. Both `flydigi-ds5` and its alias `flydigi-ds5-usbip` need
-`vhci-hcd`. Update the desktop and host helper together. A Beta 4 tray
+Stop any older relay before upgrading. Starting the relay as your user prompts through
+Polkit. Existing `sudo` commands for the checkout and native packages still
+work. Remove the retired debugging option `--stay-root` from any scripts.
+Both `flydigi-ds5` and its alias `flydigi-ds5-usbip` need `vhci-hcd`. Update the desktop and host helper together. A Beta 4 tray
 cannot list or stop relays through the updated helper.
 
 Earlier OpenFlydigi rules granted the active user access to `/dev/uhid`.
@@ -401,7 +407,8 @@ can list and stop relays using local session records. This fallback needs
 `busctl` and the session bus. Flatpak requires the helper for these actions.
 
 The GUI and CLI share one helper per user. D-Bus activates
-`openflydigi-host.service` on demand. The separate `flydigid.service` watches
+`openflydigi-host.service` on demand. The helper exits ten seconds after its
+last request finishes. The separate `flydigid.service` watches
 for games. `start` and `stop` control detection for this session. `enable` and
 `disable` set the login preference. Reinstalling preserves that preference.
 
@@ -421,10 +428,16 @@ Opening OpenFlydigi again from the applications menu brings the existing
 window to the front at its previous size, even if it was minimized or
 hidden in the tray.
 
+By default, closing the window stops game detection and all your DualSense
+sessions, including ones started from a terminal. Your login and app launch
+preferences stay unchanged. If a service cannot stop, the window stays open
+and shows the error. Finish any pending writes or authorization prompts
+before trying again.
+
 Turn on **Setup → Desktop → Keep OpenFlydigi in the system tray** to hide
-the window when you close it. Hiding keeps drafts and active relays. Click
-the icon to restore the window at its previous size. Quitting waits for
-pending writes and can take longer while a setup authorization is open.
+the window instead. Hiding preserves drafts, game detection and emulation.
+Click the icon to restore the window at its previous size. If your desktop
+has no tray, closing the window still stops everything and quits.
 
 The tray menu offers **Start game detection** or **Stop game detection** based
 on the current service state. Both actions preserve your startup preferences

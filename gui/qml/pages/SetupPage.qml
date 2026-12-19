@@ -202,6 +202,14 @@ Kirigami.ScrollablePage {
                 onToggled: App.setup.keepInTray = checked
             }
 
+            Controls.Label {
+                text: "Without the tray, closing the window stops game detection and all DualSense sessions."
+                wrapMode: Text.WordWrap
+                color: Kirigami.Theme.disabledTextColor
+                font: Kirigami.Theme.smallFont
+                Layout.maximumWidth: Kirigami.Units.gridUnit * 24
+            }
+
             RowLayout {
                 visible: !App.setup.packaged
                 Kirigami.FormData.label: "Menu entry:"

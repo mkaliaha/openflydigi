@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: MIT
 
 """Setup policy from captured facts, without probing devices or the user manager."""
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 from dataclasses import replace
 import hashlib
 from pathlib import Path
@@ -16,7 +16,16 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from flydigi import host_client
-from flydigi.host import commands, environment, install, probes, readiness, runtime, services, templates
+from flydigi.host import commands, environment, install, privilege, probes, readiness, runtime, services, templates
+
+from tools import privileged
+
+HELPER = Path(environment.ROOT) / "tools" / commands.PRIVILEGED
+
+
+def authorize(action):
+    return ["pkexec", "/usr/bin/python3", "-I", "-S", "-B", str(HELPER), action]
+
 
 BOOT = 'ATTRS{idVendor}=="ffaa", ATTRS{idProduct}=="5555", TAG+="uaccess"'
 SAMPLE = readiness.Snapshot(
@@ -146,18 +155,31 @@ class EnvironmentTests(unittest.TestCase):
         self.assertIn(f"$USER/10%/current/tools/{commands.SERVICE}'", files[environment.ACTIVATION])
 
     def test_appimage_action_and_launcher_keep_their_distinct_entry_points(self):
-        with patch.object(environment, "APPIMAGE", "/tmp/Game Pad.AppImage"), \
-                patch.object(environment, "host_python", return_value="/host/python"):
-            for action, script in commands.HOST_ACTIONS.items():
-                argv = environment.escalation_for("/checkout/tools/" + script, "arg")
-                self.assertEqual(argv[:2], ["/host/python", "-I"])
-                self.assertEqual(argv[-2:], [action, "arg"])
-            for name in ("flydigi-ds5", "flydigi-ds5-usbip"):
-                argv = environment.escalation_for("/checkout/tools/" + name, "--dump")
-                self.assertEqual(argv[-2:], ["relay", "--dump"])
-        command = templates.shell_command("/checkout", "/tmp/Game Pad.AppImage", extract=True)
-        self.assertIn("exec '/tmp/Game Pad.AppImage' --appimage-extract-and-run", command)
-        self.assertNotIn("checkout", command)
+        image = "/tmp/Game Pad.AppImage"
+        with patch.object(environment, "APPIMAGE", image):
+            self.assertEqual(environment.desktop_exec(), f"bash -lc \"exec '{image}'\"")
+            for action in ("install-rules", "remove-rules", "attach-mask"):
+                with privilege.command(action) as argv:
+                    self.assertEqual(argv[:5], authorize(action)[:5])
+                    self.assertEqual(argv[-1], action)
+                    script = Path(argv[-2])
+                    self.assertEqual(script.read_bytes(), HELPER.read_bytes())
+                    work = script.parents[1]
+                    files = {path.name for path in work.rglob("*") if path.is_file()}
+                    expected = {commands.PRIVILEGED}
+                    if action != "attach-mask":
+                        expected.add(templates.RULES_NAME)
+                    self.assertEqual(files, expected)
+                self.assertFalse(work.exists())
+
+    def test_container_crossing_precedes_authorization(self):
+        for tool, flatpak in (("host-spawn", False), ("distrobox-host-exec", False), ("flatpak-spawn", True)):
+            with patch.multiple(environment, is_container=lambda: True, is_flatpak=lambda: flatpak), \
+                    patch("shutil.which", side_effect=lambda name: name == tool):
+                prefix = [tool, "--host"] if flatpak else [tool]
+                self.assertEqual(environment.on_host("relay", "--dump"), [*prefix, "relay", "--dump"])
+                with privilege.command("install-rules") as argv:
+                    self.assertEqual(argv, [*prefix, *authorize("install-rules")])
 
 
 class PackagedRulesTests(unittest.TestCase):
@@ -180,6 +202,9 @@ class PackagedRulesTests(unittest.TestCase):
             environment, PACKAGED=True, APPIMAGE=None, is_container=lambda: False, is_flatpak=lambda: False,
             RULES_SOURCE=str(source), RULES_TARGET=str(self.local), PACKAGE_RULES=str(self.package),
             INTERMEDIATE_RULES=(str(self.other),), STALE_RULES=str(self.obsolete)))
+        stack.enter_context(patch.multiple(privileged, PACKAGED=True, LOCAL=self.local, PACKAGE=self.package,
+                                           SOURCE=source, STALE=self.obsolete, INTERMEDIATE=(self.other,)))
+        stack.enter_context(patch.object(privileged, "_in_container", return_value=False))
         self.run = stack.enter_context(patch.object(subprocess, "run", return_value=subprocess.CompletedProcess(
             [], 0, "", "")))
 
@@ -193,7 +218,7 @@ class PackagedRulesTests(unittest.TestCase):
             row = self.row()
             self.assertEqual((row.state, row.fix), (readiness.FAIL, "use-packaged-rules"))
             self.assertIn("Future changes", row.detail)
-            backup = Path(install.use_packaged_rules())
+            backup = Path(privileged.use_packaged_rules())
             self.assertEqual(backup.parent, self.local.parent)
             self.assertEqual(backup.suffix, ".bak")
             backups.add(backup)
@@ -201,7 +226,7 @@ class PackagedRulesTests(unittest.TestCase):
             self.assertEqual(self.row().state, readiness.OK)
             self.assertEqual(probes.installed_rules_path(), str(self.package))
             with self.assertRaises(RuntimeError):
-                install.use_packaged_rules()
+                privileged.use_packaged_rules()
         self.assertEqual(len(backups), 2)
         for backup in backups:
             self.assertEqual(backup.read_bytes(), self.data)
@@ -210,15 +235,16 @@ class PackagedRulesTests(unittest.TestCase):
     def test_known_prior_copy_and_recheck_after_authorization(self):
         previous = self.data + b'KERNEL=="uhid", TAG+="uaccess"\n'
         self.local.write_bytes(previous)
-        with patch.object(probes, "_BETA_RULES_SHA256", hashlib.sha256(previous).hexdigest()):
+        with patch.object(probes, "_BETA_RULES_SHA256", hashlib.sha256(previous).hexdigest()), \
+                patch.object(privileged, "BETA_SHA256", hashlib.sha256(previous).hexdigest()):
             self.assertEqual(self.row().fix, "use-packaged-rules")
             install.request_rules(capture=True, action="use-packaged-rules")
-            self.run.assert_called_once_with(["pkexec", environment.SETUP_CLI, "use-packaged-rules"],
+            self.run.assert_called_once_with(authorize("use-packaged-rules"),
                                              capture_output=True, text=True, timeout=300)
             self.local.write_bytes(previous + b"# site policy\n")
             self.assertIsNone(self.row().fix)
             with self.assertRaises(RuntimeError):
-                install.use_packaged_rules()
+                privileged.use_packaged_rules()
         self.assertEqual(self.run.call_count, 1)
         self.assertEqual(self.local.read_bytes(), previous + b"# site policy\n")
 
@@ -230,7 +256,7 @@ class PackagedRulesTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 install.request_rules(capture=True, action="use-packaged-rules")
             with self.assertRaises(RuntimeError):
-                install.use_packaged_rules()
+                privileged.use_packaged_rules()
             self.run.assert_not_called()
 
         self.local.write_bytes(self.data + b"# local note\n")
@@ -254,19 +280,19 @@ class PackagedRulesTests(unittest.TestCase):
 
     def test_source_and_appimage_cannot_switch(self):
         for image in (None, "/tmp/test.AppImage"):
-            with patch.multiple(environment, PACKAGED=False, APPIMAGE=image):
+            with patch.multiple(environment, PACKAGED=False, APPIMAGE=image), patch.object(privileged, "PACKAGED", False):
                 self.assertIsNone(probes.rules().override)
                 with self.assertRaises(RuntimeError):
                     install.request_rules(capture=True, action="use-packaged-rules")
                 with self.assertRaises(RuntimeError):
-                    install.use_packaged_rules()
+                    privileged.use_packaged_rules()
         self.run.assert_not_called()
         self.assertTrue(self.local.exists())
 
     def test_reload_failure_or_shadowing_restores_local_copy(self):
         self.run.return_value = subprocess.CompletedProcess([], 1, "", "reload failed")
         with self.assertRaisesRegex(RuntimeError, "reload failed"):
-            install.use_packaged_rules()
+            privileged.use_packaged_rules()
         self.assertEqual(self.local.read_bytes(), self.data)
 
         def shadow(*args, **kwargs):
@@ -275,7 +301,7 @@ class PackagedRulesTests(unittest.TestCase):
 
         self.run.side_effect = shadow
         with self.assertRaisesRegex(RuntimeError, "did not take effect"):
-            install.use_packaged_rules()
+            privileged.use_packaged_rules()
         self.assertEqual(self.local.read_bytes(), self.data)
         self.assertEqual(self.package.read_bytes(), self.data)
 
@@ -287,7 +313,7 @@ class PackagedRulesTests(unittest.TestCase):
             return move(path, backup)
 
         with patch.object(Path, "replace", edit_then_move), self.assertRaisesRegex(RuntimeError, "changed"):
-            install.use_packaged_rules()
+            privileged.use_packaged_rules()
         self.assertEqual(self.local.read_text(), "# edited during the switch")
         self.assertIsNone(self.row().fix)
 
@@ -298,7 +324,7 @@ class PackagedRulesTests(unittest.TestCase):
 
         self.run.side_effect = replace_during_reload
         with self.assertRaisesRegex(RuntimeError, "Could not restore") as error:
-            install.use_packaged_rules()
+            privileged.use_packaged_rules()
         self.assertEqual(self.local.read_text(), "# new override")
         backup, = self.local.parent.glob("*.bak")
         self.assertIn(str(backup), str(error.exception))
@@ -335,6 +361,9 @@ class InstallTests(unittest.TestCase):
             INTERMEDIATE_RULES=(), PACKAGE_RULES=str(self.root / "vendor.rules"), is_container=lambda: False,
             is_flatpak=lambda: False, host_python=lambda: "/usr/bin/python3", container_name=lambda: None,
         ))
+        stack.enter_context(patch.multiple(privileged, PACKAGED=False, LOCAL=self.rules,
+                                           STALE=Path(environment.STALE_RULES), PACKAGE=Path(environment.PACKAGE_RULES)))
+        stack.enter_context(patch.object(privileged, "_in_container", return_value=False))
         self.ctl = stack.enter_context(patch.object(services, "systemctl"))
         self.reload = stack.enter_context(patch.object(services, "reload_activation"))
         self.info = stack.enter_context(patch.object(host_client, "info"))
@@ -428,10 +457,10 @@ class InstallTests(unittest.TestCase):
 
     def test_packaged_setup_refuses_source_changes_before_any_host_call(self):
         actions = (install.install_unit, install.remove_unit, install.install_desktop,
-                   install.remove_desktop, install.install_rules, install.remove_rules,
+                   install.remove_desktop, privileged.install_rules, privileged.remove_rules,
                    lambda: install.request_rules(capture=True),
                    lambda: install.request_rules(capture=True, action="remove-rules"))
-        with patch.object(environment, "PACKAGED", True):
+        with patch.object(environment, "PACKAGED", True), patch.object(privileged, "PACKAGED", True):
             for action in actions:
                 with self.subTest(action=action), self.assertRaisesRegex(RuntimeError, "package manager"):
                     action()
@@ -441,7 +470,7 @@ class InstallTests(unittest.TestCase):
         self.ctl.assert_not_called()
 
     def test_authorization_keeps_terminal_prompts_visible_and_captures_gui_output(self):
-        with patch.object(environment, "escalation", return_value=["test", "install-rules"]):
+        with patch.object(privilege, "command", return_value=nullcontext(["test", "install-rules"])):
             install.request_rules(capture=False)
             self.run.assert_called_once_with(["test", "install-rules"], capture_output=False, text=True, timeout=None)
             install.request_rules(capture=True)
@@ -452,6 +481,7 @@ class InstallTests(unittest.TestCase):
         package = Path(environment.PACKAGE_RULES)
         self.rules.parent.mkdir()
         self.run.return_value = subprocess.CompletedProcess([], 0, "", "")
+        (self.source / "tools" / commands.PRIVILEGED).write_bytes(HELPER.read_bytes())
         for image in (None, "/tmp/test.AppImage"):
             with self.subTest(image=image), patch.object(environment, "APPIMAGE", image):
                 if image:
@@ -461,15 +491,15 @@ class InstallTests(unittest.TestCase):
                 self.assertEqual((row.state, row.fix, row.removal_path), (readiness.OK, None, str(self.rules)))
                 install.request_rules(capture=True, action="remove-rules")
                 argv = self.run.call_args.args[0]
-                if image:
-                    self.assertEqual(argv, ["/usr/bin/python3", "-I", str(self.source / "host-action.py"),
-                                            "setup", "remove-rules"])
-                else:
-                    self.assertEqual(argv, ["pkexec", environment.SETUP_CLI, "remove-rules"])
+                self.assertEqual(argv[:5], authorize("remove-rules")[:5])
+                self.assertEqual(Path(argv[-2]).name, commands.PRIVILEGED)
+                self.assertEqual(argv[-1], "remove-rules")
+                self.assertEqual(Path(argv[-2]).exists(), not image)
                 self.run.reset_mock()
-                self.assertEqual(install.remove_rules(), str(self.rules))
+                self.assertEqual(privileged.remove_rules(), str(self.rules))
                 self.run.assert_called_once_with(("udevadm", "control", "--reload"),
-                                                 capture_output=True, text=True, timeout=60)
+                                                 capture_output=True, text=True, timeout=60, env=privileged.SYSTEM_ENV,
+                                                 stdin=subprocess.DEVNULL)
                 self.assertEqual(list(self.rules.parent.iterdir()), [])
                 current = probes.rules()
                 self.assertFalse(current.removable)
@@ -478,19 +508,20 @@ class InstallTests(unittest.TestCase):
                     self.assertEqual(current.path, str(package))
                     self.assertEqual(package.read_bytes(), data)
                 with self.assertRaises(RuntimeError):
-                    install.remove_rules()
+                    privileged.remove_rules()
 
     def test_older_local_copy_offers_refresh_and_optional_removal(self):
         previous = b"old rules\n"
         self.rules.parent.mkdir()
         self.rules.write_bytes(previous)
-        with patch.object(probes, "_BETA_RULES_SHA256", hashlib.sha256(previous).hexdigest()):
+        with patch.object(probes, "_BETA_RULES_SHA256", hashlib.sha256(previous).hexdigest()), \
+                patch.object(privileged, "BETA_SHA256", hashlib.sha256(previous).hexdigest()):
             row = checklist(rules=probes.rules())["rules"]
             self.assertEqual((row.state, row.fix, row.removal_path),
                              (readiness.FAIL, "install-rules", str(self.rules)))
             self.run.return_value = subprocess.CompletedProcess([], 1, "", "reload failed")
             with self.assertRaisesRegex(RuntimeError, "reload failed"):
-                install.remove_rules()
+                privileged.remove_rules()
             self.assertEqual(self.rules.read_bytes(), previous)
             self.assertEqual(list(self.rules.parent.iterdir()), [self.rules])
 
@@ -500,7 +531,7 @@ class InstallTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 install.request_rules(capture=True, action="remove-rules")
             with self.assertRaises(RuntimeError):
-                install.remove_rules()
+                privileged.remove_rules()
 
         self.rules.parent.mkdir()
         refused()
@@ -518,19 +549,36 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(self.rules.read_bytes(), data + b"# site policy\n")
         self.run.assert_not_called()
 
+    def test_changed_rules_source_cannot_supply_installation_or_removal_data(self):
+        self.rules.parent.mkdir()
+        data = Path(environment.RULES_SOURCE).read_bytes() + b"# site policy\n"
+        self.rules.write_bytes(data)
+        source = self.root / "other.rules"
+        source.write_bytes(data)
+        with patch.object(privileged, "SOURCE", source):
+            for operation in (privileged.install_rules, privileged.remove_rules):
+                with self.assertRaisesRegex(RuntimeError, "bundled"):
+                    operation()
+            source.unlink()
+            source.symlink_to(environment.RULES_SOURCE)
+            with self.assertRaises(OSError):
+                privileged.install_rules()
+        self.assertEqual(self.rules.read_bytes(), data)
+        self.run.assert_not_called()
+
     def test_launcher_and_rule_changes_stay_in_requested_locations(self):
         self.run.return_value = subprocess.CompletedProcess([], 0, "", "")
         self.assertEqual(install.install_desktop(), str(self.desktop))
         self.assertTrue(probes.desktop_installed())
         install.remove_desktop()
         self.assertFalse(self.desktop.exists())
-        self.assertEqual(install.install_rules(), str(self.rules))
+        self.assertEqual(privileged.install_rules(), str(self.rules))
         self.assertEqual(self.rules.read_bytes(), Path(environment.RULES_SOURCE).read_bytes())
         self.assertEqual([call.args[0] for call in self.run.call_args_list[-2:]],
                          [("udevadm", "control", "--reload"), ("udevadm", "trigger")])
         self.run.return_value = subprocess.CompletedProcess([], 1, "", "reload failed")
         with self.assertRaisesRegex(RuntimeError, "reload failed"):
-            install.install_rules()
+            privileged.install_rules()
 
 
 if __name__ == "__main__":

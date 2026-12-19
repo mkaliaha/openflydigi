@@ -1973,13 +1973,8 @@ def make_dsmode(state, start=None):
     actually call. `state` is kept by reference: mutate it to make the system
     change under the model, which is the whole thing being tested.
 
-    **`stop` is stood in for whether a test asks for a stop or not.** The real
-    one takes no pids and means every relay it can find in the process table --
-    it is written that way because the relay outlives the app, so the switch
-    cannot go by what this process happens to have started. Left unreplaced,
-    one `setRunning(False)` down here reaches out of the test and takes down the
-    virtual DualSense somebody is playing a game through. It did, and the only
-    trace was a graceful `[ds5] stopping` in the relay's log.
+    Always replace `host_client.stop_relay`. The real call can stop a player's
+    active DualSense session, even if another frontend started it.
     """
     ds_backend.state = lambda device=None, **_: dict(state)
     ds_backend.latest_status = lambda **_: {"out": 7, "iso_urbs": 99,

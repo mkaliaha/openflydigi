@@ -20,9 +20,8 @@ def watch_window():
         try:
             from gui.main import QML_DIR, app_singleton
 
-            mounted = os.path.ismount(os.environ["APPDIR"])
-            assert mounted == ("APPIMAGE_TEST_EXTRACT" not in os.environ)
-            mode = "mounted" if mounted else "extracted"
+            appdir = Path(os.environ["APPDIR"])
+            assert appdir.is_mount()
             window = next(w for w in QApplication.topLevelWindows() if w.isVisible() and qmlEngine(w))
             engine = qmlEngine(window)
             pages = sorted((Path(QML_DIR) / "pages").glob("*.qml"))
@@ -36,7 +35,12 @@ def watch_window():
 
             result = Path(os.environ["APPIMAGE_TEST_RESULT"])
             if "APPIMAGE_TEST_SETUP" not in os.environ:
-                result.write_text(f"{mode} desktop passed\n")
+                from flydigi import dsmode
+                # Exercise the desktop's actual subprocess path while its mount is live.
+                relay = dsmode.start(log=None, extra=("--help",))
+                assert Path(relay.args[0]) == appdir / "usr/libexec/openflydigi/tools/flydigi-ds5"
+                assert relay.wait(timeout=30) == 0
+                result.write_text("mounted desktop passed\n")
                 QApplication.quit()
                 return
             setup = app_singleton(engine).setup

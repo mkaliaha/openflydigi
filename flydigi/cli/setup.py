@@ -11,10 +11,9 @@ checklist:
     tools/apex5-setup
 
 Changing udev rules requires administrator access through pkexec on the host.
-See flydigi.host.environment.escalation_for for container launch options.
+See flydigi.host.environment.on_host for container launch options.
 """
 import argparse
-import os
 
 from .common import Effect, register, resolve, run
 from flydigi import host_client
@@ -44,18 +43,8 @@ def show(args):
 
 
 def change_rules(args):
-    if os.geteuid() != 0:
-        return install.request_rules(capture=False, action=args.cmd,
-                                     announce=lambda cmd: print(f"escalating: {cmd}", flush=True)).returncode
-    if args.cmd == "remove-rules":
-        print(f"Removed {install.remove_rules()} and reloaded udev. "
-              "Reconnect your devices or reboot to clear old permissions.")
-    elif args.cmd == "use-packaged-rules":
-        print(f"Using packaged rules. Saved the local copy as {install.use_packaged_rules()}. "
-              "Reconnect your devices. Reboot to clear any access left over from the old rules.")
-    else:
-        print(f"installed {install.install_rules()}")
-    return 0
+    return install.request_rules(capture=False, action=args.cmd,
+                                 announce=lambda cmd: print(f"escalating: {cmd}", flush=True)).returncode
 
 
 def command(argv, context):

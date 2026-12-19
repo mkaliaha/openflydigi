@@ -15,6 +15,25 @@ library when available. The AppImage bundles them and runs USB/IP host
 actions with the host interpreter. Distribution recipes continue to
 declare distribution-specific package names.
 
+## Privileged operations
+
+The same package includes `tools/privileged.py` as a private file under
+`/usr/libexec/openflydigi`. The [user service](architecture.md#host-helper-api)
+exposes no privileged operations. Source users run the
+script from the checkout. The AppImage desktop runs each relay directly
+from its existing FUSE mount using host Python. Quitting stops the relays
+before the mount goes away. For authentication the app stages only
+`privileged.py` and, for Setup, the fixed rule file in a temporary directory
+accessible to host Python.
+
+Native packages provide system-owned code and rules. A checkout and the
+temporary AppImage copy are user-controlled. Approving a portable action
+requires trusting that copy, including the code available while the prompt
+is open. The script checks the exact bundled rule data before use. Update
+`CURRENT_SHA256` when changing the shipped rules and review the list of
+previously shipped copies accepted for migration or removal. The digest
+cannot authenticate a user-writable script that contains it.
+
 Run `ci/run-suite stage` after changing the command inventory. See
 [architecture checks](testing.md#architecture-checks) for the distinction
 between a simulated AppDir launch and the installed desktop checks.
@@ -155,6 +174,10 @@ requires no hosted package repository. [Release and upgrade instructions](../gui
 
 ## AppImage
 
+We support FUSE-mounted launches only. The upstream loader's extraction
+options remain available but unsupported. Direct users without FUSE to
+[the source checkout](../guides/from-source.md#get-the-checkout).
+
 On x86_64 Linux with Git and rootless Podman, build from the selected commit
 and test the resulting file on Arch Linux. Keep one AppImage in the output directory.
 
@@ -184,8 +207,8 @@ downloaded from Actions may need its executable bit restored. [Source and relink
 The test uses Podman to boot a disposable Arch VM in QEMU. KVM is optional.
 The guest receives the image on a read-only disk and has its own home, kernel,
 systemd, D-Bus and a Polkit rule that authorizes the test user inside this VM.
-It exercises normal FUSE launch, extract-and-run,
-a real Qt window on Xvfb, every QML settings page and the Setup actions for
+It exercises a FUSE launch, the relay script in the same mount, a real
+Qt window on Xvfb, every QML settings page and the Setup actions for
 the menu entry, device rules and host helper. It opens the installed launcher
 after the first window exits, checks D-Bus activation and game detection,
 and runs the voice renderer from the persistent helper installation.

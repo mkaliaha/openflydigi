@@ -2,6 +2,10 @@
 # SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
 # SPDX-License-Identifier: MIT
 set -eu
+if [ "$(/usr/bin/id -u)" = 0 ]; then
+    echo "Run the AppImage as your desktop user. It requests permission when needed." >&2
+    exit 1
+fi
 appdir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 export APPDIR="$appdir"
 root="$appdir/usr/libexec/openflydigi"
@@ -34,7 +38,7 @@ case "$mode" in
         case " $* " in
             *' --help '*|*' -h '*) exec "$python" -s "$root/tools/$file" "$@" ;;
         esac
-        exec /usr/bin/python3 -I "$root/host-action.py" relay "$@" ;;
+        exec /usr/bin/python3 -IB "$root/tools/$file" "$@" ;;
     python) exec "$python" -s "$root/tools/$file" "$@" ;;
 esac
 echo "Unknown OpenFlydigi command: $command (see --help)" >&2

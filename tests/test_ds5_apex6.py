@@ -5,6 +5,7 @@
 
 """Apex 6 USB feedback integration without hardware, root or vendor files."""
 from collections import deque
+from contextlib import nullcontext
 from pathlib import Path
 import errno
 import math
@@ -1332,25 +1333,24 @@ class WiringTests(unittest.TestCase):
                 self.assertEqual(main(argv), 2)
                 attach.assert_not_called()
 
-    def test_runtime_startup_failure_detaches_and_drops_privilege_before_open(self):
+    def test_runtime_startup_failure_detaches_user_stream(self):
         calls = []
         args = SimpleNamespace(device="uid:" + "ab" * 16, motors=True, gain=1,
                                crossover=haptics.USB_CROSSOVER_HZ, gate=haptics.GATE, curve=haptics.CURVE,
                                no_motion=True, gyro_scale=1.0, accel_scale=None,
-                               stay_root=False, verify=False, desktop_log=False)
+                               verify=False, desktop_log=False)
         server = Mock(failed=None)
-        server.attach.side_effect = lambda **_: calls.append("attach") or 0
+        server.attach.side_effect = lambda *args: calls.append("attach")
         server.start.side_effect = lambda: calls.append("serve")
         pad = Mock()
         pad.open.side_effect = lambda: calls.append("open") or (False, "missing input")
         with patch.object(bridge.dsmode.ds5_session, "claim"), \
                 patch.object(bridge.usbip, "Server", return_value=server), \
-                patch.object(bridge.usbip, "module_loaded", return_value=True), \
-                patch.object(bridge.dsmode, "drop_privileges", side_effect=lambda: calls.append("drop") or 1000), \
+                patch.object(bridge.dsmode.privilege, "attachment", return_value=nullcontext(("stream", 1, None))), \
                 patch.object(bridge, "InputLink", return_value=pad):
             with self.assertRaisesRegex(RuntimeError, "missing input"):
                 bridge.run(args, lambda _: None)
-        self.assertEqual(calls, ["attach", "drop", "serve", "open"])
+        self.assertEqual(calls, ["attach", "serve", "open"])
         server.detach.assert_called_once()
         pad.close.assert_called_once_with(restore=False)
         server.start.assert_called_once()
@@ -1438,12 +1438,12 @@ class WiringTests(unittest.TestCase):
         args = SimpleNamespace(device="uid:" + ctrl.uid, motors=True, gain=1,
                                crossover=haptics.USB_CROSSOVER_HZ, gate=haptics.GATE, curve=haptics.CURVE,
                                no_motion=False, gyro_scale=1.0, accel_scale=None,
-                               stay_root=True, verify=False, desktop_log=False)
+                               verify=False, desktop_log=False)
         with patch.object(bridge.dsmode.ds5_session, "claim"), \
                 patch.object(bridge, "Feedback", return_value=feedback), \
                 patch.object(bridge, "InputLink", return_value=pad), \
                 patch.object(bridge.usbip, "Server", return_value=server) as server_factory, \
-                patch.object(bridge.usbip, "module_loaded", return_value=True), \
+                patch.object(bridge.dsmode.privilege, "attachment", return_value=nullcontext(("stream", 1, None))), \
                 patch.object(bridge.select, "select", side_effect=select_step), \
                 patch.object(bridge.time, "monotonic", clock):
             bridge.run(args, lambda _: None)
@@ -1470,7 +1470,7 @@ class WiringTests(unittest.TestCase):
         self.assertFalse(any(cmd == 0x53 and payload[2] == 4 for cmd, payload in ctrl.history))
         self.assertEqual(ctrl.runtime, original)
         self.assertIsNone(ctrl._grip_session)
-        server.attach.assert_called_once_with(serve=False)
+        server.attach.assert_called_once_with("stream", 1)
         server.detach.assert_called_once()
 
 

@@ -39,8 +39,11 @@ def stage(dest, *, renderer_source=None):
     for name in (*inventory.SCRIPTS, inventory.SERVICE):
         shutil.copyfile(SOURCE / "tools" / name, tree / "tools" / name)
         (tree / "tools" / name).chmod(0o755)
+    shutil.copyfile(SOURCE / "tools" / inventory.PRIVILEGED, tree / "tools" / inventory.PRIVILEGED)
     for command in inventory.COMMANDS:
-        write(commands / command.installed, f'#!/bin/sh\nexec /usr/bin/python3 {runtime}/tools/{command.script} "$@"\n', 0o755)
+        flags = "-I -S -B " if command.script in inventory.ISOLATED else ""
+        write(commands / command.installed,
+              f'#!/bin/sh\nexec /usr/bin/python3 {flags}{runtime}/tools/{command.script} "$@"\n', 0o755)
     write(dest / templates.PACKAGE_LAUNCHER.lstrip("/"),
           f'#!/bin/sh\ncd {runtime} || exit 1\nexec /usr/bin/python3 -m gui "$@"\n', 0o755)
     renderer = Path("bin") / inventory.RENDERER

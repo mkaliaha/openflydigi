@@ -80,7 +80,6 @@ class Intent(str, Enum):
     GPA6_RESTORE = "gpa6-restore"
     FACTORY_RESET = "factory-reset"
     CLOSE = "close"
-    TRAY = "tray"
 
 
 @dataclass(frozen=True)
@@ -127,7 +126,7 @@ class Draft:
     def losses(self, intent: Intent) -> Losses:
         if intent == Intent.GPA6_WRITE:
             return Losses(False, False, False)
-        leaving = intent in (Intent.PAD, Intent.CLOSE, Intent.TRAY)
+        leaving = intent in (Intent.PAD, Intent.CLOSE)
         lighting = (leaving or intent in (Intent.RELOAD, Intent.SLOT, Intent.RESET_ALL, Intent.FACTORY_RESET) or
                     (intent == Intent.RESET and self.factory_lighting))
         return Losses(

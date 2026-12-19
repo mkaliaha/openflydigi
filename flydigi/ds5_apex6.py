@@ -626,6 +626,8 @@ class Feedback:
             self.log(f"Apex 6 motion recovery unavailable: {exc}")
 
     def step(self):
+        if self.mask:
+            self.mask.check()
         with self.lock:
             connected, epoch, input_path = self.connected, self.epoch, self.input_path
         try:

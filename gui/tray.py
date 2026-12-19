@@ -112,7 +112,7 @@ class DesktopTray(QObject):
         self._detection.setEnabled(False)
         self._end_relays = self.menu.addSeparator()
         self._quit = self.menu.addAction("Stop everything and quit", self._request_quit)
-        app.trayQuitConfirmed.connect(self._quit_confirmed)
+        app.quitConfirmed.connect(self._quit_confirmed)
         self._relays = {}
         self._unavailable = QAction("DualSense sessions unavailable", self.menu)
         self.menu.insertAction(self._end_relays, self._unavailable)
@@ -143,11 +143,15 @@ class DesktopTray(QObject):
             states = self.window.windowStates()
             if states != Qt.WindowState.WindowMinimized:
                 self._restore_state = states & ~Qt.WindowState.WindowMinimized
-        if (event.type() == QEvent.Type.Close and not self._quitting and
-                self.icon.isVisible() and self.icon.isSystemTrayAvailable()):
+        if event.type() == QEvent.Type.Close and not self._quitting:
+            # Keep the window alive until the same shutdown as the menu's
+            # "Stop everything and quit" has finished and been verified.
             event.ignore()
-            self.window.finishNumberEdit()
-            self.window.hide()
+            if self.icon.isVisible() and self.icon.isSystemTrayAvailable():
+                self.window.finishNumberEdit()
+                self.window.hide()
+            else:
+                self._request_quit()
             return True
         return False
 
@@ -237,11 +241,11 @@ class DesktopTray(QObject):
     def _request_quit(self):
         if self._busy:
             return
-        self.app.navigation.requestTrayQuit(self.show_window)
+        self.app.navigation.requestQuit(self.show_window)
 
     @Slot(int)
     def _quit_confirmed(self, revision):
-        if not self._busy and self.app.navigation.trayReviewValid(revision):
+        if not self._busy and self.app.navigation.quitReviewValid(revision):
             self._quit_revision = revision
             self._run_action("quit")
 
@@ -281,7 +285,7 @@ class DesktopTray(QObject):
         if target == "quit" and not error:
             # Stopping background services can take long enough for a new
             # draft to arrive, including the result of a macro recording.
-            if not self.app.navigation.trayReviewValid(self._quit_revision):
+            if not self.app.navigation.quitReviewValid(self._quit_revision):
                 self._request_quit()
                 return
             self._quitting = True

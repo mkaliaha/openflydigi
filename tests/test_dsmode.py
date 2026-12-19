@@ -248,18 +248,17 @@ def main():
                          "--fusion-triggers" not in dsmode.relay_argv(device=apex, route=ds5_session.APEX6) and
                          "--fusion-triggers" in dsmode.relay_argv(device=apex, route=ds5_session.APEX6, fusion_triggers=True)))
     full = dsmode.start_argv()
-    results.append(check("the app escalates rather than assuming root",
-                         "pkexec" in full, str(full)))
-    results.append(check("escalation wraps the relay, not apex5-setup",
-                         dsmode.RELAY in full))
-
-    # -- privileges ---------------------------------------------------------
-    #
-    # The one thing assertable without being root: it must not claim to have
-    # dropped anything when there was nothing to drop.
-    if os.geteuid() != 0:
-        results.append(check("dropping privileges is a no-op for a plain user",
-                             dsmode.drop_privileges() is None))
+    results.append(check("the app starts the user relay before authentication",
+                         "pkexec" not in full and dsmode.RELAY in full, str(full)))
+    mounted = "/tmp/.mount_Game Pad/usr/libexec/openflydigi/tools/flydigi-ds5"
+    with patch.object(dsmode, "RELAY", mounted), patch.multiple(
+            dsmode.environment, APPIMAGE="/home/user/Game Pad.AppImage",
+            is_container=lambda: False, is_flatpak=lambda: False):
+        for device, route in ((selected, ds5_session.LEGACY), (apex, ds5_session.APEX6)):
+            args = dsmode.start_argv(device=device, route=route, hide_physical=True)
+            results.append(check("AppImage starts the selected relay directly from the desktop mount",
+                                 args[0] == mounted and args == dsmode.relay_argv(
+                                     device=device, route=route, hide_physical=True), str(args)))
 
     # -- finding and stopping a running relay -------------------------------
     #

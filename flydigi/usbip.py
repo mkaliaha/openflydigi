@@ -29,14 +29,13 @@ OP_REQ_IMPORT negotiation the usbip tool would have done is skipped entirely and
 the conversation starts in the transfer phase. That is the whole protocol here:
 USBIP_CMD_SUBMIT in, USBIP_RET_SUBMIT out.
 
-Root is required for the sysfs write.
+The separate host helper performs the privileged sysfs write.
 """
 
 import errno
 import os
 import socket
 import struct
-import subprocess
 import threading
 
 from .runtime.relay_workers import RelayWorker
@@ -149,40 +148,6 @@ def module_installed(name, release=None, root=None):
     return False
 
 
-def load_module():
-    """modprobe vhci-hcd. Needs root; returns whether it is loaded afterwards."""
-    if module_loaded():
-        return True
-    try:
-        subprocess.run(("modprobe", MODULE), capture_output=True, timeout=30)
-    except (OSError, subprocess.TimeoutExpired):
-        return False
-    return module_loaded()
-
-
-def free_port(speed=SPEED_HIGH):
-    """Return the number of a free vhci port of the right speed.
-
-    The status table's `sta` column is the port state; 4 is VDEV_ST_NULL, i.e.
-    nothing attached. High- and super-speed ports are separate ranges, and
-    attaching a high-speed device to a super-speed port does not work.
-    """
-    want = "ss" if speed > SPEED_HIGH else "hs"
-    try:
-        with open(f"{VHCI_SYSFS}/status") as handle:
-            rows = handle.read().splitlines()
-    except FileNotFoundError:
-        raise UsbIpError(
-            "vhci-hcd is not loaded -- try: sudo modprobe vhci-hcd"
-        ) from None
-
-    for row in rows[1:]:
-        fields = row.split()
-        if len(fields) >= 4 and fields[0] == want and fields[2] == "004":
-            return int(fields[1])
-    raise UsbIpError(f"no free {want} port in {VHCI_SYSFS}/status")
-
-
 class Device:
     """What a USB device has to answer. Subclass and override.
 
@@ -220,12 +185,11 @@ class Device:
 class Server:
     """Serves one Device to the local kernel over a socketpair."""
 
-    def __init__(self, device, devid=None):
+    def __init__(self, device):
         self.device = device
-        self.devid = devid
+        self.devid = None
         self.port = None
         self._sock = None
-        self._kernel_fd = None
         self._send_lock = threading.Lock()
         self._parked = {}  # seqnum -> (ep, length)
         self._parked_lock = threading.Lock()
@@ -233,50 +197,11 @@ class Server:
 
     # -- attach / detach ----------------------------------------------------
 
-    def attach(self, port=None, serve=True):
-        """Hand the kernel one end of a socketpair. This is the privileged part.
-
-        `serve=False` returns before the transfer thread starts, so a caller
-        that means to drop privileges can do it in a single-threaded process --
-        glibc's setuid applies to every thread, but doing it while one is
-        already reading URBs is a race nobody needs to reason about. Call
-        `start()` afterwards.
-        """
-        if os.geteuid() != 0:
-            raise UsbIpError("attaching to vhci needs root")
-
-        ours, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
-        try:
-            # The kernel arbitrates the port. If another relay gets there
-            # first, reread the table and try the next free high-speed port.
-            contested = set()
-            while True:
-                selected = free_port(self.device.speed) if port is None else port
-                devid = self.devid if self.devid is not None else 0x00010002 + selected
-                line = f"{selected} {theirs.fileno()} {devid} {self.device.speed}"
-                try:
-                    with open(f"{VHCI_SYSFS}/attach", "w") as handle:
-                        handle.write(line)
-                except OSError as exc:
-                    if port is None and exc.errno == errno.EBUSY and selected not in contested:
-                        contested.add(selected)
-                        continue
-                    raise UsbIpError(f"attach failed ({line!r}): {exc}") from None
-                self.port, self.devid = selected, devid
-                self._sock, self._kernel_fd = ours, theirs
-                break
-        except BaseException:
-            ours.close()
-            theirs.close()
-            raise
-
-        if serve:
-            try:
-                self.start()
-            except BaseException:
-                self.detach()
-                raise
-        return self.port
+    def attach(self, stream, port):
+        """Adopt the user endpoint of one already attached high-speed device."""
+        self._sock = stream
+        self.port = port
+        self.devid = 0x00010002 + port
 
     def start(self):
         """Begin answering URBs. Needs no privilege -- the socket is already ours."""
@@ -298,21 +223,10 @@ class Server:
             self._close_sockets()
 
     def _close_sockets(self):
-        for sock in (self._sock, self._kernel_fd):
-            if sock is not None:
-                try:
-                    sock.close()
-                except OSError:
-                    pass
-        self._sock = self._kernel_fd = None
+        if self._sock is not None:
+            self._sock.close()
+            self._sock = None
         self.port = None
-
-    def __enter__(self):
-        self.attach()
-        return self
-
-    def __exit__(self, *_):
-        self.detach()
 
     # -- the transfer loop --------------------------------------------------
 

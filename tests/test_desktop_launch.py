@@ -35,9 +35,9 @@ class DesktopLaunch(unittest.TestCase):
 
         def exercise():
             qt = QApplication.instance()
+            root = next(w for w in qt.topLevelWindows() if w.objectName() == "mainWindow")
+            tray = root.findChild(gui_main.DesktopTray)
             try:
-                root = next(w for w in qt.topLevelWindows() if w.objectName() == "mainWindow")
-                tray = root.findChild(gui_main.DesktopTray)
                 worker = tray.app.thread
                 self.assertFalse(tray.icon.isVisible())
                 self.assertTrue(root.isVisible())
@@ -75,16 +75,27 @@ class DesktopLaunch(unittest.TestCase):
                     self.assertIn("menu-activation", tokens)
                     self.assertNotIn("XDG_ACTIVATION_TOKEN", os.environ)
                     self.assertEqual(focus.call_count, 5)
-            finally:
-                QTimer.singleShot(0, qt.quit)
+                tray.app.setup.keepInTray = False
+                QTimer.singleShot(0, root.close)
+                timeout = QTimer()
+                timeout.setSingleShot(True)
+                timeout.timeout.connect(lambda: qt.exit(1))
+                timeout.start(5000)
                 result = run()
-            return result
+                self.assertIsNone(tray.app.thread)
+                return result
+            finally:
+                if tray.app.thread is not None:
+                    tray.shutdown()
+                    tray.app.shutdown()
 
         with (patch.object(QApplication, "exec", staticmethod(exercise)),
               patch.object(QSystemTrayIcon, "isSystemTrayAvailable", return_value=True),
               patch.object(host_client, "detection", return_value=(False, False)),
+              patch.object(host_client, "set_detection", return_value=False) as stop,
               patch.object(host_client, "sessions", return_value={})):
             self.assertEqual(gui_main.main(), 0)
+            stop.assert_called_once_with(False)
         self.assertFalse(list(self.runtime.glob("*.sock")))
 
     def test_launch_recovers_after_a_crash(self):

@@ -15,6 +15,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from flydigi import pad_mask
+from tools import privileged
 
 
 class MaskTests(unittest.TestCase):
@@ -33,11 +34,12 @@ class MaskTests(unittest.TestCase):
 
     def serve(self, apply):
         client, server = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
-        patched = patch.object(pad_mask, '_mask', side_effect=apply)
+        client.settimeout(3)
+        patched = patch.object(privileged, '_mask', side_effect=apply)
         patched.start()
         self.addCleanup(patched.stop)
         self.addCleanup(server.close)
-        worker = threading.Thread(target=pad_mask._serve, args=(server,), daemon=True)
+        worker = threading.Thread(target=privileged._serve, args=(server,), daemon=True)
         worker.start()
         self.addCleanup(worker.join, 2)
         self.addCleanup(client.close)
@@ -47,7 +49,7 @@ class MaskTests(unittest.TestCase):
     def restrict_source(source, held):
         fd = os.dup(source)
         held.callback(os.close, fd)
-        pad_mask._restrict(fd, held)
+        privileged._restrict(fd, held)
 
     def test_disconnect_rebind_and_relay_death_restore_only_selected_inode(self):
         mask, helper = self.serve(self.restrict_source)
@@ -74,9 +76,25 @@ class MaskTests(unittest.TestCase):
         self.assertFalse(mask.active)
         self.assertEqual(self.modes(), (0o600, 0o600))
 
+    def test_unexpected_peer_exit_is_detected_before_reconnect(self):
+        client, helper = socket.socketpair(type=socket.SOCK_SEQPACKET)
+        with client, helper:
+            mask = pad_mask.PhysicalMask(client, lambda _: None)
+            helper.close()
+            with self.assertRaisesRegex(RuntimeError, "helper exited"):
+                mask.check()
+
+    def test_duplicate_hide_and_truncated_requests_restore_before_failure(self):
+        mask, _ = self.serve(self.restrict_source)
+        mask.hide(self.fd)
+        for command in (b"hide", b"hide" + bytes(32)):
+            socket.send_fds(mask.channel, [command], [self.fd])
+            self.assertIn(b"mask request", mask.channel.recv(1024))
+            self.assertEqual(self.modes(), (0o600, 0o600))
+
     def test_helper_refuses_an_unrelated_open_file(self):
         with self.assertRaisesRegex(ValueError, 'open gamepad device'):
-            pad_mask._source(self.fd)
+            privileged._source(self.fd)
 
 
 if __name__ == '__main__':

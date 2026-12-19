@@ -30,7 +30,7 @@ class Navigation(QObject):
         self._controllers = controllers
         self._select_device = select_device
         self._number = 0
-        self._review = self._tray = None
+        self._review = self._quit = None
         self._selection = self._selected()
         self._window_active = False
         for owner in controllers:
@@ -134,7 +134,7 @@ class Navigation(QObject):
         app = self.app
         if intent in (Intent.SLOT, Intent.RELOAD) and app.devices.currentIsDock:
             return "Select the controller first."
-        if intent in (Intent.CLOSE, Intent.TRAY) and app.screen.busy:
+        if intent == Intent.CLOSE and app.screen.busy:
             return "Wait for the screen upload to finish before quitting."
         if app.library.restoring:
             return "Wait for the profile restore to finish."
@@ -279,17 +279,13 @@ class Navigation(QObject):
     def warning(self):
         return self._review.draft.losses(self._review.intent).message if self._review else ""
 
-    @Slot(int, result=bool)
-    def confirmClose(self, number):
-        return bool(self._review and self._review.intent == Intent.CLOSE and self._consume(number))
-
     def _consume(self, number):
         if not self._valid(number):
             return False
         review, self._review = self._review, None
         self.reviewChanged.emit()
         # Qt can synchronously change the draft, connection or write gates,
-        # or prepare and dismiss a new review. Recheck even for close/tray.
+        # or prepare and dismiss a new review. Recheck even for quit.
         if not self._eligible(review):
             self._cancel_restore(review)
             return False
@@ -375,23 +371,25 @@ class Navigation(QObject):
             return
         self._select_device(row, configure)
 
-    def requestTrayQuit(self, show_window):
-        number = self._prepare(Intent.TRAY)
+    def requestQuit(self, show_window):
+        number = self._prepare(Intent.CLOSE)
         if not number:
             show_window()
         elif self.requiresConfirmation:
             show_window()
-            self.app.confirmTrayQuitRequested.emit()
+            self.app.confirmQuitRequested.emit()
         else:
-            self.confirmTrayQuit(number)
+            self.confirmClose(number)
 
-    @Slot(int)
-    def confirmTrayQuit(self, number):
+    @Slot(int, result=bool)
+    def confirmClose(self, number):
         review = self._review
-        if review and review.intent == Intent.TRAY and self._consume(number):
-            self._tray = review
-            self.app.trayQuitConfirmed.emit(review.draft.revision)
+        if not review or review.intent != Intent.CLOSE or not self._consume(number):
+            return False
+        self._quit = review
+        self.app.quitConfirmed.emit(review.draft.revision)
+        return True
 
-    def trayReviewValid(self, revision):
-        return bool(self._tray and self._tray.draft.revision == revision
-                    and self._tray.draft == self._draft() and not self._blocked(Intent.TRAY))
+    def quitReviewValid(self, revision):
+        return bool(self._quit and self._quit.draft.revision == revision
+                    and self._quit.draft == self._draft() and not self._blocked(Intent.CLOSE))

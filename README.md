@@ -50,7 +50,7 @@ without checking the model. See [validation results and known limits](PROGRESS.m
 ## Quick start
 
 Choose your native package below, use the [AppImage](#appimage) on a recent
-x86_64 desktop, or [start from source](#from-source) to test an exact commit.
+x86_64 desktop with FUSE, or [start from source](#from-source).
 
 ### Fedora 45 KDE
 
@@ -96,6 +96,9 @@ install the newer file the same way. [Package setup](docs/guides/setup.md#debian
 [Build and test locally with Podman](docs/development/distribution.md#debian-and-ubuntu)
 
 ### AppImage
+
+OpenFlydigi supports AppImage launches through FUSE. If your system cannot
+mount AppImages, [run from a source checkout](docs/guides/from-source.md#get-the-checkout).
 
 Download the x86_64 AppImage from [GitHub Releases](https://github.com/mkaliaha/openflydigi/releases)
 and save it somewhere permanent, such as

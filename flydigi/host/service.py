@@ -10,6 +10,9 @@ from gi.repository import Gio, GLib
 from flydigi import ds5_session, dsmode, host_client as api
 from . import environment, services, templates
 
+# Longer than the tray's five-second refresh. D-Bus starts us on demand.
+IDLE_MS = 10_000
+
 XML = f"""
 <node>
   <interface name="{api.NAME}">
@@ -87,10 +90,25 @@ def main():
     bus = Gio.bus_get_sync(Gio.BusType.SESSION)
     loop = GLib.MainLoop()
     with ThreadPoolExecutor(max_workers=4) as workers:
+        # Only the main loop changes the timer and the number of outstanding
+        # calls. A slow stop or a queued request still needs its reply.
+        pending = 0
+
+        def finished():
+            nonlocal pending, timer
+            pending -= 1
+            if not pending:
+                timer = GLib.timeout_add(IDLE_MS, loop.quit)
+
         def dispatch(conn, sender, path, interface, method, params, invocation):
+            nonlocal pending
+            if not pending:
+                GLib.source_remove(timer)
+            pending += 1
             # A relay may take five seconds to restore its controller. Keep
             # discovery responsive to other frontends during that wait.
-            workers.submit(respond, invocation, method, params.unpack())
+            call = workers.submit(respond, invocation, method, params.unpack())
+            call.add_done_callback(lambda _: GLib.idle_add(finished))
 
         node = Gio.DBusNodeInfo.new_for_xml(XML)
         for interface in node.interfaces:
@@ -102,4 +120,5 @@ def main():
                                Gio.DBusCallFlags.NONE, 3000, None)
         if result.unpack() != (1,):
             sys.exit("Another OpenFlydigi host helper already owns the session bus name.")
+        timer = GLib.timeout_add(IDLE_MS, loop.quit)
         loop.run()

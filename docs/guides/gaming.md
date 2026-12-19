@@ -215,7 +215,9 @@ update before allowing the route to write effects.
 Enable masking when you want a game to see a single DualSense for each Apex
 you emulate. The setting defaults to off and is remembered per controller UUID.
 A checkout can run the relay without installing the [host helper](setup.md#host-helper).
-Masking uses a separate privileged helper started by the relay.
+One authorization covers attachment and optional masking. Without masking
+the privileged helper exits after attachment. With masking it stays available
+to restore the pad and handle reconnects until that relay stops.
 
 1. Select the physical pad in **Devices**. On Apex 5, turn off **Let other
    software take the pad over** on the Controller page. On Apex 6 and Apex 6
@@ -233,9 +235,11 @@ Masking uses a separate privileged helper started by the relay.
    when a process opens the controller.
 
 Other physical controllers stay available. Each virtual DualSense created
-from the app gets its own inputs, feedback and USB audio device. Closing the app
-window leaves emulation running. To restore access to one physical pad,
-select it and turn off **Present as a DualSense**.
+from the app gets its own inputs, feedback and USB audio device. To keep
+emulation running during a game, leave the window open, minimize it or
+enable **Keep OpenFlydigi in the system tray** before closing it. Quitting
+stops all sessions. To restore access to just one physical pad, select it
+and turn off **Present as a DualSense**.
 
 For terminal use, get the pad's `uid:…` selector from
 `tools/flydigi-devices list` and use the masked command for its model below.
@@ -244,7 +248,9 @@ game. Ctrl-C stops that relay and restores the pad.
 
 Both `flydigi-ds5` and its alias `flydigi-ds5-usbip` use USB/IP. The host
 needs `vhci-hcd` and administrator access for the initial attachment.
-For the AppImage, replace `sudo tools/flydigi-ds5` in the examples with
+You can run the checkout and installed commands as your user and approve
+the Polkit prompt, or keep using `sudo` as shown below. Both paths run the
+relay as your user. For the AppImage, replace `sudo tools/flydigi-ds5` in the examples with
 `~/Applications/OpenFlydigi.AppImage flydigi-ds5` and approve the Polkit prompt.
 See [updating local device rules](setup.md#updating-local-device-rules) when upgrading.
 

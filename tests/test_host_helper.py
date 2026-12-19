@@ -27,13 +27,18 @@ BOX = None
 FIRST, SECOND = "uid:" + "12" * 13, "uid:" + "34" * 16
 
 
-def serve(directory):
+def serve(directory, *, short_idle=False):
     import runpy
+    if short_idle:
+        from flydigi.host import service
+        service.IDLE_MS = 500
     ds5_session._directory = lambda: directory
     state = {"is-active": "inactive", "is-enabled": "disabled"}
 
     def systemctl(command, service):
         assert service == templates.SERVICE
+        if short_idle and command == "is-active":
+            time.sleep(0.75)
         if command in state:
             return 0, state[command]
         if command in ("start", "stop"):
@@ -86,6 +91,27 @@ class HostHelperTests(unittest.TestCase):
         self.addCleanup(finish)
         return p
 
+    def wait_for_helper(self, service):
+        deadline = time.monotonic() + 5
+        while True:
+            try:
+                host_client.info()
+                return
+            except host_client.MissingHelper:
+                if service:
+                    self.assertIsNone(service.poll())
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(.025)
+
+    def test_idle_helper_finishes_the_request_before_exiting(self):
+        service = self.process(sys.executable, __file__, "serve", self.directory, "short-idle")
+        self.wait_for_helper(service)
+        self.assertEqual(host_client.detection(), [False, False])
+        self.assertEqual(host_client.sessions(), {})
+        self.assertEqual(service.wait(timeout=3), 0)
+        with self.assertRaises(host_client.MissingHelper):
+            host_client.info()
+
     def test_two_clients_share_the_helper(self):
         with self.assertRaises(host_client.MissingHelper):
             host_client.info()
@@ -100,16 +126,7 @@ class HostHelperTests(unittest.TestCase):
                             env=self.env, capture_output=True, timeout=15)
         else:
             service = self.process(sys.executable, __file__, "serve", self.directory)
-        deadline = time.monotonic() + 5
-        while True:
-            try:
-                host_client.info()
-                break
-            except host_client.MissingHelper:
-                if service:
-                    self.assertIsNone(service.poll())
-                self.assertLess(time.monotonic(), deadline)
-                time.sleep(.025)
+        self.wait_for_helper(service)
         duplicate = subprocess.run([sys.executable, ROOT / "tools/openflydigi-host"],
                                    capture_output=True, text=True, timeout=5)
         self.assertNotEqual(duplicate.returncode, 0)
@@ -261,7 +278,7 @@ class HostHelperTests(unittest.TestCase):
 
 if __name__ == "__main__":
     if sys.argv[1:2] == ["serve"]:
-        serve(Path(sys.argv[2]))
+        serve(Path(sys.argv[2]), short_idle="short-idle" in sys.argv)
     elif sys.argv[1:2] == ["claim"]:
         claim(Path(sys.argv[2]), sys.argv[3])
     else:

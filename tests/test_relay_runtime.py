@@ -288,14 +288,13 @@ class WorkerTests(unittest.TestCase):
                     events.append("unlock")
 
             args = SimpleNamespace(device="uid:" + "13" * 13, motors=False, desktop_log=False,
-                                   hide_physical=True, stay_root=False)
+                                   hide_physical=True)
             server, mask = Mock(), Mock()
             server.detach.side_effect = lambda: events.append("detach")
             server.start.side_effect = RuntimeError("start") if fail else None
             mask.restore.side_effect = lambda: events.append("restore")
-            with patch.object(dsmode.usbip, "module_loaded", return_value=True), \
-                    patch.object(dsmode.pad_mask, "mask_session", return_value=nullcontext(mask)), \
-                    patch.object(dsmode, "drop_privileges"), \
+            with patch.object(dsmode.privilege, "attachment", return_value=nullcontext((Mock(), 0, Mock()))), \
+                    patch.object(dsmode.pad_mask, "PhysicalMask", return_value=mask), \
                     patch.object(dsmode.ds5_session, "claim", claim):
                 with self.assertRaisesRegex(RuntimeError, "start" if fail else "body"):
                     with dsmode.attached(server, args, lambda _: None):

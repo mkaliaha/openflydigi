@@ -34,7 +34,6 @@ PACKAGE_RULES = os.path.join("/usr/lib/udev/rules.d", templates.RULES_NAME)
 INTERMEDIATE_RULES = tuple(os.path.join(base, "udev/rules.d", templates.RULES_NAME)
                            for base in ("/run", "/usr/local/lib"))
 STALE_RULES = os.path.join("/etc/udev/rules.d", "99-flydigi-apex5.rules")
-SETUP_CLI = os.path.join(ROOT, "tools", commands.SETUP)
 HELPER_UPDATE = ("Install the latest OpenFlydigi package." if PACKAGED else
                  f"Reinstall the host helper from Setup or run tools/{commands.SETUP} install-unit.")
 
@@ -105,43 +104,15 @@ def container_name() -> str | None:
     return None
 
 
-def escalation(*args: str) -> list[str]:
-    """argv that runs `apex5-setup <args>` as root, from wherever we are.
-
-    Flatpak's --host spawn needs the Development portal permission, which is a
-    hole worth avoiding; the app should prefer showing this command to running
-    it when `is_flatpak()`.
-    """
-    return escalation_for(SETUP_CLI, *args)
-
-
-def escalation_for(program: str, *args: str) -> list[str]:
-    """The same, for any program in this checkout.
-
-    Split out for DualSense mode, whose privileged part is the relay itself
-    rather than a setup step: it attaches to vhci as root and then drops back to
-    the invoking user for the rest of its life. Routing that through
-    `apex5-setup` would only add a process between the app and the thing it has
-    to signal to stop.
-    """
-    if APPIMAGE:
-        script = os.path.basename(program)
-        if script in commands.RELAYS:
-            script = commands.RELAY
-        action = {name: key for key, name in commands.HOST_ACTIONS.items()}[script]
-        return [host_python(), "-I", os.path.join(ROOT, "host-action.py"), action, *args]
-    cmd = ["pkexec", program, *args]
+def on_host(*cmd: str) -> list[str]:
+    """Cross the container boundary before creating the relay's private sockets."""
     if is_flatpak() and shutil.which("flatpak-spawn"):
         return ["flatpak-spawn", "--host", *cmd]
     if is_container():
-        # Either will do; neither is guaranteed to be installed, and a plain
-        # pkexec from in here fails with a bare "no polkit agent" that says
-        # nothing about the real reason. The caller reports the manual
-        # commands when the escalation cannot run at all.
         for helper in ("host-spawn", "distrobox-host-exec"):
             if shutil.which(helper):
                 return [helper, *cmd]
-    return cmd
+    return list(cmd)
 
 
 def enter_command(box: str) -> str:
@@ -158,8 +129,7 @@ def enter_command(box: str) -> str:
 
 
 def shell_command() -> str:
-    extract = bool(APPIMAGE and _appdir and os.environ.get("APPIMAGE") and not os.path.ismount(_appdir))
-    return templates.shell_command(ROOT, APPIMAGE, extract=extract)
+    return templates.shell_command(ROOT, APPIMAGE)
 
 
 def desktop_exec() -> str:

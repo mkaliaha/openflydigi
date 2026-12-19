@@ -9,12 +9,9 @@ a DualSense and any DS5-aware game gets it, including games Flydigi has never
 heard of. `flydigi.dsmode` owns everything factual here -- the command line, the
 module, what counts as running -- so this page and the CLI cannot disagree.
 
-**The relay is not this window's child in any meaningful sense.** It is a device
-the system now has, so closing the settings window does not take it away from a
-running game, and the app can be started again to find DS mode already on. That
-is why the state is read back from the pad’s session record on a timer rather than
-remembered, and why nothing here holds a thread that lives as long as the relay:
-its output goes to a file, which needs no reader alive to keep it from filling.
+The relay can also start from a terminal. Read the pad's session record
+to track it, including after the window returns from the tray. DesktopTray
+stops all active relays before quitting, even if this page was never opened.
 
 Starting is a `fork`+`exec` and returns at once -- the polkit dialog blocks the
 *relay*, not us -- so only stopping needs a thread, because it waits for the
@@ -143,7 +140,7 @@ class DsModeModel(QObject):
         """Whether this kernel has vhci-hcd at all.
 
         Apart from `moduleLoaded` on purpose: not loaded is not a problem, since
-        the relay loads it as root at the moment DS mode is switched on. No
+        the privileged helper loads it when DS mode is switched on. No
         module in the kernel is a problem, and a different sentence.
         """
         return bool(self._state.get("available"))
@@ -448,7 +445,6 @@ class DsModeModel(QObject):
         """For shutdown: dropping a running QThread is a qFatal.
 
         Only the stop thread can be running here, and it finishes on its own.
-        The relay is deliberately left alone -- see the module docstring.
         """
         try:
             # Through the property, so anything bound to `polling` is told. The

@@ -35,7 +35,7 @@ class Relays(QObject):
         self._attached = True
 
     def shutdown(self):
-        # The relay can outlive the window. Join only the model's own queries.
+        # DesktopTray handles all sessions before quit, including unselected pads.
         self._attached = False
         for model in self._models.values():
             model.wait()
