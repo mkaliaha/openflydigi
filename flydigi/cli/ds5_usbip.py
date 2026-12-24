@@ -73,6 +73,9 @@ def command(argv, context):
                     help="analyse the haptic stream and report peaks per channel")
     ap.add_argument("--motors", action="store_true",
                     help="drive the controller's grip motors from the haptic stream")
+    ap.add_argument("--adjustable-triggers", action="store_true",
+                    help="use OpenFlydigi adjustable triggers on Apex 5 (experimental). "
+                         "The default is Flydigi Space Station.")
     ap.add_argument("--fusion-triggers", action="store_true",
                     help="use shared Fusion vibration on Apex 6/6 Pro. Default independent Mode 4 "
                          "uses raw travel. Without raw input, active "
@@ -98,6 +101,8 @@ def execute(args, ap, controller_args):
         ap.error("--replace requires --attach and a controller PID")
     if args.attach and (not ds5_session.full_selector(args.device) or args.hide_physical):
         ap.error("--attach requires a full --device uid: selector and uses the existing mask")
+    if args.adjustable_triggers and args.experimental_apex6:
+        ap.error("--adjustable-triggers is only available on Apex 5")
     if args.fusion_triggers and not args.experimental_apex6:
         ap.error("--fusion-triggers requires --experimental-apex6")
     if args.hide_physical and not args.device:
@@ -121,7 +126,8 @@ def execute(args, ap, controller_args):
     route = ds5_session.APEX6 if native else ds5_session.LEGACY
     with interrupt_on_stop():
         if args.attach:
-            route.validate(args.device, fusion_triggers=args.fusion_triggers)
+            route.validate(args.device, fusion_triggers=args.fusion_triggers,
+                           adjustable_triggers=args.adjustable_triggers)
             try:
                 return attach(args, route)
             except KeyboardInterrupt:
@@ -161,15 +167,18 @@ def attach(args, route):
         dsmode.stop_controller(selector, args.replace)
     with relay_client.connect(selector, meter=args.haptics) as client, ds5_session.controller(
             selector, route=route, motors=args.motors, fusion_triggers=args.fusion_triggers,
-            restartable=args.desktop_log) as publish:
+            adjustable_triggers=args.adjustable_triggers, restartable=args.desktop_log) as publish:
         if client.nodes is None:
             log("games: set " + dsmode.ignore_devices(route))
         meter = controller_relay.Haptics() if args.haptics else None
         if args.experimental_apex6:
             from flydigi import ds5_apex6
             return ds5_apex6.run(args, log, meter, client, publish)
+        from flydigi.runtime.adjustable_triggers import adjustable
         from flydigi.runtime.legacy_feedback import space_station
-        return legacy_relay.run(args, log, meter, client, publish, renderer=space_station)
+        log(f"Apex 5 trigger renderer: {ds5_session.apex5_renderer_name(args.adjustable_triggers)}")
+        return legacy_relay.run(args, log, meter, client, publish,
+                                renderer=adjustable if args.adjustable_triggers else space_station)
 
 
 def main(argv=None, context=None) -> int:

@@ -13,6 +13,7 @@ import QtTest
 import OpenFlydigi
 
 import "../../gui/qml/pages"
+import "../../gui/qml/components"
 
 TestCase {
     id: suite
@@ -23,6 +24,51 @@ TestCase {
     visible: true
 
     property var page: null
+
+    Component {
+        id: tuningComponent
+        TriggerTuningCard { width: 760; tuning: TriggerTuningModel {} }
+    }
+
+    function test_tune_adjustable_effects() {
+        let card = createTemporaryObject(tuningComponent, suite);
+        verify(card);
+        let model = card.tuning;
+        tryCompare(model, "ready", true);
+        let combo = findChild(card, "dsTuningEffect");
+        compare(combo.model.length, 11);
+        compare(combo.model[combo.currentIndex], "Weapon (0x25)");
+        let gap = findChild(card, "dsTuning_rearm_gap");
+        verify(gap.visible && gap.enabled);
+        compare(gap.value, 5);
+        let toggle = findChild(card, "dsTuningRelease");
+        toggle.moved(false);
+        compare(gap.enabled, false);
+        toggle.moved(true);
+        gap.moved(9);
+        compare(gap.value, 9);
+        combo.activated(combo.model.indexOf("Vibration (0x26)"));
+        compare(toggle.visible, false);
+        findChild(card, "dsTuning_frequency_percent").moved(135);
+        findChild(card, "dsTuningSave").clicked();
+        tryCompare(model, "ready", true);
+        compare(model.dirty, false);
+        findChild(card, "dsTuningReset").clicked();
+        compare(card.draft.frequency_percent, 100);
+        combo.activated(combo.model.indexOf("Weapon (0x25)"));
+        compare(card.draft.rearm_gap, 9);
+        findChild(card, "dsTuningResetAll").clicked();
+        compare(card.draft.rearm_gap, 5);
+        findChild(card, "dsTuningReload").clicked();
+        tryCompare(model, "ready", true);
+        compare(card.draft.rearm_gap, 9);
+        combo.activated(combo.model.indexOf("Vibration (0x26)"));
+        compare(card.draft.frequency_percent, 135);
+        model.reset(true);
+        model.save();
+        tryCompare(model, "ready", true);
+        compare(model.error, "");
+    }
 
     Component {
         id: pageComponent
@@ -137,6 +183,14 @@ TestCase {
     }
 
     function test_feedback_switches_follow_the_selected_relay() {
+        let renderer = findChild(page, "dsAdjustableTriggersToggle");
+        compare(renderer.visible, App.dsmode.supportsAdjustable);
+        compare(renderer.enabled, renderer.visible && App.dsmode.canConfigure && !App.dsmode.busy);
+        compare(renderer.checked, App.dsmode.adjustableTriggers);
+        verify(renderer.text.includes("OpenFlydigi adjustable triggers"));
+        verify(renderer.description.includes("Flydigi’s Space Station"));
+        compare(findChild(page, "dsTriggerTuning").visible,
+                App.dsmode.supportsAdjustable && App.dsmode.adjustableTriggers);
         let motors = findChild(page, "dsMotorsToggle");
         verify(motors, "no haptic-audio switch");
         compare(motors.enabled, App.dsmode.canConfigure && !App.dsmode.busy);

@@ -35,6 +35,7 @@ class Capability(Enum):
     REPLAY_TRIGGERS = auto()
     EXCLUSIVE_HANDLE = auto()
     FUSION_TRIGGERS = auto()
+    ADJUSTABLE_TRIGGERS = auto()
     PLAYBACK = auto()
     STEREO_WAVEFORMS = auto()
 
@@ -51,17 +52,20 @@ class RelayRoute:
     def accepts(self, selector):
         return full_selector(selector, driver=self.driver)
 
-    def validate(self, selector, *, fusion_triggers):
+    def validate(self, selector, *, fusion_triggers, adjustable_triggers=False):
         if selector is None and Capability.AUTO_SELECT not in self.capabilities:
             raise ValueError("The experimental Apex 6 relay needs a selected controller")
         if selector is not None and not self.accepts(selector):
             raise ValueError("Choose an identified controller for this DualSense relay")
         if fusion_triggers and Capability.FUSION_TRIGGERS not in self.capabilities:
             raise ValueError("Shared Fusion triggers require the Apex 6 relay")
+        if adjustable_triggers and Capability.ADJUSTABLE_TRIGGERS not in self.capabilities:
+            raise ValueError("OpenFlydigi adjustable triggers require an Apex 5 controller")
 
 
 LEGACY = RelayRoute(Driver.LEGACY, "k5", ("0x37d7/0x2501",), (),
-                    frozenset({Capability.AUTO_SELECT, Capability.STANDARD_INPUT, Capability.REPLAY_TRIGGERS}))
+                    frozenset({Capability.AUTO_SELECT, Capability.STANDARD_INPUT, Capability.REPLAY_TRIGGERS,
+                               Capability.ADJUSTABLE_TRIGGERS}))
 APEX6 = RelayRoute(Driver.APEX6, "k6", (*LEGACY.products, "0x37d7/0x2502"), ("--experimental-apex6",),
                    frozenset({Capability.EXPERIMENTAL, Capability.EXCLUSIVE_HANDLE, Capability.FUSION_TRIGGERS,
                               Capability.PLAYBACK, Capability.STEREO_WAVEFORMS}))
@@ -246,11 +250,13 @@ def claim(selector, *, route=LEGACY, logged=False, hide_physical=False, playback
 
 
 @contextlib.contextmanager
-def controller(selector, *, route, motors=False, fusion_triggers=False, restartable=False):
+def controller(selector, *, route, motors=False, fusion_triggers=False, adjustable_triggers=False, restartable=False):
     """Report the attached client's fixed settings for its lifetime."""
-    route.validate(selector, fusion_triggers=fusion_triggers)
+    route.validate(selector, fusion_triggers=fusion_triggers, adjustable_triggers=adjustable_triggers)
     with _publication(selector, ".client", motors=motors, fusion_triggers=fusion_triggers,
                       restartable=restartable) as publish:
+        if Capability.ADJUSTABLE_TRIGGERS in route.capabilities:
+            publish.info["adjustable_triggers"] = adjustable_triggers
         publish()
         yield publish
 
@@ -279,7 +285,7 @@ def current(selector):
     if record.get("client_pid"):
         client = _owner(selector, ".client")
         if client.get("pid") == record["client_pid"]:
-            fields = ("motors", "fusion_triggers", "restartable", "pad", "stats")
+            fields = ("motors", "fusion_triggers", "adjustable_triggers", "restartable", "pad", "stats")
             record.update({k: client[k] for k in fields if k in client})
     return record
 
@@ -297,6 +303,10 @@ def playback_sessions():
 PUBLIC_FLAGS = ("usb", "native", "logged", "hide_physical", "masked", "motors", "fusion_triggers", "restartable")
 
 
+def apex5_renderer_name(adjustable: bool) -> str:
+    return "OpenFlydigi adjustable triggers (experimental)" if adjustable else "Flydigi Space Station"
+
+
 def public_status(record: dict) -> dict:
     """Version 1 relay status for both local readers and D-Bus.
 
@@ -306,6 +316,7 @@ def public_status(record: dict) -> dict:
     controller_error = record.get("controller_error") if record.get("client_pid") == 0 else None
     return {
         **{key: bool(record.get(key)) for key in PUBLIC_FLAGS},
+        **({"adjustable_triggers": bool(record["adjustable_triggers"])} if "adjustable_triggers" in record else {}),
         "pid": record["pid"],
         "stats": {key: value for key, value in record.get("stats", {}).items()
                   if type(value) is int and 0 <= value < 2**64},

@@ -245,12 +245,15 @@ xHaptics, the page shows diagnostics and leaves playback under its control.
 Starting another session or editing a controller profile requires a fresh,
 eligible target.
 
-The DualSense page stages changes to grip audio and, on Apex 6 and Pro,
-trigger mode. **Apply** replaces the bundled desktop controller client for
+The DualSense page stages changes to grip audio and the trigger renderer.
+Apex 5 offers adjustable triggers and Apex 6 and Pro offer shared Fusion.
+**Apply** replaces the bundled desktop controller client for
 the selected UUID and PID. Input pauses briefly while the USB device and
 physical mask stay active. An external client manages its own settings.
 Physical pad status and report counters come from the attached client's
-session record. Replacing the client clears the counters until its first
+session record. On Apex 5, **Apply** saves [per-effect settings](../docs/guides/gaming.md#fine-tune-apex-5-triggers)
+before replacing the controller client. A failed save or a different client
+PID cancels the restart. Replacing the client clears the counters until its first
 update. If the controller fails to launch, the desktop points to the log
 or terminal and shows how to attach another client. See the
 [offscreen session tests](../tests/test_apex6_xhaptics_gui.py).

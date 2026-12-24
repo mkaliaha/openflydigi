@@ -945,11 +945,16 @@ sys.exit(ds5_usbip.main())
             with log.open("a") as out:
                 first = subprocess.Popen(host(dsmode.RELAY, "--attach", "--device", self.selector, "--desktop-log"),
                                          stdout=out, stderr=subprocess.STDOUT)
-            self.assertFalse(running(first)["motors"])
+            original = running(first)
+            self.assertFalse(original["motors"])
+            self.assertFalse(original["adjustable_triggers"])
             before = self.transfer(1, EP_HID_IN)
             second = dsmode.restart_controller(self.selector, first.pid, ds5_session.LEGACY,
-                                               motors=True, fusion_triggers=False)
-            self.assertTrue(running(second)["motors"])
+                                               motors=True, fusion_triggers=False, adjustable_triggers=True)
+            applied = running(second)
+            self.assertTrue(applied["motors"])
+            self.assertTrue(applied["adjustable_triggers"])
+            self.assertEqual(original["pid"], applied["pid"])
             self.assertEqual(first.wait(timeout=2), 0)
             self.assertEqual(self.transfer(2, EP_HID_IN)[7], (before[7] + 1) & 255)
             self.mask.restore.assert_not_called()
@@ -1146,7 +1151,8 @@ class TransportTests(unittest.TestCase):
     def setUp(self):
         self.args = SimpleNamespace(quiet=True, dump=False, no_motion=True, haptics=False, motors=False,
                                     gain=1.0, gate=0, crossover=120, curve=1.0,
-                                    experimental_apex6=False, verify=False, replace=None, desktop_log=False)
+                                    experimental_apex6=False, verify=False, replace=None, desktop_log=False,
+                                    adjustable_triggers=False)
         self.pad = Mock(motion_on=False, lock=threading.RLock(), generation=1, broken=False, nodes=None)
         self.pad.open.return_value = (True, None)
         self.pad.poll.return_value = False
@@ -1174,6 +1180,21 @@ class TransportTests(unittest.TestCase):
                 patch.object(RelayWorker, "start") as start, patch.object(ds5_usbip, "log"):
             yield client, start, lambda: ds5_usbip.attach(self.args, route)
         self.pad.close.assert_called_once()
+
+    def test_apex5_client_selects_the_renderer_before_receiving_game_output(self):
+        from flydigi.storage import trigger_tuning
+        for enabled, strength in ((False, 10), (True, 96)):
+            self.args.adjustable_triggers = enabled
+            with self.bundled_client(ds5_session.LEGACY) as (client, _, run), \
+                    patch.object(controller_relay, "serve"), \
+                    patch.object(trigger_tuning, "load", return_value=trigger_tuning.DEFAULTS) as read:
+                run()
+                self.assertEqual(read.call_count, int(enabled))
+                inbox = client.receive.call_args.args[0]
+                inbox.on_output(output(left=bytes.fromhex("21 ff 03 49 92 24 09")))
+                self.assertEqual(inbox.take_due(False)[0].params[1], strength)
+                inbox.on_output(output(left=(5,), flags=0))
+                self.assertEqual(len(inbox.take_due(False)), 0 if enabled else 1)
 
     def test_failed_connection_prevents_both_physical_opens(self):
         for route in (ds5_session.LEGACY, ds5_session.APEX6):

@@ -19,6 +19,7 @@ from PySide6.QtGui import QWindow
 from PySide6.QtTest import QTest
 from flydigi import ds5_session, dsmode, games, gpa6, mock
 from flydigi import xhaptics_desktop as desktop, xhaptics_games, xhaptics_profiles as profiles
+from flydigi.storage import trigger_tuning
 from gui.models.xhaptics import edit
 
 shell.QQuickStyle.setStyle("org.kde.desktop")
@@ -561,6 +562,9 @@ class PageTests(ProfileFixture):
         apply = self.control("dsApply")
         motors = self.control("dsMotorsToggle")
         fusion = self.control("dsFusionTriggersToggle")
+        adjustable = self.control("dsAdjustableTriggersToggle")
+        tuning = self.control("dsTriggerTuning")
+        self.assertFalse(adjustable.property("visible") or tuning.property("visible"))
         mask = self.control("dsHidePhysicalToggle")
         self.assertFalse(motors.property("enabled"))  # An older relay still offers Stop.
         self.assertFalse(fusion.property("enabled"))
@@ -581,6 +585,8 @@ class PageTests(ProfileFixture):
         self.app.dsmode.refresh()
         self.until(lambda: "status 1" in self.control("dsFeedbackLocked").property("text"))
         feedback.update(restartable=True, client_pid=42, motors=False, fusion_triggers=False)
+        if route is ds5_session.LEGACY:
+            feedback["adjustable_triggers"] = False
         self.app.dsmode.refresh()
         self.until(lambda: motors.property("enabled"))
         self.assertFalse(self.control("dsFeedbackLocked").property("visible"))
@@ -588,21 +594,52 @@ class PageTests(ProfileFixture):
         self.assertTrue(apply.property("visible"))
         self.assertFalse(apply.property("enabled"))
         self.assertEqual(fusion.property("visible"), route is ds5_session.APEX6)
-        motors.click()
+        self.assertEqual(adjustable.property("visible"), route is ds5_session.LEGACY)
+        self.addCleanup(self.app.dsmode._settings.remove, self.app.dsmode._trigger_key)
         if route is ds5_session.APEX6:
             fusion.click()
-            self.addCleanup(self.app.dsmode._settings.remove, self.app.dsmode._fusion_key)
+            options = dict(fusion_triggers=True)
+        else:
+            adjustable.click()
+            self.assertTrue(tuning.property("visible") and apply.property("enabled"))
+            adjustable.click()
+            self.assertFalse(tuning.property("visible") or apply.property("enabled"))
+            adjustable.click()
+            options = dict(adjustable_triggers=True)
+            editor = self.app.dsmode.triggerTuning
+            self.until(lambda: editor.ready)
+            self.assertFalse(self.control("dsTuningSave").property("visible"))
+            editor.edit("rearm_gap", 12)
+        motors.click()
         restart.assert_not_called()
         self.assertTrue(apply.property("enabled"))
         restart.return_value.poll.return_value = None
         apply.click()
-        restart.assert_called_once_with(selector, 42, route, motors=True, fusion_triggers=route is ds5_session.APEX6)
+        self.until(lambda: restart.called)
+        restart.assert_called_once_with(selector, 42, route, motors=True, **options)
+        if route is ds5_session.LEGACY:
+            self.assertEqual(trigger_tuning.load()[0x25].rearm_gap, 12)
         self.assertFalse(motors.property("enabled") or apply.property("enabled"))
-        feedback.update(client_pid=43, motors=True, fusion_triggers=route is ds5_session.APEX6)
+        feedback.update(client_pid=43, motors=True, **options)
         self.app.dsmode.refresh()
         self.until(lambda: not self.app.dsmode.busy)
         self.assertTrue(motors.property("checked"))
+        self.assertEqual(tuning.property("visible"), route is ds5_session.LEGACY)
+        self.assertTrue(self.app.dsmode._settings.value(self.app.dsmode._trigger_key, False, type=bool))
         self.assertFalse(apply.property("enabled"))
+        if route is ds5_session.LEGACY:
+            # Tuning alone uses the same Apply action and the new client's PID.
+            restart.reset_mock()
+            editor.reset(True)
+            self.assertTrue(apply.property("enabled"))
+            apply.click()
+            self.until(lambda: restart.called)
+            self.assertEqual(trigger_tuning.load(), trigger_tuning.DEFAULTS)
+            restart.assert_called_once_with(selector, 43, route, motors=True, **options)
+            feedback.update(client_pid=44)
+            self.app.dsmode.refresh()
+            self.until(lambda: not self.app.dsmode.busy)
+            self.assertFalse(apply.property("enabled"))
         self.assertFalse(mask.property("enabled"))
         self.assertTrue(mask.property("checked") and self.app.dsmode.physicalHidden)
 

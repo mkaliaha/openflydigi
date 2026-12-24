@@ -42,9 +42,16 @@ class LegacyInput(controller_relay.PadInput):
 
     def __init__(self, pad, args, feedback: LegacyWriter):
         super().__init__(pad, args, feedback)
+        positions = getattr(feedback.inbox, "positions", None)
+        if positions:
+            # A release and repull can share one evdev read. USB still
+            # samples only the final state on its common input deadline.
+            pad.on_frame = lambda reader: positions(*relay.trigger_axes(reader))
         self._next_info = 0.0
         if pad.reader is not None:
             relay.build_state(pad.reader, self.state)
+            if positions:
+                positions(self.state.l2, self.state.r2)
 
     def poll(self):
         if not self.pad.poll():

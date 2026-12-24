@@ -81,6 +81,18 @@ def sessions():
     else:
         records = {uid: {key: variant["data"] for key, variant in fields.items()}
                    for uid, fields in relays.items()}
+        # An installed v1 helper may know only the proxy. Use the attached
+        # client's settings only when the locked local record matches it.
+        if not environment.is_flatpak():
+            for uid, record in records.items():
+                if ("adjustable_triggers" in record or not record.get("usb")
+                        or record.get("native") or not ds5_session.LEGACY.accepts(uid)):
+                    continue
+                local = ds5_session.current(uid)
+                if (local.get("pid") == record.get("pid") and local.get("client_pid")
+                        and record.get("client_pid", local["client_pid"]) == local["client_pid"]
+                        and "adjustable_triggers" in local):
+                    records[uid] = local
     return {uid: ds5_session.public_status(record) for uid, record in records.items()}
 
 

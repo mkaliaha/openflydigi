@@ -179,14 +179,19 @@ def translate(effect, left_motor=0):
     return SIDE_ID[effect.side], mode, params
 
 
+def trigger_axes(reader):
+    """The same normalized trigger positions for feedback and virtual input."""
+    return (int(reader.axis(evdev.ABS_Z, 0.0, 1.0, 0.0) * 255),
+            int(reader.axis(evdev.ABS_RZ, 0.0, 1.0, 0.0) * 255))
+
+
 def build_state(reader, state, select_is_touchpad=True):
     """Fold current evdev state into a DualSense input state."""
     state.lx = int(reader.axis(evdev.ABS_X, 0, 255, 128))
     state.ly = int(reader.axis(evdev.ABS_Y, 0, 255, 128))
     state.rx = int(reader.axis(evdev.ABS_RX, 0, 255, 128))
     state.ry = int(reader.axis(evdev.ABS_RY, 0, 255, 128))
-    state.l2 = int(reader.axis(evdev.ABS_Z, 0.0, 1.0, 0.0) * 255)
-    state.r2 = int(reader.axis(evdev.ABS_RZ, 0.0, 1.0, 0.0) * 255)
+    state.l2, state.r2 = trigger_axes(reader)
 
     hat_x = reader.axes.get(evdev.ABS_HAT0X, 0)
     hat_y = reader.axes.get(evdev.ABS_HAT0Y, 0)
@@ -301,6 +306,7 @@ class PadLink:
         self.usb_root = None
         self.path = None
         self.reader = None
+        self.on_frame = None
         self.ctrl = None
         self._motion_reader = None
         self.name = None
@@ -380,6 +386,10 @@ class PadLink:
                         return False, str(exc)
                     if self.uid and self.identified:
                         self.identified(self.entry)
+                    # Publish the resynced axes before the writer can see
+                    # this generation and replay effects on a held trigger.
+                    if self.on_frame:
+                        self.on_frame(reader)
                     self.reader, self.name = reader, name
                     pending.pop_all()
                 self.generation += 1
@@ -500,6 +510,8 @@ class PadLink:
         reader = self.reader
         if reader is None:
             return False
+        if on_frame is None:
+            on_frame = self.on_frame
         try:
             return reader.read(on_frame=on_frame) if on_frame else reader.read()
         except OSError:

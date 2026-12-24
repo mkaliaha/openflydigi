@@ -4,18 +4,31 @@
 """Bounded reads, atomic file replacement and portable JSON."""
 from __future__ import annotations
 
+from contextlib import contextmanager
+import fcntl
 import json
 import math
 import os
 from pathlib import Path
 import stat
 import tempfile
-from typing import Any
+from typing import Any, Iterator
 
 
 def nonblocking(name: str, flags: int) -> int:
     """Open before inspecting the file type, without waiting on a pipe."""
     return os.open(name, flags | os.O_NONBLOCK, 0o600)
+
+
+@contextmanager
+def editing(path: Path, *, label: str) -> Iterator[None]:
+    """Lock a stable inode across read and replacement, including initial creation."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path.with_name(path.name + ".lock"), "a", opener=nonblocking) as lock:
+        if not stat.S_ISREG(os.fstat(lock.fileno()).st_mode):
+            raise OSError(f"{label} lock must be a regular file")
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
 
 
 def write_atomic(path: Path | str, data: bytes) -> None:

@@ -23,7 +23,7 @@ pad is busy. Stop the active session before starting the other.
 | Feature | Apex 5 | Apex 6 (rotary grips) | Apex 6 Pro (linear grips) |
 |---|---|---|---|
 | Transport | USB/IP for input, effects and haptic audio. | USB/IP in XInput mode. | USB/IP in XInput mode. |
-| Adaptive triggers | Independent native force-trigger commands. Flydigi's translation handles six playable wire IDs (`01`, `02`, `06`, `21`, `25`, `26`) and Off (`05`). Some parameters map to presets specific to each side. | Eleven playable wire IDs. Independent Mode 4 presets by default, shared Fusion waveform by choice. | Same trigger renderer and channel routing as Apex 6. |
+| Adaptive triggers | Independent native force-trigger commands. Flydigi's translation handles six playable wire IDs (`01`, `02`, `06`, `21`, `25`, `26`) and Off (`05`). The optional adjustable renderer handles eleven playable IDs. | Eleven playable wire IDs. Independent Mode 4 presets by default, shared Fusion waveform by choice. | Same trigger renderer and channel routing as Apex 6. |
 | HID grip rumble | Sends motor levels through the Flydigi vendor interface. | Sends motor levels through evdev `FF_RUMBLE`. | Adds an 80 Hz tone on the left and a 160 Hz tone on the right. A full-strength request uses 45% peak waveform amplitude on either grip. |
 | USB grip audio (`--motors`) | Converts the two actuator channels to low/high-band rotary motor levels. | Same conversion as Apex 5, delivered through evdev. | Filters and resamples each actuator channel separately for stereo grip playback. |
 | Motion | Command 17 enables controller data and raw reports. Gyro and acceleration come from vendor report `0x04` with marker `0xef`. | Reads GPA6 `0xef` reports when the pad advertises an IMU. Reuses an existing raw stream or takeover, otherwise requests raw input only. | Same GPA6 route as Apex 6. Pitch, yaw and roll were verified on firmware `9.0.6.8`. |
@@ -47,7 +47,7 @@ six signed words starting at byte 17 of the unwrapped GPA6 report.
 ### Apex 5 trigger scheduling
 
 The [Apex 5 feedback worker](../../flydigi/runtime/legacy_feedback.py)
-follows Space Station 4.2.3.1. It checks both trigger blocks of each USB
+defaults to Space Station 4.2.3.1. This renderer checks both trigger blocks of each USB
 output report, including blocks whose trigger flag is clear. It compares
 the translated mode and all five parameters independently for each side.
 An unsupported effect leaves that side's state unchanged.
@@ -60,9 +60,18 @@ The writer preserves order when deadlines coincide. USB transfer time
 and host scheduling determine when writes actually complete. The delay
 applies only to feedback. The input loop keeps forwarding both axes.
 
-Space Station accepts HID motor levels when the first flag byte equals
-`01`, `02` or `03` and refreshes the left motor value used by trigger type
-`26` on `01` or `40` (hex). With `--motors`, OpenFlydigi mixes the latest
+The [adjustable renderer](../../flydigi/runtime/adjustable_triggers.py)
+uses the same queue, deadlines and writer. It passes enabled blocks from
+`ds5.parse_output` to the [Apex 5 translator](../../flydigi/ds5_trigger_apex5.py).
+For packed Weapon and companion Feedback, it waits up to 1 ms after Off
+for a matching refresh. With release after breakthrough enabled, the
+writer checks travel when the program is due and on subsequent crossings.
+It keeps the motor in Normal past the withdrawal point, remembers the
+latest same-zone strength and rearms on return. See [measurements and limitations](../research/apex5-triggers.md#held-weapon-updates).
+
+Both renderers accept HID motor levels when the first flag byte equals
+`01`, `02` or `03`. Space Station uses the left motor value cached on
+`01` or `40` (hex) for trigger type `26`. With `--motors`, OpenFlydigi mixes the latest
 HID levels with grip audio. The 60 Hz audio processing interval leaves
 the trigger deadlines independent. Apex 6 and Pro use their own renderer.
 
@@ -141,7 +150,10 @@ delay the runner sends the latest input once and skips missed reports.
 Pass a renderer factory to [`legacy_relay.run`](../../flydigi/runtime/legacy_relay.py).
 The factory receives the pad link, arguments and logger. Its writer supplies
 an inbox, a worker, `connected(bool)` for link changes and `status()` for
-diagnostics. See [`space_station`](../../flydigi/runtime/legacy_feedback.py).
+diagnostics. An inbox can optionally receive `positions(left, right)` on
+each complete evdev frame, including multiple frames in one read. See
+[`space_station`](../../flydigi/runtime/legacy_feedback.py) and the
+[adjustable inbox](../../flydigi/runtime/adjustable_triggers.py).
 
 The inbox starts receiving game output before the pad opens. It handles
 `on_output(data, received_at)` and `on_audio(pcm, received_at)`. The proxy
@@ -159,6 +171,13 @@ grip audio and trigger mode until **Apply**. The host launcher checks the
 selected UUID and controller PID, stops the desktop client, waits for its
 cleanup and attaches a fresh process. Terminal and external clients manage
 their own settings. The proxy keeps the same USB device and physical mask.
+
+On Apex 5, `--adjustable-triggers` selects the adjustable renderer on the
+controller client. The proxy stores no renderer selection or pending effects.
+Only the adjustable renderer reads the [shared settings](../guides/gaming.md#fine-tune-apex-5-triggers)
+at startup. **Apply** saves any edits before replacing the selected desktop
+client. The new client waits for fresh game output. A physical reconnect
+keeps the existing client and its tuning.
 
 The [Apex 6 session](../../flydigi/ds5_apex6.py) selects its
 [trigger renderer](../../flydigi/runtime/gpa6_triggers.py) at startup.
@@ -283,6 +302,7 @@ lost readback node disables verification for the rest of the session.
 | `--attach` | off | Connect a controller to an existing proxy by full UUID. |
 | `--hide-physical` | off | Mask the selected physical controller while serving the virtual DualSense. Requires `--device`. |
 | `--experimental-apex6` | off | Select the USB/IP route for an Apex 6 or Apex 6 Pro. |
+| `--adjustable-triggers` | off | Apex 5 only. Use OpenFlydigi adjustable triggers (experimental). |
 | `--fusion-triggers` | off | With `--experimental-apex6`, start with both effects mixed into a shared waveform. The default uses independent presets. |
 | `--dump` | off | Apex 5 only. Decode output effects without driving the physical pad. The relay still reads physical input and verifies identity. |
 | `--quiet` | off | Suppress per-effect output on the Apex 5 route. Both Apex 6 models already log periodic totals. |

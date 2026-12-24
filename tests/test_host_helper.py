@@ -57,7 +57,8 @@ def claim(directory, selector):
     ds5_session._directory = lambda: directory
     route = ds5_session.LEGACY if selector == FIRST else ds5_session.APEX6
     with ds5_session.claim(selector, route=route) as proxy, ds5_session.controller(
-            selector, route=route, motors=True, fusion_triggers=route == ds5_session.APEX6) as publish:
+            selector, route=route, motors=True, fusion_triggers=route == ds5_session.APEX6,
+            adjustable_triggers=route == ds5_session.LEGACY) as publish:
         proxy.applied("client_pid", os.getpid())
         publish(dict(model="Apex 5" if selector == FIRST else "Apex 6 Pro", nickname="Desk"))
         publish.applied("stats", dict(reports=123, pad=0, iso_urbs=456))
@@ -157,6 +158,8 @@ class HostHelperTests(unittest.TestCase):
         self.assertTrue(dsmode.state(SECOND, sessions=sessions)["fusion_triggers"])
         self.assertEqual(sessions[FIRST]["stats"], dict(reports=123, pad=0, iso_urbs=456))
         self.assertEqual(sessions[FIRST]["client_pid"], first.pid)
+        self.assertTrue(sessions[FIRST]["adjustable_triggers"])
+        self.assertNotIn("adjustable_triggers", sessions[SECOND])
         with patch.object(host_client, "_call", side_effect=host_client.MissingHelper), \
                 patch.object(ds5_session, "_directory", return_value=self.directory), \
                 patch.object(environment, "is_flatpak", return_value=False):
@@ -175,7 +178,9 @@ class HostHelperTests(unittest.TestCase):
 
         self.assertIn("stopped", client("stop"))
         self.assertEqual(host_client.detection(), [False, True])
-        self.assertIn(FIRST + " Desk", client("sessions"))
+        summary = client("sessions")
+        self.assertIn(FIRST + " Desk", summary)
+        self.assertIn("triggers=OpenFlydigi adjustable triggers (experimental)", summary)
         client("stop-relay", FIRST)
         first.wait(timeout=1)
         self.assertIsNone(second.poll())
@@ -267,6 +272,23 @@ class HostHelperTests(unittest.TestCase):
         self.assertEqual(session["pid"], 42)
         with patch.object(ds5_session, "current", return_value=record):
             self.assertEqual(dsmode.state(FIRST), dsmode.state(FIRST.upper(), sessions={FIRST: session}))
+
+    def test_older_helper_requires_matching_apex5_owner_and_client(self):
+        record = dict(usb=True, pid=42, client_pid=65, adjustable_triggers=True, restartable=True)
+        for pid, client, flatpak, matches in ((42, None, False, True), (42, 65, False, True),
+                                              (43, 65, False, False), (42, 66, False, False),
+                                              (42, 0, False, False), (42, 65, True, False)):
+            fields = {"usb": {"data": True}, "pid": {"data": pid}}
+            if client is not None:
+                fields["client_pid"] = {"data": client}
+            with patch.object(host_client, "_call", return_value=[{FIRST: fields}]), \
+                    patch.object(environment, "is_flatpak", return_value=flatpak), \
+                    patch.object(ds5_session, "current", return_value=record) as local:
+                session = host_client.sessions()[FIRST]
+                self.assertEqual("adjustable_triggers" in session, matches)
+                self.assertEqual(session["restartable"], matches)
+                if flatpak:
+                    local.assert_not_called()
 
     def test_public_v1_status_hides_process_metadata_and_defaults_older_fields(self):
         record = {"usb": True, "pid": 42, "start": 900, "pad": {"model": "Desk", "nickname": None}}

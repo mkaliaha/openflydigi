@@ -2053,7 +2053,7 @@ class PickerStartupTests(MockBusTests):
             first.motors = False
             first.hidePhysical = True
             first.fusionTriggers = True
-            self.addCleanup(first._settings.remove, first._fusion_key)
+            self.addCleanup(first._settings.remove, first._trigger_key)
             self.assertTrue(type(first)(selector=a, route=ds5_session.APEX6).fusionTriggers)
             self.addCleanup(first._settings.remove, first._hide_key)
             self.assertTrue(type(first)(selector=a, route=ds5_session.APEX6).hidePhysical)
@@ -2065,9 +2065,14 @@ class PickerStartupTests(MockBusTests):
             second = self.app.dsmode
             self.assertFalse(second.busy)
             self.assertTrue(second.motors)
+            self.assertTrue(second.supportsAdjustable)
+            self.assertFalse(first.supportsAdjustable)
+            self.addCleanup(second._settings.remove, second._trigger_key)
+            second.adjustableTriggers = True
+            self.assertTrue(type(second)(selector=b, route=ds5_session.LEGACY).adjustableTriggers)
             second.setRunning(True)
             start.assert_called_with(device=b, route=ds5_session.LEGACY, motors=True,
-                                     haptics=False, hide_physical=False, fusion_triggers=False)
+                                     haptics=False, hide_physical=False, adjustable_triggers=True)
             with ds5_session.claim(a, route=ds5_session.APEX6, hide_physical=True) as publish, \
                     ds5_session.claim(b) as other, \
                     ds5_session.controller(a, route=ds5_session.APEX6, motors=False, fusion_triggers=True, restartable=True), \
@@ -2139,7 +2144,7 @@ class PickerStartupTests(MockBusTests):
         self.configure(("k6", "k5"), (True, True))
         self.launch()
         model = self.app.dsmode
-        self.addCleanup(model._settings.remove, model._fusion_key)
+        self.addCleanup(model._settings.remove, model._trigger_key)
         owner = dict(usb=True, native=True, pid=19, client_pid=42, restartable=True,
                      motors=True, fusion_triggers=False)
         sessions = {model.selector: owner}
@@ -2174,8 +2179,98 @@ class PickerStartupTests(MockBusTests):
             self.assertFalse(model.busy or model.hasChanges or model.motors)
             self.assertFalse(model._poll.isActive())
             self.assertTrue(model.fusionTriggers)
-            self.assertTrue(model._settings.value(model._fusion_key, False, type=bool))
+            self.assertTrue(model._settings.value(model._trigger_key, False, type=bool))
             self.assertFalse(self.app.dsmode.fusionTriggers)
+
+    def test_tuning_save_failure_and_replaced_client_preserve_the_session(self):
+        from flydigi.storage import trigger_tuning
+        from gui.models.dsmode import DsModeModel
+        model = DsModeModel(selector="uid:" + "ab" * 13, route=ds5_session.LEGACY)
+        owner = dict(usb=True, pid=19, client_pid=42, restartable=True, motors=True, adjustable_triggers=True)
+        sessions = {model.selector: owner}
+        model.update_sessions(sessions)
+        editor = model.triggerTuning
+        with patch.object(trigger_tuning, "load", return_value=trigger_tuning.DEFAULTS), \
+                patch.object(dsmode, "restart_controller") as restart:
+            editor.reload()
+            until(lambda: editor.ready)
+            editor.edit("rearm_gap", 11)
+            with patch.object(trigger_tuning, "save", side_effect=OSError("disk full")):
+                model.applyChanges()
+                until(lambda: not model.busy)
+            self.assertTrue(editor.dirty and model.hasChanges)
+            self.assertIn("disk full", editor.error)
+            restart.assert_not_called()
+            with patch.object(trigger_tuning, "save") as save:
+                model.applyChanges()
+                model.applyChanges()
+                owner["client_pid"] = 43
+                model.update_sessions(sessions)
+                until(lambda: not model.busy)
+                save.assert_called_once()
+            restart.assert_not_called()
+            self.assertTrue(model.running and model.canConfigure)
+
+    def test_first_start_saves_tuning_before_launch(self):
+        from flydigi.storage import trigger_tuning
+        from gui.models.dsmode import DsModeModel
+        model = DsModeModel(selector="uid:" + "ab" * 13, route=ds5_session.LEGACY)
+        model.set_controls(ds5_session.RelayControls(can_start=True))
+        self.addCleanup(model._settings.remove, model._trigger_key)
+        model.adjustableTriggers = True
+        editor = model.triggerTuning
+        events = []
+        with patch.object(trigger_tuning, "load", return_value=trigger_tuning.DEFAULTS), \
+                patch.object(trigger_tuning, "save", side_effect=lambda config, **kw: events.append(config[0x25].rearm_gap)), \
+                patch.object(dsmode, "start", side_effect=lambda **args: events.append(args["adjustable_triggers"])), \
+                patch.object(dsmode.usbip, "module_available", return_value=True):
+            model.update_sessions({})
+            editor.reload()
+            until(lambda: editor.ready)
+            editor.edit("rearm_gap", 11)
+            model.setRunning(True)
+            until(lambda: len(events) == 2)
+        self.assertEqual(events, [11, True])
+
+    def test_apply_can_retry_saved_tuning_after_client_launch_fails(self):
+        from flydigi.storage import trigger_tuning
+        from gui.models.dsmode import DsModeModel
+        model = DsModeModel(selector="uid:" + "ab" * 13, route=ds5_session.LEGACY)
+        self.addCleanup(model._settings.remove, model._trigger_key)
+        owner = dict(usb=True, pid=19, client_pid=42, restartable=True, motors=True, adjustable_triggers=True)
+        sessions = {model.selector: owner}
+        model.update_sessions(sessions)
+        model.polling = True
+        editor = model.triggerTuning
+        with patch.dict(os.environ, XDG_CONFIG_HOME=str(self.bus.parent)), \
+                patch.object(dsmode, "restart_controller") as restart:
+            editor.reload()
+            until(lambda: editor.ready)
+            editor.edit("rearm_gap", 21)
+            model.applyChanges()
+            model.polling = False  # Leave the page while the file is being written.
+            until(lambda: restart.called)
+            restart.return_value.poll.return_value = 1
+            model.update_sessions(sessions)
+            self.assertFalse(model.busy or editor.dirty)
+            self.assertTrue(model.hasChanges)
+            self.assertFalse(model.polling or model._poll.isActive())
+            self.assertEqual(trigger_tuning.load()[0x25].rearm_gap, 21)
+            restart.return_value.poll.return_value = None
+            model.applyChanges()
+            self.assertEqual(restart.call_count, 2)
+            owner.update(client_pid=43)
+            model.update_sessions(sessions)
+            self.assertFalse(model.busy or model.hasChanges or model._poll.isActive())
+            editor.edit("rearm_gap", 22)
+            model.adjustableTriggers = False
+            model.applyChanges()
+            until(lambda: restart.call_count == 3)
+            restart.assert_called_with(model.selector, 43, ds5_session.LEGACY, motors=True, adjustable_triggers=False)
+            self.assertEqual(trigger_tuning.load()[0x25].rearm_gap, 22)
+            owner.update(client_pid=44, adjustable_triggers=False)
+            model.update_sessions(sessions)
+            self.assertFalse(model.busy or model.hasChanges or editor.dirty)
 
     def test_failed_restart_releases_controls_without_changing_the_proxy(self):
         self.configure(("k5",), (True,))

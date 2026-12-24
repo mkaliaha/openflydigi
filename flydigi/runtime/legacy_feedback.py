@@ -126,25 +126,31 @@ class Inbox:
                     self._enqueue(now, self._hid)
                 if flags in (1, 64):
                     self._left = data[4]
-            # PS5DataManager's trigger guard is always true, even on a
-            # motor-only report. Inspect both blocks independently of flags.
-            for side, offset in (("left", 22), ("right", 11)):
-                if not data[offset]:
-                    continue
-                effect = ds5.TriggerEffect(side, data[offset], data[offset + 1:offset + 11])
-                mapped = relay.translate(effect, self._left)
-                if mapped is None:
-                    # Preserve --dump diagnostics without displacing valid commands.
-                    self._unmapped[side] = effect
-                    self.changed.set()
-                    continue
-                target, mode, params = mapped
-                command = Trigger(target, mode, bytes(params), effect)
-                if self._effects.get(target) == command:
-                    continue
-                self._effects[target] = command
-                # Each right-side change has its own timer, including Off.
-                self._enqueue(now + RIGHT_DELAY if side == "right" else now, command)
+            self._triggers(data, now)
+
+    def _triggers(self, data: bytes, now: float) -> None:
+        # PS5DataManager's trigger guard is always true, even on a
+        # motor-only report. Inspect both blocks independently of flags.
+        for side, offset in (("left", 22), ("right", 11)):
+            if not data[offset]:
+                continue
+            effect = ds5.TriggerEffect(side, data[offset], data[offset + 1:offset + 11])
+            mapped = relay.translate(effect, self._left)
+            if mapped is None:
+                # Preserve --dump diagnostics without displacing valid commands.
+                self._unmapped[side] = effect
+                self.changed.set()
+                continue
+            target, mode, params = mapped
+            command = Trigger(target, mode, bytes(params), effect)
+            if self._effects.get(target) == command:
+                continue
+            self._effects[target] = command
+            self._enqueue_trigger(now, command)
+
+    def _enqueue_trigger(self, now: float, command: Trigger) -> None:
+        # Each right-side change has its own timer, including Off.
+        self._enqueue(now + RIGHT_DELAY if command.side == 2 else now, command)
 
     def on_audio(self, pcm: bytes, received_at: float) -> None:
         with self._lock:
@@ -164,12 +170,16 @@ class Inbox:
         self._latest = None
         self._disconnected = True
 
+    def _reset_queue(self, *, disconnected: bool) -> None:
+        self._pending.clear()
+        self._overflow_until = None
+        if disconnected:
+            self._unmapped.clear()
+        self._reset_levels()
+
     def disconnect(self) -> None:
         with self._lock:
-            self._pending.clear()
-            self._overflow_until = None
-            self._unmapped.clear()
-            self._reset_levels()
+            self._reset_queue(disconnected=True)
         self.changed.set()
 
     def take_unmapped(self) -> list[ds5.TriggerEffect]:
@@ -181,30 +191,31 @@ class Inbox:
     def take_due(self, replay: bool) -> list[Command]:
         with self._lock:
             self.changed.clear()
-            if replay:
-                # The input owner verified a new handle. Include effects that
-                # changed while asleep, without replaying a burst of old shots.
-                self._pending.clear()
+            return self._take_due(replay, self.clock())
+
+    def _take_due(self, replay: bool, now: float) -> list[Command]:
+        if replay:
+            # The input owner verified a new handle. Include effects that
+            # changed while asleep, without replaying a burst of old shots.
+            self._reset_queue(disconnected=False)
+            return [self._effects[k] for k in sorted(self._effects)]
+        if self._overflow_until is not None and self._pending[0][0] <= now:
+            # Draining immediate L2 commands must not end overload handling
+            # while the R2 part of the same burst is still waiting.
+            self._trim()
+            if now >= self._overflow_until:
                 self._overflow_until = None
-                self._reset_levels()
-                return [self._effects[k] for k in sorted(self._effects)]
-            now = self.clock()
-            if self._overflow_until is not None and self._pending[0][0] <= now:
-                # Draining immediate L2 commands must not end overload handling
-                # while the R2 part of the same burst is still waiting.
-                self._trim()
-                if now >= self._overflow_until:
-                    self._overflow_until = None
-            ready = []
-            while self._pending and self._pending[0][0] <= now:
-                ready.append(heapq.heappop(self._pending)[2])
-            return ready
+        ready = []
+        while self._pending and self._pending[0][0] <= now:
+            ready.append(heapq.heappop(self._pending)[2])
+        return ready
+
+    def _deadlines(self) -> list[float]:
+        return [self._pending[0][0]] if self._pending else []
 
     def timeout(self, next_pcm: float | None, expires: float) -> float | None:
         with self._lock:
-            deadlines = []
-            if self._pending:
-                deadlines.append(self._pending[0][0])
+            deadlines = self._deadlines()
             if next_pcm is not None and self._latest is not None:
                 deadlines.append(next_pcm)
             if expires:
@@ -363,7 +374,11 @@ class LegacyFeedback:
 
 
 def space_station(pad: relay.PadLink, args: Namespace, log: Callable[[str], None]) -> LegacyFeedback:
+    return writer(pad, args, log, inbox=Inbox(play_audio=args.motors))
+
+
+def writer(pad: relay.PadLink, args: Namespace, log: Callable[[str], None], *, inbox: Inbox) -> LegacyFeedback:
     audio = None
     if args.motors:
         audio = haptics.UsbRumble(gain=args.gain, crossover=args.crossover, gate=args.gate, curve=args.curve)
-    return LegacyFeedback(pad, Inbox(play_audio=args.motors), log=None if args.quiet else log, audio=audio)
+    return LegacyFeedback(pad, inbox, log=None if args.quiet else log, audio=audio)
