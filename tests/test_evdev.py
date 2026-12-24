@@ -13,7 +13,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from flydigi import evdev, macros
+from flydigi import evdev, macros, relay
 
 
 def event(kind, code, value=0):
@@ -90,6 +90,16 @@ class ReaderTests(unittest.TestCase):
         with patch.object(evdev.os, "read", return_value=data):
             self.assertTrue(reader.read(on_frame=lambda pad: states.append(pad.pressed(evdev.BTN_EAST))))
         self.assertEqual(states, [True, False])
+
+    def test_pad_link_forwards_release_and_pull_in_one_read(self):
+        link = relay.PadLink(want_ctrl=False, want_motion=False)
+        link.reader = self.reader()
+        sync = event(evdev.EV_SYN, evdev.SYN_REPORT)
+        data = b"".join(event(evdev.EV_ABS, evdev.ABS_RZ, v) + sync for v in (51, 230))
+        positions = []
+        with patch.object(evdev.os, "read", return_value=data):
+            self.assertTrue(link.read_input(on_frame=lambda r: positions.append(r.axes[evdev.ABS_RZ])))
+        self.assertEqual(positions, [51, 230])
 
     def test_ordinary_frames_do_not_query_or_discard_input(self):
         reader = self.reader()

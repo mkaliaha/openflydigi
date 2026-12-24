@@ -311,8 +311,13 @@ handles activation and release locally. A single preset has one threshold
 and strength, so it cannot reproduce gaps between zones or a changing envelope.
 The relay sets a minimum threshold of 32/255 to leave room for release hysteresis.
 
-The relay sends at most one preset change per 8 ms output tick and allows
-16 ms for its reply. A missing reply schedules one retry after 125 ms.
+The relay sends at most one preset change per 8 ms output tick. When both
+sides need an update, the skipped side gets the next eligible exchange if
+still due, using its latest preset. On a fresh tie a one-shot goes before
+a loop because the controller must see a crossing after arming. Otherwise
+LT goes first. The relay waits up to 16 ms for the reply, then allows 8 ms
+before the next exchange. This wait can also delay grip output.
+A missing reply schedules one retry after 125 ms.
 A newer request on that side supersedes the retry. A second timeout or
 explicit refusal of a preset is logged as unconfirmed. A failed clear is
 retried once, then the relay attempts cleanup and reopens the feedback session
@@ -327,7 +332,13 @@ XInput during a preset. [Measurements and firmware evidence](../research/apex6.m
 
 **Shared Fusion.** The relay enables the trigger pair with `0x53` payload
 `01 02 03 00 40`. Every 8 ms it renders eight samples per side using XInput
-travel. A single active cue passes through. Identical encoded blocks play
+travel. For weapon and bow effects it also tracks the lowest travel on
+each side across complete evdev frames since the last packet. A release
+below the start followed by a fresh crossing can produce another kick
+even within one packet interval. Off stops the burst. Reapplying the same
+break still requires a release to rearm.
+
+A single active cue passes through. Identical encoded blocks play
 once at their original level. For different active blocks, opposite signs
 sum directly and same-sign magnitudes mix as `a + b − a × b`. This keeps
 both cues within full scale. Both held triggers can reproduce that single

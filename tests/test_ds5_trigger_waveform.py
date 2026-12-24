@@ -126,6 +126,10 @@ class TriggerWaveformTests(unittest.TestCase):
             self.assertEqual(left(r, block, 255, .100), first)
             self.assertEqual(left(r, "05", 255, .101), ())
             self.assertEqual(left(r, block, 255, .102), ())
+            self.assertEqual(left(r, block, 60, .103), ())
+            self.assertEqual(left(r, block, 255, .104), ())
+            self.assertEqual(left(r, "05", 51, .105), ())
+            self.assertEqual(left(r, block, 255, .106), first)
             self.assertEqual(left(r, block, 0, .110), ())
             self.assertEqual(left(r, block, 255, .120), first)
 
