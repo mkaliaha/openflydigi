@@ -484,13 +484,13 @@ class PadLink:
 
     # -- reading ------------------------------------------------------------
 
-    def read_input(self):
+    def read_input(self, on_frame=None):
         """True when a full evdev frame arrived. A read error means gone."""
         reader = self.reader
         if reader is None:
             return False
         try:
-            return reader.read()
+            return reader.read(on_frame=on_frame) if on_frame else reader.read()
         except OSError:
             self.broken = True
             return False

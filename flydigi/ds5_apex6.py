@@ -183,6 +183,7 @@ class DualSenseSession(waveform.GripSession):
         self.requested = [None, None]
         self.retry_at = [None, None]
         self.next_mode = 0.0
+        self.deferred_side = None
         self.next_rotary = None
         self.active_grip_frames = [0, 0]
         self.active_trigger_frames = [0, 0]
@@ -284,18 +285,33 @@ class DualSenseSession(waveform.GripSession):
             return
         # Only one 0x53 exchange per output tick. Its status reply carries
         # neither the side nor the mode. Keep playing grips between changes.
+        pending = {}
         for side in (0, 1):
             params = ds5_trigger_waveform.preset(self.effects.get(side))
             retry = self.retry_at[side]
             if params != self.requested[side] or (retry is not None and now >= retry):
-                break
-        else:
+                pending[side] = params
+        if not pending:
+            self.deferred_side = None
             return
+
+        # A one-shot (01) needs a crossing after arming. A loop (00) can
+        # start under an existing hold. Give a skipped side the next turn
+        # if still due, always using its latest request.
+        left, right = pending.get(0), pending.get(1)
+        if self.deferred_side in pending:
+            side = self.deferred_side
+        elif left and right and left[0] == 0 and right[0] == 1:
+            side = 1
+        else:
+            side = min(pending)
+        params = pending[side]
+        self.deferred_side = 1 - side if len(pending) == 2 else None
 
         # A lost ACK does not mean the write failed. Use raw input for
         # the affected side until a clear is confirmed. A new effect or
         # release supersedes any outstanding retry for this side.
-        retrying = retry is not None and params == self.requested[side]
+        retrying = self.retry_at[side] is not None and params == self.requested[side]
         self.requested[side] = params
         self.retry_at[side] = None
         mode = 4 if params else 0
@@ -457,6 +473,7 @@ class Feedback:
         self.rumble = (0, 0)
         self.effects = {}
         self.travel = (0, 0)
+        self.travel_lows = [None, None]
         self.connected = self.accepting = False
         self.epoch = 0
         self.session_epoch = -1
@@ -507,6 +524,7 @@ class Feedback:
 
     def _clear(self):
         self.raw_travel = None
+        self.travel_lows = [None, None]
         self.recovery = None
         self._clear_audio()
         self.rumble = (0, 0)
@@ -526,6 +544,13 @@ class Feedback:
         with self.lock:
             if self.connected:
                 self.travel = (left, right)
+                if self.fusion_triggers and self.accepting:
+                    # Preserve a release followed by a pull even when both
+                    # arrive before the worker takes its next snapshot.
+                    now = self.clock()
+                    for side, value in enumerate(self.travel):
+                        self.travel_lows[side] = ds5_trigger_waveform.lowest_travel(
+                            self.travel_lows[side], (value, now))
 
     def on_output(self, data):
         parsed = ds5.parse_output(data)
@@ -680,6 +705,7 @@ class Feedback:
                 rumble = self.rumble
                 effects = self.effects.copy()
                 travel = self.travel
+                lows, self.travel_lows = self.travel_lows, [None, None]
             fresh = []
             for stamp, data in blocks:
                 if now - stamp > MAX_LATENCY:
@@ -694,6 +720,8 @@ class Feedback:
             self.session.rumble = rumble
             self.session.effects = effects
             self.session.travel = travel
+            if self.fusion_triggers:
+                self.session.triggers.observe_releases(lows)
             # Feeding PCM can outlive an input generation. Retain the old
             # session only for cleanup, never for a late output tick.
             if not self._current(epoch, active=True):
@@ -769,6 +797,12 @@ def run(args, log, diagnostics=None):
 
 def _serve(args, log, diagnostics, feedback, device, server, pad, meter_lock, meter_blocks, wake_fd=None):
     loopback = None
+    state = ds5.InputState()
+
+    def on_frame(reader):
+        relay.build_state(reader, state)
+        feedback.set_travel(state.l2, state.r2)
+
     try:
         server.worker.check()
         connected, problem = pad.open()
@@ -777,8 +811,7 @@ def _serve(args, log, diagnostics, feedback, device, server, pad, meter_lock, me
         feedback.uid = pad.uid
         pad.on_control = feedback.on_control
         feedback.set_connected(True, pad.reader.path)
-        state = relay.build_state(pad.reader, ds5.InputState())
-        feedback.set_travel(state.l2, state.r2)
+        on_frame(pad.reader)
         server.worker.check()
         feedback.start()
         log(f"experimental Apex 6 input: {pad.name} ({pad.reader.path}); UUID {pad.uid}")
@@ -810,8 +843,7 @@ def _serve(args, log, diagnostics, feedback, device, server, pad, meter_lock, me
                 state.gyro, state.accel = [0] * 3, [0] * 3
                 feedback.set_connected(pad.connected, pad.reader.path if pad.connected else None)
                 if pad.connected:
-                    relay.build_state(pad.reader, state)
-                    feedback.set_travel(state.l2, state.r2)
+                    on_frame(pad.reader)
                 else:
                     relay.release(state)
             watch = pad.fds() + ([loopback.fileno()] if loopback else [])
@@ -821,9 +853,7 @@ def _serve(args, log, diagnostics, feedback, device, server, pad, meter_lock, me
             if wake_fd in ready:
                 server.worker.check()
                 feedback.worker.check()
-            if pad.reader and pad.reader.fileno() in ready and pad.read_input():
-                relay.build_state(pad.reader, state)
-                feedback.set_travel(state.l2, state.r2)
+            if pad.reader and pad.reader.fileno() in ready and pad.read_input(on_frame=on_frame):
                 frames += 1
             if loopback and loopback.fileno() in ready and loopback.read():
                 verified += 1

@@ -48,6 +48,8 @@ def rumble(left, right, flags=3):
 
 
 VIBRATION = bytes.fromhex("26 ff 03 ff ff ff 3f 00 00 17 00")
+AIM = bytes.fromhex("21 ff 03 49 92 24 09 00 00 00 00")
+WEAPON = bytes.fromhex("25 0c 00 02 00 00 00 00 00 00 00")
 OFF = bytes([0x05]) + bytes(10)
 NEUTRAL = bytes([128] * 8)
 # Unnumbered receiver report from a Pro on firmware 9.0.6.8.
@@ -105,6 +107,29 @@ class FeedbackFixture(unittest.TestCase):
 
 class IndependentFeedbackTests(FeedbackFixture):
     fusion = False
+
+    def test_changing_left_cannot_starve_right_arm_clear_or_retry(self):
+        f, pad = self.feedback, self.pad
+        pad.history.clear()
+        pad.faults[0x53] = deque([None, "drop"])
+        # Alternate two different LT presets every tick. RT stays armed
+        # through a lost ACK, then needs a clear under the same load.
+        right = []
+        for tick in range(22):
+            self.clock.now = tick * waveform.PERIOD
+            f.on_output(trigger_report(left=AIM if tick % 2 else VIBRATION,
+                                       right=VIBRATION if tick < 20 else OFF))
+            self.audio(pcm())
+            f.step()
+            commands = [p for c, p in pad.history if c == 0x53]
+            self.assertLessEqual(len(commands), 1)
+            right.extend((tick, p) for p in commands if p[1] == 1)
+            pad.history.clear()
+        arm = bytes.fromhex("01 01 04 00 c0 17 20")
+        # RT is due on ticks 0, 17 and 20, and wins the next tick each time.
+        self.assertEqual(right, [(1, arm), (18, arm), (21, bytes((1, 1, 0)))])
+        self.assertEqual(f.session.active_grip_frames, [22, 22])
+        self.assertEqual(f.session.retry_at, [None, None])
 
     def test_independent_deathloop_with_raw_travel_and_stereo(self):
         f, pad = self.feedback, self.pad
@@ -204,6 +229,103 @@ class IndependentFeedbackTests(FeedbackFixture):
 
 
 class FeedbackTests(FeedbackFixture):
+    def test_left_updates_do_not_change_right_weapon_velocity(self):
+        f = self.feedback
+        # Reversed endpoints scale the kick by speed across position 64.
+        weapon = bytes.fromhex("02 90 40 00 00 00 00 00 00 00 00")
+        f.on_output(trigger_report(right=weapon))
+
+        def sample(ms, left, right, step=True):
+            self.clock.now = ms / 1000
+            f.set_travel(left, right)
+            if step:
+                f.step()
+            return trigger_samples(self.pad)
+
+        sample(0, 0, 63)
+        reference = sample(8, 0, 64)
+        self.assertNotEqual(reference, NEUTRAL)
+        sample(16, 0, 63)
+        sample(23, 100, 63)
+        self.assertEqual(sample(24, 100, 64), reference)
+
+        # A true dip between packets sets a new velocity reference.
+        # Keep its first timestamp across both input and worker snapshots.
+        sample(26, 100, 63)
+        reference = sample(32, 100, 64)
+        sample(34, 100, 63, step=False)
+        sample(36, 150, 63)
+        sample(39, 200, 63)
+        self.assertEqual(sample(40, 200, 64), reference)
+
+    def test_weapon_uses_release_between_ticks_without_repeating_a_hold(self):
+        f, pad = self.feedback, self.pad
+        report = trigger_report(right=WEAPON)
+        f.on_output(report)
+        f.step()
+        f.set_travel(0, 230)
+        self.clock.now = .008
+        f.step()
+        kick = trigger_samples(pad)
+        self.assertNotEqual(kick, NEUTRAL)
+        for low, expected in ((52, NEUTRAL), (51, kick), (60, NEUTRAL), (0, kick)):
+            # A release and a pull can arrive together or on different
+            # worker iterations before the next 8 ms packet.
+            for _ in range(6):
+                self.clock.now += waveform.PERIOD
+                f.step()
+            self.assertEqual(trigger_samples(pad), NEUTRAL)
+            self.clock.now += .002
+            f.set_travel(0, low)
+            if not low:
+                f.step()
+            self.clock.now += .002
+            f.set_travel(0, 230)
+            f.on_output(report)
+            self.clock.now += .004
+            f.step()
+            self.assertEqual(trigger_samples(pad), expected, low)
+
+    def test_held_weapon_off_and_reapply_do_not_generate_a_kick(self):
+        f, pad = self.feedback, self.pad
+        report = trigger_report(left=AIM, right=WEAPON)
+        f.on_output(report)
+        f.step()
+        f.set_travel(0, 230)
+        self.clock.now = .008
+        f.step()
+        self.assertNotEqual(trigger_samples(pad), NEUTRAL)
+        for _ in range(6):
+            self.clock.now += waveform.PERIOD
+            f.step()
+        for tick, offset in ((.064, .001), (.072, .0001)):
+            self.clock.now = tick - offset
+            f.on_output(trigger_report(left=OFF, right=OFF))
+            if offset < .000296:
+                self.clock.now = tick
+                f.step()
+                self.assertEqual(trigger_samples(pad), NEUTRAL)
+            self.clock.now = tick - offset + .000296
+            f.on_output(report)
+            self.clock.now = tick + waveform.PERIOD if offset < .000296 else tick
+            f.step()
+            self.assertEqual(trigger_samples(pad), NEUTRAL)
+
+        # If Off was rendered, a genuine release after the new weapon
+        # command still counts before the next packet.
+        self.clock.now = .088
+        f.on_output(trigger_report(left=OFF, right=OFF))
+        f.step()
+        f.on_output(report)
+        self.clock.now = .090
+        f.set_travel(0, 0)
+        f.step()
+        self.clock.now = .092
+        f.set_travel(0, 230)
+        self.clock.now = .096
+        f.step()
+        self.assertNotEqual(trigger_samples(pad), NEUTRAL)
+
     def test_usb_audio_preserves_all_fresh_buffers_and_stereo(self):
         data = pcm()
         for offset in range(0, len(data), 48 * 8):
@@ -827,6 +949,28 @@ class RotaryFeedbackTests(unittest.TestCase):
         feedback.open_rumble.assert_called_once_with("/dev/input/event42", pad.path)
         return pad, feedback
 
+    def test_arm_one_shot_before_loop_and_recheck_deferred_side(self):
+        output = Mock()
+        pad, f = self.connect(output, fusion_triggers=False)
+        pad.history.clear()
+        f.on_output(trigger_report(left=AIM, right=WEAPON, motors=(255, 0)))
+        f.step()
+        self.assertEqual(list(pad.history), [(0x53, bytes.fromhex("01 01 04 01 24 01 4d"))])
+        # Another weapon update cannot displace the deferred loop. Its
+        # latest level wins, and an Off supersedes the pending weapon.
+        self.clock.now = .008
+        stronger = bytes.fromhex("25 0c 00 06 00 00 00 00 00 00 00")
+        f.on_output(trigger_report(left=VIBRATION, right=stronger))
+        f.step()
+        self.assertEqual(pad.history[-1], (0x53, bytes.fromhex("01 00 04 00 c0 17 20")))
+        self.clock.now = .016
+        f.on_output(trigger_report(right=OFF))
+        f.step()
+        self.assertEqual(pad.history[-1], (0x53, bytes((1, 1, 0))))
+        self.assertEqual(len(pad.history), 3)
+        self.assertEqual(pad.frame_count, 0)
+        output.play.assert_called_once()
+
     def test_base_model_stays_independent_with_mapped_input(self):
         output = Mock()
         pad, feedback = self.connect(output, fusion_triggers=False)
@@ -1377,6 +1521,7 @@ class WiringTests(unittest.TestCase):
         pad = Mock(uid=ctrl.uid, connected=True, reader=reader, ctrl=read_ctrl, motion_on=True,
                    name="Apex 6", drops=0)
         pad.open.return_value = (True, None)
+        pad.read_input.side_effect = lambda on_frame: on_frame(reader) or True
         pad.raw_travel = (45, 80)
         pad.read_motion.side_effect = motion_link.read_motion
         pad.fds.side_effect = lambda: [42, read_ctrl.fd] if pad.reader else []

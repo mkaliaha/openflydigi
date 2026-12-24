@@ -52,6 +52,9 @@ class _Break:
     draw: float = 0.0
     velocity: bool = False
 
+    def released(self, travel):
+        return not travel or travel < self.start
+
 
 @dataclass(frozen=True)
 class _Gallop:
@@ -181,13 +184,23 @@ def _tone(level, frequency, elapsed):
                  for i in range(waveform.SAMPLES))
 
 
+def lowest_travel(previous, sample):
+    """Keep the earliest (travel, time) pair at the lowest observed position."""
+    if previous is None:
+        return sample
+    if sample is None:
+        return previous
+    return min(previous, sample)
+
+
 class _Side:
     def __init__(self):
         self.raw = None
         self.effect = None
         self.previous_travel = None
         self.previous_time = None
-        self.fired = False
+        self.low = None
+        self.fired = None
         self.burst_start = None
         self.burst_level = 0.0
         self.started = None
@@ -200,10 +213,17 @@ class _Side:
                 effect = _decode(*raw) if raw is not None else None
                 if effect != self.effect:
                     self.effect = effect
-                    self.fired = False
+                    # Off silences the burst. Reapplying the same break
+                    # still requires a real release, even if Off got a tick.
+                    if effect is not None and effect != self.fired:
+                        self.fired = None
                     self.burst_start = None
                     self.started = None
 
+        low, self.low = self.low, None
+        if self.fired and self.fired.released(min(travel, low[0]) if low else travel):
+            self.fired = None
+            self.burst_start = None
         previous, self.previous_travel = self.previous_travel, travel
         previous_time, self.previous_time = self.previous_time, now
         effect = self.effect
@@ -211,6 +231,11 @@ class _Side:
             self.started = now
         elapsed = now - self.started
         if isinstance(effect, _Break):
+            # Only a dip below the last rendered position changes the
+            # velocity reference. An unrelated input repeats this axis.
+            if (low is not None and effect.released(low[0])
+                    and (previous is None or low[0] < previous)):
+                previous, previous_time = low
             return self._render_break(effect, travel, previous, now, previous_time, elapsed)
         if not travel:
             self.started = None
@@ -224,15 +249,13 @@ class _Side:
         return ()
 
     def _render_break(self, effect, travel, previous, now, previous_time, elapsed):
-        if not travel or travel < effect.start:
-            self.fired = False
-            self.burst_start = None
+        if effect.released(travel):
             return ()
         # A zero endpoint is crossed on the first positive input. Repeated
         # reports above the endpoint cannot create another pull.
         threshold = max(1, effect.end)
         if not self.fired and previous is not None and previous < threshold <= travel:
-            self.fired = True
+            self.fired = effect
             self.burst_start = now
             self.burst_level = effect.level
             if effect.velocity:
@@ -241,7 +264,7 @@ class _Side:
                 self.burst_level *= min(1.0, (travel - previous) / (2550 * dt))
             self.burst_level = _motor_level(self.burst_level)
         if self.burst_start is None:
-            if effect.draw and effect.start < travel < effect.end:
+            if not self.fired and effect.draw and effect.start < travel < effect.end:
                 fraction = (travel - effect.start) / (effect.end - effect.start)
                 return _tone(effect.draw * fraction, _FEEDBACK_HZ, elapsed)
             return ()
@@ -266,6 +289,11 @@ class TriggerWaveforms:
 
     def __init__(self):
         self.sides = (_Side(), _Side())
+
+    def observe_releases(self, lows):
+        """Retain the lowest travel per side across worker steps until render."""
+        for side, low in zip(self.sides, lows):
+            side.low = lowest_travel(side.low, low)
 
     def render(self, effects, travel, now):
         samples = [side.render(effects.get(i), travel[i], now)

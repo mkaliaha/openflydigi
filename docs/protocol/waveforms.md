@@ -91,9 +91,13 @@ the GPA6 header. The relay uses these forms on both Apex 6 models.
 | `01 side 00` | Clear the runtime effect for that side. |
 | `01 02 00` | Clear both trigger overrides. |
 
-The trigger firmware compares travel to the last parameter. On the tested
-Pro, release must cross below the activation threshold minus ten counts.
-A threshold of ten or less can leave the trigger latched. The relay’s
+The trigger firmware compares travel to the last parameter. The Pro's
+XInput conversion releases below the activation threshold minus ten counts.
+This is separate from the vibration gate. In offline 9.0.8.6 tests on
+simulated base and Pro boards, a one-shot at 77 fired again on
+`230 → 76 → 230` while XInput stayed at 255. Rewriting the scene under a
+steady hold cut off the current burst without starting another. A threshold
+of ten or less can leave the input latched. The relay’s
 minimum of 32 is a tuning choice. Mode 4 is independent of the grip stream.
 A Pro can continue receiving grip-only `0x57` packets with control `98`.
 
