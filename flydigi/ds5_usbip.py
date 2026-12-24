@@ -14,10 +14,9 @@ The haptic stream arrives as isochronous OUT on endpoint 0x01: 4 channels, s16le
 """
 
 import errno
-import hashlib
 import struct
 
-from . import ds5_usb
+from . import ds5, ds5_usb
 
 # Endpoint NUMBERS, not addresses. usbip_header_basic carries `ep` as the plain
 # endpoint number 0..15 and puts the direction in its own field, so the high bit
@@ -73,28 +72,22 @@ DT_HID_REPORT = 0x22
 # 63 bytes different -- a different controller of a different vintage.
 FEATURE_REPORTS = ds5_usb.FEATURE_REPORTS
 
-INPUT_REPORT_LEN = 64
+INPUT_REPORT_LEN = ds5.INPUT_REPORT_LEN
 
 
 def feature_reports(pad=None):
     """Give each emulated pad a stable local Bluetooth address."""
     reports = dict(ds5_usb.FEATURE_REPORTS)
     if pad:
-        address = bytearray(hashlib.sha256(pad.lower().encode()).digest()[:6])
-        # Pairing reports carry the Bluetooth address least significant byte first.
-        address[-1] = (address[-1] & 0xfc) | 2
+        address = ds5.pairing_address(pad)
         for rid in (0x09, 0x0b):
-            reports[rid] = bytes(address) + reports[rid][6:]
+            reports[rid] = address + reports[rid][6:]
     return reports
 
 
 def neutral_report():
-    """A report with nothing pressed and both sticks centred."""
-    report = bytearray(INPUT_REPORT_LEN)
-    report[0] = 0x01            # report id
-    report[1:5] = b"\x80\x80\x80\x80"   # LX LY RX RY
-    report[8] = 0x08            # hat: released
-    return bytes(report)
+    """Idle USB pad with inactive touch contacts and the default full battery."""
+    return ds5.InputState().pack()
 
 
 class DualSense:
@@ -116,30 +109,7 @@ class DualSense:
         self.features = feature_reports(pad)
         self.configuration = 0
         self.altsetting = {}
-        self.haptic_urbs = 0
-        self.haptic_bytes = 0
         self.stalls = {}
-        self.first_iso = None
-        # State the device answers a poll from. Real hardware answers when
-        # polled, from whatever it currently holds; it does not run a clock of
-        # its own. Completing a parked URB from another thread's timer means two
-        # independent 4 ms clocks beating against each other -- up to a full
-        # interval of added latency, and a missed poll when they drift in phase.
-        #
-        # This holds the *state object*, not a packed report, because pack()
-        # advances the sequence number: packing on a loop that runs faster than
-        # the host polls makes seq jump between delivered reports, and SDL's PS5
-        # driver reads it for drop detection. Packing here advances it exactly
-        # once per report that actually goes out.
-        self.input_state = None
-
-    def gamepad_node(self):
-        from . import evdev
-        mac = self.features[0x09][:6][::-1].hex(":")
-        return evdev.find_device(vendor=ds5_usb.VENDOR_ID, product=ds5_usb.PRODUCT_ID,
-                                 axes=True, uniq=mac, name="Wireless Controller")
-
-    # -- control ------------------------------------------------------------
 
     def control(self, setup, data):
         bm, request, value, index, length = struct.unpack("<BBHHH", setup)
@@ -261,25 +231,6 @@ class DualSense:
         if ep != EP_ISO_OUT:
             return self._stall(f"iso ep{ep}")
 
-        self.haptic_urbs += 1
-        self.haptic_bytes += len(data)
-        if self.first_iso is None:
-            # The wire layout of isochronous OUT was written from the protocol
-            # spec and has never been checked against real traffic. Keep the
-            # shape of the first URB so it can be: if the descriptor offsets and
-            # lengths do not tile `data` exactly, the unpacking is wrong and
-            # every channel reading zero would be a parsing artefact rather than
-            # silence.
-            self.first_iso = {
-                "packets": len(packets),
-                "data_len": len(data),
-                "descriptors": packets[:4],
-                "sum_length": sum(p[1] for p in packets),
-                "tiles": all(
-                    packets[i][0] + packets[i][1] == packets[i + 1][0]
-                    for i in range(len(packets) - 1)
-                ),
-            }
         if self.on_haptics:
             self.on_haptics(data, packets)
 

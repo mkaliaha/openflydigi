@@ -44,8 +44,10 @@ class Dispatch(unittest.TestCase):
 
     def test_dualsense_commands_share_usbip_checks_and_dispatch(self):
         from flydigi.cli import ds5_usbip
+        from flydigi.host import commands
 
         for name in ("flydigi-ds5", "flydigi-ds5-usbip"):
+            self.assertIn(commands.RELAY, commands.dependencies(name))
             main = runpy.run_path(str(ROOT / "tools" / name))["main"]
             self.assertIs(main, ds5_usbip.main)
             with self.subTest(script=name), patch.object(ds5_usbip, "serve", return_value=0) as serve, \

@@ -2,78 +2,64 @@
 # SPDX-License-Identifier: MIT
 
 """Apex 5 input and physical controller ownership for USB/IP."""
-from contextlib import contextmanager
+from __future__ import annotations
+
 import time
+from typing import Callable, Protocol
 
-from .. import ds5, dsmode, motion, relay
-from .legacy_feedback import LegacyFeedback
+from .. import ds5, motion, relay
+from . import controller_relay
+from .relay_client import FeedbackSink
 
 
-@contextmanager
-def connected_input(args, selector, publish, mask, log):
-    """Own the handle even across a partial open or virtual-device failure."""
-    pad = relay.PadLink(want_ctrl=not args.dump, want_motion=not args.no_motion,
-                        log=log, pad=selector, identified=publish, mask=mask)
-    try:
-        connected, problem = pad.open()
-        if not connected:
-            raise RuntimeError(problem)
-        log(f"input: {pad.name} ({pad.reader.path})")
+class LegacyWriter(controller_relay.PadOutput, Protocol):
+    @property
+    def inbox(self) -> FeedbackSink: ...
+
+    def connected(self, connected: bool) -> None: ...
+
+
+def run(args, log, meter, client, publish, *, renderer: Callable[..., LegacyWriter]):
+    pad = input_link(args, client.selector, publish, client.nodes, log)
+    writer = renderer(pad, args, log)
+    with controller_relay.receive(client, pad, writer.inbox, log):
         if pad.ctrl is not None:
             log(f"controller: {pad.ctrl.path}")
-        elif problem:
-            log(problem)
-        if pad.ctrl is not None and not args.no_motion:
-            log(f"motion stream: {'enabled' if pad.motion_on else 'FAILED to enable'}")
-        if not mask:
-            log(f"games: set {dsmode.IGNORE_DEVICES}")
-        yield LegacyInput(pad, args)
-    finally:
-        pad.close()
+            if not args.no_motion:
+                log(f"motion stream: {'enabled' if pad.motion_on else 'FAILED to enable'}")
+        source = LegacyInput(pad, args, writer)
+        controller_relay.serve(source, client, meter, log, publish)
 
 
-@contextmanager
-def running_feedback(pad, inbox, wake, log, *, audio=None):
-    """Join output before the input owner releases its controller."""
-    feedback = LegacyFeedback(pad, inbox, log=log, audio=audio)
-    feedback.worker.on_exit = wake.notify
-    try:
-        feedback.worker.start()
-        yield feedback
-    finally:
-        feedback.worker.close()
-        feedback.worker.check()
+def input_link(args, selector, publish, nodes, log):
+    """The owner registers cleanup before opening either physical handle."""
+    return relay.PadLink(want_ctrl=not args.dump, want_motion=not args.no_motion,
+                         log=log, pad=selector, identified=publish, nodes=nodes)
 
 
-class LegacyInput:
+class LegacyInput(controller_relay.PadInput):
     """Fold evdev, motion and battery events into a single virtual pad."""
 
-    def __init__(self, pad, args):
-        self.pad = pad
-        self.args = args
-        self.state = ds5.InputState()
-        self.frames = self.motion_frames = 0
-        self.motion_seconds = 0.0
+    def __init__(self, pad, args, feedback: LegacyWriter):
+        super().__init__(pad, args, feedback)
         self._next_info = 0.0
-        relay.build_state(pad.reader, self.state)
+        if pad.reader is not None:
+            relay.build_state(pad.reader, self.state)
 
-    def poll(self, inbox):
+    def poll(self):
         if not self.pad.poll():
             return
         if self.pad.connected:
             relay.build_state(self.pad.reader, self.state)
-            inbox.changed.set()  # wake the writer to replay the latest triggers
         else:
             relay.release(self.state)
-            inbox.disconnect()
+        self.feedback.connected(self.pad.connected)
 
     def read(self, ready):
         """Update the state sampled by the USB host every 4 ms."""
         pad = self.pad
-        if pad.motion_on and pad.ctrl is not None and pad.ctrl.fd in ready:
-            started = time.monotonic()
-            report = pad.read_motion()
-            self.motion_seconds += time.monotonic() - started
+        if pad.motion_fd in ready:
+            _, report = self.read_motion()
             if report and report[0] == "motion":
                 _, gyro, accel = report
                 self.state.gyro = [v * self.args.gyro_scale for v in gyro]

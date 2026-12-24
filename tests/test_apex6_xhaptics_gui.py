@@ -17,7 +17,8 @@ from tests.test_xhaptics_profiles import ProfileFixture
 from PySide6.QtCore import QEvent, QPointF, Qt
 from PySide6.QtGui import QWindow
 from PySide6.QtTest import QTest
-from flydigi import ds5_session, games, gpa6, mock, xhaptics_desktop as desktop, xhaptics_games, xhaptics_profiles as profiles
+from flydigi import ds5_session, dsmode, games, gpa6, mock
+from flydigi import xhaptics_desktop as desktop, xhaptics_games, xhaptics_profiles as profiles
 from gui.models.xhaptics import edit
 
 shell.QQuickStyle.setStyle("org.kde.desktop")
@@ -516,8 +517,14 @@ class PageTests(ProfileFixture):
         picker = self.app.devices
         selector = picker.pad
         controller = self.app.navigation.currentGpa6
+        feedback = {"restartable": False, "client_pid": None}
+
+        def sessions():
+            return {uid: dict(record, **feedback) for uid, record in ds5_session.active_sessions().items()}
+
         self.window.openSection(shell.ALL_SECTIONS.index("DualSense"))
-        with patch.object(shell.host_client, "sessions", side_effect=ds5_session.active_sessions), \
+        with patch.object(shell.host_client, "sessions", side_effect=sessions), \
+                patch.object(dsmode, "restart_controller") as restart, \
                 patch.object(shell.host_client, "stop_relay", return_value=True) as stop:
             with ds5_session.claim(selector, route=route, hide_physical=True) as publish, unavailable:
                 publish(picker.entry(picker.currentIndex), masked=True)
@@ -533,6 +540,8 @@ class PageTests(ProfileFixture):
                 self.assertEqual("xHaptics" in sections, route is ds5_session.APEX6)
                 self.assertIs(self.app.navigation.currentGpa6, controller)
                 self.assertEqual(self.control("batteryLabel").property("text"), "DualSense active")
+                self.check_feedback_controls(selector, route, feedback, restart)
+                stop.assert_not_called()
                 if route is ds5_session.APEX6:
                     self.open_page()
                     self.assertFalse(self.control("xhPlay").property("enabled"))
@@ -547,6 +556,55 @@ class PageTests(ProfileFixture):
             self.until(lambda: not self.app.dsmode.running and self.app.padReady)
         self.assertEqual(picker.pad, selector)
         self.assertFalse(shell.WARNINGS)
+
+    def check_feedback_controls(self, selector, route, feedback, restart):
+        apply = self.control("dsApply")
+        motors = self.control("dsMotorsToggle")
+        fusion = self.control("dsFusionTriggersToggle")
+        mask = self.control("dsHidePhysicalToggle")
+        self.assertFalse(motors.property("enabled"))  # An older relay still offers Stop.
+        self.assertFalse(fusion.property("enabled"))
+        self.assertTrue(self.control("dsFeedbackLocked").property("visible"))
+        self.assertFalse(mask.property("enabled"))
+        self.assertTrue(mask.property("checked"))
+        self.assertTrue(self.control("dsModeToggle").property("enabled"))
+        feedback["client_pid"] = 0
+        self.app.dsmode.refresh()
+        self.until(lambda: self.app.dsmode.waitingForController)
+        self.assertIn("Waiting", self.control("dsStatusRow").property("text"))
+        hint = self.control("dsFeedbackLocked").property("text")
+        self.assertIn(dsmode.attach_command(selector, route), hint)
+        self.assertEqual("--experimental-apex6" in hint, route is ds5_session.APEX6)
+        self.assertFalse(self.control("dsPadRow").property("visible"))
+        self.assertFalse(apply.property("visible"))
+        feedback.update(controller_error="Controller exited with status 1.")
+        self.app.dsmode.refresh()
+        self.until(lambda: "status 1" in self.control("dsFeedbackLocked").property("text"))
+        feedback.update(restartable=True, client_pid=42, motors=False, fusion_triggers=False)
+        self.app.dsmode.refresh()
+        self.until(lambda: motors.property("enabled"))
+        self.assertFalse(self.control("dsFeedbackLocked").property("visible"))
+        self.assertIn("client attached", self.control("dsStatusRow").property("text"))
+        self.assertTrue(apply.property("visible"))
+        self.assertFalse(apply.property("enabled"))
+        self.assertEqual(fusion.property("visible"), route is ds5_session.APEX6)
+        motors.click()
+        if route is ds5_session.APEX6:
+            fusion.click()
+            self.addCleanup(self.app.dsmode._settings.remove, self.app.dsmode._fusion_key)
+        restart.assert_not_called()
+        self.assertTrue(apply.property("enabled"))
+        restart.return_value.poll.return_value = None
+        apply.click()
+        restart.assert_called_once_with(selector, 42, route, motors=True, fusion_triggers=route is ds5_session.APEX6)
+        self.assertFalse(motors.property("enabled") or apply.property("enabled"))
+        feedback.update(client_pid=43, motors=True, fusion_triggers=route is ds5_session.APEX6)
+        self.app.dsmode.refresh()
+        self.until(lambda: not self.app.dsmode.busy)
+        self.assertTrue(motors.property("checked"))
+        self.assertFalse(apply.property("enabled"))
+        self.assertFalse(mask.property("enabled"))
+        self.assertTrue(mask.property("checked") and self.app.dsmode.physicalHidden)
 
     def test_routing_lifetime_and_switch(self):
         self.assertTrue(self.control("xhConfigurationNotice").property("visible"))

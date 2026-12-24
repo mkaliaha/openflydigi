@@ -327,7 +327,8 @@ def _bootstrap(tool: str, args: list[str]) -> NoReturn:
     user = _caller()
     env = dict(SYSTEM_ENV, HOME=user.pw_dir, USER=user.pw_name, LOGNAME=user.pw_name)
     with ExitStack() as pending:
-        if tool != "apex5-setup":
+        # A controller attaching to an existing proxy needs no USB helper.
+        if tool == "flydigi-ds5" and "--attach" not in args:
             relay, helper = socket.socketpair(type=socket.SOCK_SEQPACKET)
             pending.enter_context(relay)
             pending.enter_context(helper)

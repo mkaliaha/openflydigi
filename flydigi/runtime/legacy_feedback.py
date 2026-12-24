@@ -9,7 +9,7 @@ writer owns controller I/O, logging and optional grip audio processing.
 """
 from __future__ import annotations
 
-from collections import deque
+from argparse import Namespace
 from dataclasses import dataclass, field
 import heapq
 import itertools
@@ -18,14 +18,12 @@ import time
 from typing import Callable, Union
 
 from .. import ds5, effects, haptics, relay
+from .relay_protocol import MAX_LATENCY
 from .relay_workers import RelayWorker
 
 RIGHT_DELAY = 0.100
 # Allow a full delay window even at one changed R2 report per millisecond.
 MAX_EDGES = 128
-MAX_LATENCY = 0.040
-PCM_FRAME = 2 * haptics.CHANNELS
-MAX_BYTES = int(MAX_LATENCY * haptics.RATE) * PCM_FRAME
 PERIOD = 1.0 / haptics.RUMBLE_HZ
 
 Level = tuple[int, int]
@@ -79,9 +77,9 @@ class Levels:
 
 
 class Inbox:
-    """A bounded command queue, the latest audio block and a short meter window."""
+    """Space Station trigger deadlines, HID rumble and the newest audio block."""
 
-    def __init__(self, *, meter: bool = False, clock: Callable[[], float] = time.monotonic) -> None:
+    def __init__(self, *, play_audio: bool = True, clock: Callable[[], float] = time.monotonic) -> None:
         self.clock = clock
         self.changed = threading.Event()
         self._lock = threading.Lock()
@@ -92,10 +90,11 @@ class Inbox:
         self._unmapped: dict[str, ds5.TriggerEffect] = {}
         self._left = 0
         self._hid = SILENCE
+        self._grip_since = 0.0
+        self.play_audio = play_audio
         self._latest: Audio | None = None
-        self._meter: deque[Audio] = deque(maxlen=8 if meter else 0)
         self._disconnected = False
-        self.reports = self.peak_edges = self.peak_audio = 0
+        self.peak_edges = 0
         self.dropped_edges = self.dropped_audio = 0
 
     def _trim(self) -> None:
@@ -113,20 +112,20 @@ class Inbox:
         if earlier:
             self.changed.set()
 
-    def on_output(self, data: bytes) -> None:
+    def on_output(self, data: bytes, received_at: float | None = None) -> None:
         with self._lock:
-            self.reports += 1
             if not (33 <= len(data) <= 64 and data[0] == ds5.DS_OUTPUT_REPORT_USB):
                 return
-            now = self.clock()
+            now = self.clock() if received_at is None else received_at
             # The vendor uses exact flag values for two independent decisions.
             # Only the cached left motor participates in trigger translation.
             flags = data[1]
-            if flags in (1, 2, 3):
-                self._hid = (data[4], data[3])
-                self._enqueue(now, self._hid)
-            if flags in (1, 64):
-                self._left = data[4]
+            if now >= self._grip_since:
+                if flags in (1, 2, 3):
+                    self._hid = (data[4], data[3])
+                    self._enqueue(now, self._hid)
+                if flags in (1, 64):
+                    self._left = data[4]
             # PS5DataManager's trigger guard is always true, even on a
             # motor-only report. Inspect both blocks independently of flags.
             for side, offset in (("left", 22), ("right", 11)):
@@ -147,37 +146,30 @@ class Inbox:
                 # Each right-side change has its own timer, including Off.
                 self._enqueue(now + RIGHT_DELAY if side == "right" else now, command)
 
-    def on_haptics(self, data: bytes, _packets: object) -> None:
-        if not data or len(data) % PCM_FRAME:
-            return
-        block = self.clock(), data[-MAX_BYTES:]
+    def on_audio(self, pcm: bytes, received_at: float) -> None:
         with self._lock:
+            if not self.play_audio or received_at < self._grip_since:
+                return
             if self._latest is not None:
                 self.dropped_audio += 1
             else:
                 self.changed.set()
-            self._latest = block
-            self._meter.append(block)
-            self.peak_audio = max(self.peak_audio, len(self._meter), 1)
+            self._latest = received_at, pcm
 
-    def meter_blocks(self) -> list[bytes]:
-        with self._lock:
-            now = self.clock()
-            fresh = [data for stamp, data in self._meter if now - stamp <= MAX_LATENCY]
-            self._meter.clear()
-            return fresh
+    def _reset_levels(self) -> None:
+        # Also discard grip reports still in transit on the USB socket.
+        self._grip_since = self.clock()
+        self._hid = SILENCE
+        self._left = 0
+        self._latest = None
+        self._disconnected = True
 
     def disconnect(self) -> None:
-        """Discard timers and grip levels. Only the final trigger state survives."""
         with self._lock:
             self._pending.clear()
             self._overflow_until = None
             self._unmapped.clear()
-            self._hid = SILENCE
-            self._left = 0
-            self._latest = None
-            self._meter.clear()
-            self._disconnected = True
+            self._reset_levels()
         self.changed.set()
 
     def take_unmapped(self) -> list[ds5.TriggerEffect]:
@@ -194,6 +186,7 @@ class Inbox:
                 # changed while asleep, without replaying a burst of old shots.
                 self._pending.clear()
                 self._overflow_until = None
+                self._reset_levels()
                 return [self._effects[k] for k in sorted(self._effects)]
             now = self.clock()
             if self._overflow_until is not None and self._pending[0][0] <= now:
@@ -242,7 +235,7 @@ class Inbox:
 
 
 class LegacyFeedback:
-    """One physical writer. The input owner alone opens and closes descriptors."""
+    """Space Station translation, scheduling and optional grip audio."""
 
     def __init__(self, pad: relay.PadLink, inbox: Inbox, *, log: Callable[[str], None] | None = None,
                  audio: haptics.UsbRumble | None = None) -> None:
@@ -250,13 +243,29 @@ class LegacyFeedback:
         self.inbox = inbox
         self.log = log
         self.audio = audio
-        self.worker = RelayWorker("feedback worker", self._run, unblock=inbox.changed.set)
         self._generation: int | None = None
         self._last: Level | None = None
         self._last_hid: Level = SILENCE
         self._audio_until = self._next_pcm = 0.0
         self.motors: Level = SILENCE
-        self.dsp_seconds = 0.0
+        self.dsp_seconds = self._reported_dsp = 0.0
+        self._lock = threading.Lock()
+        self.worker = RelayWorker("feedback worker", self._run, unblock=inbox.changed.set)
+
+    def connected(self, connected: bool) -> None:
+        with self._lock:
+            if connected:
+                self.inbox.changed.set()
+            else:
+                self.inbox.disconnect()
+
+    def _run(self) -> None:
+        while not self.worker.cancelled.is_set():
+            with self._lock:
+                self.step(self.worker.cancelled)
+                timeout = self.timeout()
+            if not self.worker.cancelled.is_set():
+                self.inbox.changed.wait(timeout)
 
     def _process_levels(self, batch: Levels) -> None:
         if self.log and batch.hid != self._last_hid:
@@ -277,11 +286,11 @@ class LegacyFeedback:
                     self._audio_until = stamp + MAX_LATENCY
                     self._next_pcm = now + PERIOD
 
-    def _current(self, generation: int) -> bool:
-        return (not self.worker.cancelled.is_set() and self.pad.generation == generation
+    def _current(self, generation: int, cancelled: threading.Event | None) -> bool:
+        return (not (cancelled and cancelled.is_set()) and self.pad.generation == generation
                 and not self.pad.broken)
 
-    def step(self) -> None:
+    def step(self, cancelled: threading.Event | None = None) -> None:
         with self.pad.lock:
             generation = self.pad.generation
             changed = self._generation is not None and generation != self._generation
@@ -294,12 +303,12 @@ class LegacyFeedback:
                 if self.log:
                     self.log(f"{command.source} -> mode={command.mode} params={list(command.params)}")
             elif self.audio is not None:
-                continue  # --motors mixes the newest HID level with PCM below.
+                continue  # Mix only the newest HID level with PCM below.
             elif self.log:
                 self.log(f"rumble {command}")
             with self.pad.lock:
                 ctrl = self.pad.ctrl
-                if not self._current(generation):
+                if not self._current(generation, cancelled):
                     return
                 if ctrl is None:
                     continue
@@ -328,7 +337,7 @@ class LegacyFeedback:
         self._process_levels(batch)
         with self.pad.lock:
             ctrl = self.pad.ctrl
-            if ctrl is None or not self._current(generation):
+            if ctrl is None or not self._current(generation, cancelled):
                 return
             if self.inbox.clock() >= self._audio_until:
                 self.motors = SILENCE
@@ -341,13 +350,20 @@ class LegacyFeedback:
             except OSError:
                 self.pad.broken = True
 
-    def _run(self) -> None:
-        # A quiet USB startup establishes a neutral baseline for mixed grips.
-        if self.audio is not None:
-            self.inbox.changed.wait(0.1)
-        while not self.worker.cancelled.is_set():
-            self.step()
-            if self.worker.cancelled.is_set():
-                return
-            timeout = self.inbox.timeout(self._next_pcm if self.audio is not None else None, self._audio_until)
-            self.inbox.changed.wait(timeout)
+    def timeout(self) -> float | None:
+        return self.inbox.timeout(self._next_pcm if self.audio is not None else None, self._audio_until)
+
+    def status(self) -> str:
+        line = f"motors={self.motors} stale_dropped={self.inbox.dropped_audio} " if self.audio else ""
+        dsp = self.dsp_seconds
+        line += (f"dsp={(dsp - self._reported_dsp) * 1000:.0f}ms "
+                 f"edge_peak={self.inbox.peak_edges} edge_dropped={self.inbox.dropped_edges}")
+        self._reported_dsp = dsp
+        return line
+
+
+def space_station(pad: relay.PadLink, args: Namespace, log: Callable[[str], None]) -> LegacyFeedback:
+    audio = None
+    if args.motors:
+        audio = haptics.UsbRumble(gain=args.gain, crossover=args.crossover, gate=args.gate, curve=args.curve)
+    return LegacyFeedback(pad, Inbox(play_audio=args.motors), log=None if args.quiet else log, audio=audio)

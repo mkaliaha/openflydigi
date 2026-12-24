@@ -53,7 +53,8 @@ the translated mode and all five parameters independently for each side.
 An unsupported effect leaves that side's state unchanged.
 
 Changed effects use command 81 in preview mode. L2 is due immediately.
-Each R2 change is due 100 ms after receipt, including Off. For example,
+Each R2 change is due 100 ms after USB receipt, including Off. Time spent
+in the controller socket counts toward that delay. For example,
 Off followed by Weapon 0.2 ms later schedules two writes 0.2 ms apart.
 The writer preserves order when deadlines coincide. USB transfer time
 and host scheduling determine when writes actually complete. The delay
@@ -64,6 +65,105 @@ Space Station accepts HID motor levels when the first flag byte equals
 `26` on `01` or `40` (hex). With `--motors`, OpenFlydigi mixes the latest
 HID levels with grip audio. The 60 Hz audio processing interval leaves
 the trigger deadlines independent. Apex 6 and Pro use their own renderer.
+
+## Live feedback
+
+The [proxy](../../flydigi/runtime/usbip_relay.py) owns the virtual DualSense,
+USB/IP stream, UUID lock and optional physical mask. A separate controller
+process sends input and receives game output. The default launcher starts
+both. You can also [start them separately](../guides/gaming.md#running-the-proxy-and-controller-separately).
+
+The proxy accepts one connection at a time. On disconnect it releases held
+inputs and continues serving USB with a neutral report. A client crash,
+bad input packet or failed feedback worker leaves the virtual gamepad and
+audio device available to the next client. Each client starts with fresh
+game output. Stop the old client cleanly so it can reset physical effects.
+An abrupt exit can leave the physical controller in its last mode.
+
+### Connecting a new renderer
+
+A new controller can be a standalone executable in any language. Connect to
+the path printed by the proxy, normally
+`/run/user/<uid>/flydigi-relays/<controller-uuid>.usb` without the `uid:`
+prefix. The fallback directory is `~/.cache/flydigi-relays`. Use a local
+`AF_UNIX` socket of type `SOCK_SEQPACKET`. Both ends check the user ID with
+`SO_PEERCRED`. The [Python client](../../flydigi/runtime/relay_client.py)
+also checks the proxy PID against the locked session record.
+
+Each row below represents one packet. The letters are single ASCII bytes.
+Receive with `recvmsg` and space for 15,369 bytes and four file descriptors.
+The [wire format](../../flydigi/runtime/relay_protocol.py) needs no renderer
+ID, registration, D-Bus service or application imports.
+
+| Direction | Packet | Meaning |
+|---|---|---|
+| Proxy → client | `DS5/1` or `DS5/1 masked` | First packet. A second client receives `busy` and EOF. |
+| Client → proxy | 64 bytes beginning with `01` hex | Raw [DualSense input report](../../flydigi/ds5.py) every 4 ms. The proxy supplies the sequence byte at offset 7 and preserves sensor clock deltas at offsets 28–31 across attachments. |
+| Proxy → client | `H` followed by a little-endian uint64 and HID data | Monotonic nanoseconds at receipt, then one original USB output report including its report ID. |
+| Proxy → client | `A` followed by a little-endian uint64 and PCM | Monotonic nanoseconds at receipt, then up to 40 ms of 48 kHz four-channel signed 16-bit little-endian audio. USB packet padding is removed. |
+| Proxy → client | `M` with optional descriptors | Replace the masked handles on a physical disconnect or reconnect. |
+
+Check the greeting before decoding reports. If the version differs, close
+any received handles and the socket.
+
+The proxy returns to neutral if it receives no input for 100 ms. Keep reading
+the socket while rendering. The proxy may drop audio under backpressure.
+Invalid input or failure to deliver HID or handle changes ends the output
+stream. The proxy ignores further input and keeps the slot reserved while
+the client cleans up. On EOF, stop physical output, close the handles and
+then close the socket. Closing the socket or shutting down its write side
+releases the slot. A stalled client must exit before a replacement can attach.
+On shutdown the proxy allows up to three seconds for client cleanup before
+releasing the mask.
+
+The masked greeting and each `M` carry the complete current set of handles
+via `SCM_RIGHTS`. An empty set means the physical pad is absent. Otherwise
+the order is hidraw control, evdev input, a separate hidraw motion reader,
+and optional writable evdev for rumble. All handles start in nonblocking
+mode on each handoff. The [mask owner](../../flydigi/runtime/relay_nodes.py)
+opens and verifies the selected pad as the logged-in user before hiding it.
+Only the proxy holds the helper channel. Check the full identity on the
+received handle before driving the pad. Close old copies at each change.
+Masking prevents ordinary path opens. A local program running as the same
+user can deliberately connect to an idle proxy and receive the handles.
+
+The [integration test](../../tests/test_relay_runtime.py) uses a standalone
+client with only standard library imports, kills it while it sends input,
+then connects another client to the same virtual device.
+
+### Reusing the Apex 5 input loop
+
+The [shared runner](../../flydigi/runtime/controller_relay.py) handles startup,
+worker shutdown, optional readback and status for both controller families.
+An early input event leaves the 4 ms report deadline in place. After a
+delay the runner sends the latest input once and skips missed reports.
+
+Pass a renderer factory to [`legacy_relay.run`](../../flydigi/runtime/legacy_relay.py).
+The factory receives the pad link, arguments and logger. Its writer supplies
+an inbox, a worker, `connected(bool)` for link changes and `status()` for
+diagnostics. See [`space_station`](../../flydigi/runtime/legacy_feedback.py).
+
+The inbox starts receiving game output before the pad opens. It handles
+`on_output(data, received_at)` and `on_audio(pcm, received_at)`. The proxy
+strips USB padding. Use the original monotonic time in seconds so socket
+and writer delays share the same 40 ms audio budget.
+
+Apex 5 uses separate hidraw queues for feedback and motion so draining
+old command replies preserves motion samples and battery updates. During
+cleanup the client rechecks the full UUID before resetting the pad.
+
+### Bundled controller settings
+
+The [desktop](../guides/gaming.md#changing-feedback-during-a-game) stages
+grip audio and trigger mode until **Apply**. The host launcher checks the
+selected UUID and controller PID, stops the desktop client, waits for its
+cleanup and attaches a fresh process. Terminal and external clients manage
+their own settings. The proxy keeps the same USB device and physical mask.
+
+The [Apex 6 session](../../flydigi/ds5_apex6.py) selects its
+[trigger renderer](../../flydigi/runtime/gpa6_triggers.py) at startup.
+With `--no-motion`, independent triggers still need raw travel. Shared
+Fusion uses XInput alone. Each session leaves pre-existing raw streams alone.
 
 ## USB/IP architecture and privilege boundary
 
@@ -96,9 +196,8 @@ then starts a fresh user interpreter before importing any application code.
 An invalid command never requests a port. A root shell without an invoking
 user cannot start a relay. The former debugging flag `--stay-root` is rejected.
 
-The user relay owns the UUID lock, USB traffic, device handles, feedback,
-audio processing and log. It accepts a normal user stop signal. Closing the
-stream releases the port. The physical controller still needs udev access.
+Stopping the proxy closes the USB stream and releases the port. The
+controller process owns input mapping, feedback and audio processing. The physical controller still needs udev access.
 
 ```bash
 tools/apex5-setup install-rules
@@ -171,16 +270,20 @@ leaves the controller-data route alone when enabling raw motion.
 `--verify` reads the relay's own virtual `054c:0ce6` evdev node and counts
 reads that complete at least one input frame. A read can contain multiple
 events and frames. Use the counter to check whether input reaches the OS.
-It cannot measure individual event rates or packet loss.
+It cannot measure individual event rates or packet loss. Readback starts
+after 1.5 seconds while normal input and feedback run. An inaccessible or
+lost readback node disables verification for the rest of the session.
 
 ## USB/IP options
 
 | Option | Default | Meaning |
 |---|---:|---|
 | `--device SELECTOR` | Apex 5 route defaults to the first supported legacy pad. Required on both Apex 6 models. | Select by full UUID, UID prefix, hidraw path, MAC or Apex 5 nickname. Each session pins the resolved UUID. |
+| `--proxy-only` | off | Serve USB/IP and the optional mask. Pass controller settings to `--attach` instead. |
+| `--attach` | off | Connect a controller to an existing proxy by full UUID. |
 | `--hide-physical` | off | Mask the selected physical controller while serving the virtual DualSense. Requires `--device`. |
 | `--experimental-apex6` | off | Select the USB/IP route for an Apex 6 or Apex 6 Pro. |
-| `--fusion-triggers` | off | With `--experimental-apex6`, mix both effects into a shared waveform for the session. The default uses independent presets. |
+| `--fusion-triggers` | off | With `--experimental-apex6`, start with both effects mixed into a shared waveform. The default uses independent presets. |
 | `--dump` | off | Apex 5 only. Decode output effects without driving the physical pad. The relay still reads physical input and verifies identity. |
 | `--quiet` | off | Suppress per-effect output on the Apex 5 route. Both Apex 6 models already log periodic totals. |
 | `--no-motion` | off | Disable gyro and accelerometer forwarding. Apex 6 Mode 4 still reads raw trigger travel. Shared Fusion uses XInput alone for travel. |
@@ -213,7 +316,9 @@ rescales each band's level, applies gain and shaping, and combines it with HID
 rumble by taking the stronger value for each motor. Low frequencies drive the
 left motor and high frequencies drive the right. Apex 5 sends continuous motor
 updates without waiting for a command ACK. Base Apex 6 sends an evdev
-`FF_RUMBLE` effect.
+`FF_RUMBLE` effect that expires after 150 ms. The writer refreshes held
+levels halfway through the effect. When reusing a masked handle, a new
+client clears any previous effects owned by that handle.
 
 The Pro preserves left/right separation. Its 350 Hz low-pass filter feeds
 a 1 kHz stereo waveform stream. Each 8 ms packet has an independent sample
@@ -260,7 +365,7 @@ On Apex 5 the worker expires audio after 40 ms. The queue holds up to
 per millisecond. On overload it retains the last release and final valid
 state per side and the latest grip level. Disconnect discards queued
 transitions. The verified replacement handle receives only the final
-trigger state. A fatal worker failure ends the relay.
+trigger state. A fatal feedback worker failure ends only the controller client.
 
 The [synthetic relay benchmark](../../tests/bench_relay.py) exercises 240
 input reports and 960 audio blocks per trial. Compare normal input gaps
@@ -270,15 +375,18 @@ See [test instructions](testing.md#architecture-checks).
 The relay writes a per-run log to
 `$XDG_STATE_HOME/flydigi/ds5-relay-<uuid>.log` when the desktop starts it.
 The default state directory is `~/.local/state`. Terminal launches write to
-stdout. The [desktop parser](../../flydigi/dsmode.py) reads these counters.
+stdout. Every ten seconds the bundled client publishes the counters below
+in its locked `.client` record. The [desktop](../../gui/models/dsmode.py)
+only shows counters for the attached PID, including clients started in a
+terminal. The log remains available for diagnostics.
 
 | Counter | Meaning |
 |---|---|
-| `reports` | Virtual input reports sent to the host. |
+| `reports` | Input reports sent by the controller client to the proxy. |
 | `evdev` | Physical evdev reads containing input. |
 | `motion` | Motion updates accepted by the relay. |
-| `out` | Host HID output reports, including initialization and stop commands. |
-| `iso_urbs` | USB audio transfers, including digital silence. |
+| `out` | Host HID output reports received by this client. |
+| `iso_urbs` | USB audio blocks received by this client, including digital silence. |
 | `loopback` | Virtual input reads that complete a frame with `--verify`. |
 | `pad` | `1` while physical input is connected, otherwise `0`. |
 | `drops` | Physical-pad disconnections detected. |
@@ -301,8 +409,8 @@ counts alone cannot identify the application or the vibration source.
   can be waiting for a pull or an acknowledgement.
 - In shared Fusion, `nonneutral_trigger_frames` counts writes by selector.
   Both held triggers can feel one signal even when the selector names one side.
-- On the Pro, `--haptics` also logs
-  `nonneutral_grip_frames` for each grip after mixing audio and HID rumble.
+- On the Pro, the writer logs `nonneutral_grip_frames` for each grip
+  after mixing audio and HID rumble.
   To attribute those writes to audio, check for actuator-channel signal while
   HID grip rumble is inactive. The [game tests](game-detection.md#dualsense-mode)
   also record what the operator felt.
@@ -337,6 +445,8 @@ Run the model, translation and feedback tests without root, a pad or a vhci port
 
 ```bash
 python3 tests/test_dsmode.py
+python3 tests/test_host_helper.py
+python3 tests/test_relay_runtime.py
 python3 tests/test_privilege.py
 python3 tests/test_pad_mask.py
 python3 tests/test_relay.py

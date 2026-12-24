@@ -136,13 +136,16 @@ TestCase {
         compare(findChild(page, "dsLaunchOption").visible, !App.dsmode.hidePhysical);
     }
 
-    function test_the_haptic_switch_is_locked_while_the_relay_runs() {
-        // It is read once at startup, so offering to change it mid-session
-        // would say something the running relay is not doing.
+    function test_feedback_switches_follow_the_selected_relay() {
         let motors = findChild(page, "dsMotorsToggle");
         verify(motors, "no haptic-audio switch");
-        compare(motors.enabled, App.dsmode.canStart && !App.dsmode.running && !App.dsmode.busy);
+        compare(motors.enabled, App.dsmode.canConfigure && !App.dsmode.busy);
         compare(motors.checked, App.dsmode.motors);
+        let fusion = findChild(page, "dsFusionTriggersToggle");
+        compare(fusion.visible, App.dsmode.supportsFusion);
+        compare(fusion.enabled, fusion.visible && App.dsmode.canConfigure && !App.dsmode.busy);
+        compare(fusion.checked, App.dsmode.fusionTriggers);
+        compare(findChild(page, "dsApply").visible, App.dsmode.running && App.dsmode.canConfigure);
     }
 
     function test_the_pad_row_speaks_for_the_apex_5_and_not_for_ds_mode() {

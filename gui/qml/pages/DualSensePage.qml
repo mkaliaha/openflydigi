@@ -25,11 +25,6 @@ Kirigami.ScrollablePage {
     objectName: "dualSensePage"
     title: "DualSense"
 
-    // Reads the process table, so it runs only while someone is looking -- and
-    // making that true is `Main.qml`'s job, not this page's. It used to be
-    // started here, from `Component.onCompleted`, which on a page Kirigami
-    // never destroys means "started for the rest of the session".
-
     ColumnLayout {
         spacing: 0
 
@@ -38,6 +33,17 @@ Kirigami.ScrollablePage {
             visible: App.dsmode.helperError !== ""
             text: App.dsmode.helperError
             type: Kirigami.MessageType.Warning
+        }
+
+        Kirigami.InlineMessage {
+            objectName: "dsFeedbackLocked"
+            Layout.fillWidth: true
+            visible: App.dsmode.running && !App.dsmode.busy && !App.dsmode.canConfigure && App.dsmode.helperError === ""
+            text: App.dsmode.waitingForController
+                  ? (App.dsmode.controllerError || "The DualSense proxy is waiting for a controller client.")
+                    + "\nAttach a controller with " + App.dsmode.attachCommand
+                  : "This controller client manages its own feedback settings."
+            type: App.dsmode.controllerError ? Kirigami.MessageType.Warning : Kirigami.MessageType.Information
         }
 
         Kirigami.InlineMessage {
@@ -82,7 +88,7 @@ Kirigami.ScrollablePage {
                 description: App.dsmode.exclusive
                     ? "Use XInput mode. The trigger motors vibrate with supported adaptive effects "
                       + "as you press L2 or R2. The grips play rumble and optional haptic audio. "
-                      + "Gyro and accelerometer input use the pad’s motion sensor. Stop emulation to edit this controller."
+                      + "Gyro and accelerometer input use the pad’s motion sensor. Stop emulation to edit controller profiles."
                     : "Create a virtual USB controller for this pad. Each enabled pad "
                       + "appears as a separate DualSense. Attaching it requires authentication."
                 value: App.dsmode.running
@@ -122,7 +128,7 @@ Kirigami.ScrollablePage {
                              : "Independent motors (Mode 4) use raw trigger travel. If the raw input stream "
                                + "is unavailable, active triggers may act as on/off buttons."
                 value: App.dsmode.fusionTriggers
-                enabled: App.dsmode.canStart && !App.dsmode.running && !App.dsmode.busy
+                enabled: visible && App.dsmode.canConfigure && !App.dsmode.busy
                 onMoved: (wanted) => App.dsmode.fusionTriggers = wanted
             }
 
@@ -137,10 +143,22 @@ Kirigami.ScrollablePage {
                              : "The relay splits haptic audio into low and high frequencies "
                                + "for the two rotary grip motors."
                 value: App.dsmode.motors
-                // Read once at startup, so changing it mid-session would say
-                // something the running relay is not doing.
-                enabled: App.dsmode.canStart && !App.dsmode.running && !App.dsmode.busy
+                enabled: App.dsmode.canConfigure && !App.dsmode.busy
                 onMoved: (wanted) => App.dsmode.motors = wanted
+            }
+
+            FormCard.FormDelegateSeparator { visible: App.dsmode.running && App.dsmode.canConfigure }
+
+            FormCard.FormTextDelegate {
+                visible: App.dsmode.running && App.dsmode.canConfigure
+                text: "Restart the controller client to apply changes"
+                description: "Input pauses briefly. The virtual DualSense stays connected and the physical mask stays unchanged."
+                trailing: Controls.Button {
+                    objectName: "dsApply"
+                    text: "Apply"
+                    enabled: App.dsmode.hasChanges && !App.dsmode.busy
+                    onClicked: App.dsmode.applyChanges()
+                }
             }
 
             FormCard.FormDelegateSeparator {}
@@ -169,14 +187,17 @@ Kirigami.ScrollablePage {
                 objectName: "dsStatusRow"
                 text: App.dsmode.busy
                       ? "Working…"
-                      : "Attached — " + App.dsmode.inputReports + " reports served"
+                      : App.dsmode.waitingForController ? "Waiting for a controller client"
+                      : !App.dsmode.statsAvailable ? "Controller client attached"
+                      : "Attached — " + App.dsmode.inputReports + " input reports sent"
                 description: App.dsmode.detail
             }
 
-            FormCard.FormDelegateSeparator {}
+            FormCard.FormDelegateSeparator { visible: App.dsmode.statsAvailable }
 
             FormCard.FormTextDelegate {
                 objectName: "dsPadRow"
+                visible: App.dsmode.statsAvailable
                 // Said out loud because the two pads are now genuinely
                 // independent: the Apex 5 leaves the USB bus every time it
                 // sleeps, and the virtual DualSense above stays attached
@@ -196,20 +217,22 @@ Kirigami.ScrollablePage {
                                 : "The virtual pad stays attached. On reconnect, the relay waits for new game feedback.")
             }
 
-            FormCard.FormDelegateSeparator {}
+            FormCard.FormDelegateSeparator { visible: App.dsmode.statsAvailable }
 
             FormCard.FormTextDelegate {
                 objectName: "dsGameRow"
+                visible: App.dsmode.statsAvailable
                 text: "Host HID output"
                 description: App.dsmode.outputReports + " output reports received"
             }
 
-            FormCard.FormDelegateSeparator {}
+            FormCard.FormDelegateSeparator { visible: App.dsmode.statsAvailable }
 
             FormCard.FormTextDelegate {
                 objectName: "dsHapticRow"
-                text: "USB audio transfers"
-                description: App.dsmode.hapticUrbs + " transfers received, including silence"
+                visible: App.dsmode.statsAvailable
+                text: "Controller audio"
+                description: App.dsmode.hapticUrbs + " blocks received, including silence"
             }
         }
 
@@ -251,7 +274,7 @@ Kirigami.ScrollablePage {
 
             FormCard.FormTextDelegate {
                 objectName: "dsRestartNote"
-                text: "Turn this on before starting the game"
+                text: "Start DualSense emulation before opening the game"
                 description: "Some games open the controller audio device only at launch. "
                              + "If grip audio is silent after attaching the relay, the game may need to be restarted."
             }

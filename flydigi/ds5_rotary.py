@@ -8,18 +8,25 @@ import math
 
 from . import evdev, evdev_rumble, haptics
 
+# The mask owner retains the evdev handle if the client dies. Renew a held
+# level halfway through a finite effect so the kernel can stop it on its own.
+HOLD_MS = 150
 
-def open_rumble(input_path, hidraw_path):
+
+def open_rumble(input_path, hidraw_path, *, nodes=None):
     """Open the selected gamepad's FF_RUMBLE fd; either path can move on reconnect."""
     root = evdev.usb_device_of_hidraw(hidraw_path)
     if not input_path or not root:
         raise OSError(errno.ENODEV, "selected controller has no USB gamepad")
-    output = evdev_rumble.RumbleOutput(input_path)
+    output = (evdev_rumble.RumbleOutput(input_path) if nodes is None else
+              evdev_rumble.RumbleOutput(input_path, fd=nodes.rumble_fd(input_path)))
     try:
         if (not evdev.input_belongs_to(output.fd, input_path, root)
                 or evdev.usb_device_of_hidraw(hidraw_path) != root):
             raise OSError(errno.ENODEV, "selected gamepad changed while opening rumble")
-        output.require_gamepad_rumble()
+        slots = output.require_gamepad_rumble()
+        if nodes is not None:
+            output.clear_owned_effects(slots)
         return output
     except BaseException:
         output.close()
@@ -34,16 +41,19 @@ class RotaryGrips:
         self.output = output
         self.audio = haptics.UsbRumble(gain=gain, crossover=crossover, gate=gate, curve=curve)
         self.playing = (0, 0)
+        self.refresh_at = 0.0
 
     def reset_filter(self):
         self.audio.reset()
 
-    def write(self, pcm, rumble):
+    def write(self, pcm, rumble, now):
         """Send the latest combined USB audio and HID levels to the selected gamepad."""
         levels = haptics.mix_rumble(rumble, self.audio.update(pcm))
-        if levels != self.playing:
-            if any(levels):
-                self.output.play(levels[0] * 257, levels[1] * 257, duration_ms=0)
-            else:
-                self.output.stop()
-            self.playing = levels
+        if any(levels):
+            if levels == self.playing and now < self.refresh_at:
+                return
+            self.output.play(levels[0] * 257, levels[1] * 257, duration_ms=HOLD_MS)
+            self.refresh_at = now + HOLD_MS / 2000
+        elif any(self.playing):
+            self.output.stop()
+        self.playing = levels

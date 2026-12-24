@@ -289,8 +289,8 @@ mappings. [SDL #16596](https://github.com/libsdl-org/SDL/issues/16596) · [ApexS
 ### Trigger feedback
 
 Both Apex 6 models offer **independent presets** by default and **shared
-Fusion** with `--fusion-triggers`. The choice stays fixed through reconnects,
-missing acknowledgements and lost motion reports. Each flagged 11-byte
+Fusion** with `--fusion-triggers`. You can [switch renderers during a game](dualsense.md#live-feedback).
+The last accepted choice survives reconnects and lost motion reports. Each flagged 11-byte
 DualSense block updates one side. The relay retains the latest recognized
 effect per side between output ticks. Unflagged sides and unknown IDs keep
 their previous effect. A stop and reapplication between ticks can merge.

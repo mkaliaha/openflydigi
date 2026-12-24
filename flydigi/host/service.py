@@ -73,7 +73,12 @@ def reply(method, args):
             status = ds5_session.public_status(record)
             fields = {key: GLib.Variant("b", status[key]) for key in ds5_session.PUBLIC_FLAGS}
             fields["pid"] = GLib.Variant("u", status["pid"])
+            if "client_pid" in status:
+                fields["client_pid"] = GLib.Variant("u", status["client_pid"])
+            if "controller_error" in status:
+                fields["controller_error"] = GLib.Variant("s", status["controller_error"])
             fields["pad"] = GLib.Variant("a{ss}", status["pad"])
+            fields["stats"] = GLib.Variant("a{st}", status["stats"])
             relays[uid] = fields
         return GLib.Variant("(a{sa{sv}})", (relays,))
     raise ValueError(f"Unknown method {method}")

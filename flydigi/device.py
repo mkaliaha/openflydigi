@@ -20,6 +20,8 @@ per-game driver rewrites trigger effects as often as every 50 ms, and the
 config editor streams whole profiles -- so an exchange is not just a write.
 See `Controller.claim`.
 """
+from __future__ import annotations
+
 import contextlib
 import fcntl
 import glob
@@ -201,7 +203,7 @@ class Controller:
     dialect = "legacy"
     unnumbered_legacy = False
 
-    def __init__(self, path: str):
+    def __init__(self, path: str, *, fd: int | None = None):
         self.path = path
         node = os.path.basename(self.path)
         ids = hid_ids(node)
@@ -216,7 +218,7 @@ class Controller:
             else:
                 self.report_layout = gpa6.report_layout(descriptor)
                 self.dialect = "gpa6"
-        self.fd = os.open(self.path, os.O_RDWR | os.O_NONBLOCK)
+        self.fd = os.dup(fd) if fd is not None else os.open(self.path, os.O_RDWR | os.O_NONBLOCK)
         # flock is per *open file description*, so two Controllers in one
         # process already exclude each other -- but two threads sharing one
         # Controller would not. This covers that case; between them the pair

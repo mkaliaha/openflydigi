@@ -49,13 +49,13 @@ class _Effect(C.Structure):
 
 
 class RumbleOutput:
-    def __init__(self, path):
-        self.fd = os.open(path, os.O_RDWR | os.O_NONBLOCK)
+    def __init__(self, path, *, fd=None):
+        self.fd = fd if fd is not None else os.open(path, os.O_RDWR | os.O_NONBLOCK)
         self.effect_id = -1
         self._uploaded = None
 
     def require_gamepad_rumble(self):
-        """Check the opened fd supplies gamepad axes/buttons and uploadable rumble."""
+        """Check the gamepad and return its number of force-feedback slots."""
         if (not _has_codes(self.fd, evdev.EV_KEY, evdev.BTN_SOUTH)
                 or not _has_codes(self.fd, evdev.EV_ABS, evdev.ABS_X, evdev.ABS_Y,
                                   evdev.ABS_Z, evdev.ABS_RZ)):
@@ -66,6 +66,22 @@ class RumbleOutput:
         _read_evdev(self.fd, 0x84, slots)  # EVIOCGEFFECTS
         if slots[0] <= 0:
             raise OSError(errno.EOPNOTSUPP, "selected gamepad has no force-feedback slots")
+        return slots[0]
+
+    def _erase(self, effect_id):
+        fcntl.ioctl(self.fd, (1 << 30) | (C.sizeof(C.c_int) << 16) | (ord('E') << 8) | 0x81,
+                    effect_id)
+
+    def clear_owned_effects(self, slots):
+        """Reclaim effects left by a previous user of this open file description."""
+        for effect_id in range(slots):
+            try:
+                # EVIOCRMFF checks ownership before stopping the effect.
+                # An EV_FF stop by ID alone could stop another application's effect.
+                self._erase(effect_id)
+            except OSError as exc:
+                if exc.errno not in (errno.EINVAL, errno.EACCES):  # empty or another owner
+                    raise
 
     def play(self, strong, weak, duration_ms=150):
         """Start/update an effect; duration 0 holds until stop or fd closure."""
@@ -94,8 +110,7 @@ class RumbleOutput:
         try:
             self.stop()
             if self.effect_id >= 0 and self.fd is not None:
-                fcntl.ioctl(self.fd, (1 << 30) | (C.sizeof(C.c_int) << 16) | (ord('E') << 8) | 0x81,
-                            self.effect_id)
+                self._erase(self.effect_id)
         finally:
             if self.fd is not None:
                 os.close(self.fd)

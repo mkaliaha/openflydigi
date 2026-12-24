@@ -56,8 +56,11 @@ def serve(directory, *, short_idle=False):
 def claim(directory, selector):
     ds5_session._directory = lambda: directory
     route = ds5_session.LEGACY if selector == FIRST else ds5_session.APEX6
-    with ds5_session.claim(selector, route=route, motors=True, fusion_triggers=route == ds5_session.APEX6) as publish:
+    with ds5_session.claim(selector, route=route) as proxy, ds5_session.controller(
+            selector, route=route, motors=True, fusion_triggers=route == ds5_session.APEX6) as publish:
+        proxy.applied("client_pid", os.getpid())
         publish(dict(model="Apex 5" if selector == FIRST else "Apex 6 Pro", nickname="Desk"))
+        publish.applied("stats", dict(reports=123, pad=0, iso_urbs=456))
         print("ready", flush=True)
         time.sleep(60)
 
@@ -112,6 +115,16 @@ class HostHelperTests(unittest.TestCase):
         with self.assertRaises(host_client.MissingHelper):
             host_client.info()
 
+    def test_waiting_proxy_reports_a_failed_controller_until_replacement(self):
+        service = self.process(sys.executable, __file__, "serve", self.directory)
+        self.wait_for_helper(service)
+        with patch.object(ds5_session, "_directory", return_value=self.directory), ds5_session.claim(FIRST) as proxy:
+            self.assertNotIn("controller_error", host_client.sessions()[FIRST])
+            proxy.applied("controller_error", "Controller exited with status 1.")
+            self.assertEqual(host_client.sessions()[FIRST]["controller_error"], "Controller exited with status 1.")
+            proxy.applied("client_pid", os.getpid())
+            self.assertNotIn("controller_error", host_client.sessions()[FIRST])
+
     def test_two_clients_share_the_helper(self):
         with self.assertRaises(host_client.MissingHelper):
             host_client.info()
@@ -142,6 +155,8 @@ class HostHelperTests(unittest.TestCase):
         self.assertEqual(sessions[FIRST]["pad"]["nickname"], "Desk")
         self.assertFalse(dsmode.state(FIRST, sessions=sessions)["fusion_triggers"])
         self.assertTrue(dsmode.state(SECOND, sessions=sessions)["fusion_triggers"])
+        self.assertEqual(sessions[FIRST]["stats"], dict(reports=123, pad=0, iso_urbs=456))
+        self.assertEqual(sessions[FIRST]["client_pid"], first.pid)
         with patch.object(host_client, "_call", side_effect=host_client.MissingHelper), \
                 patch.object(ds5_session, "_directory", return_value=self.directory), \
                 patch.object(environment, "is_flatpak", return_value=False):
@@ -247,6 +262,8 @@ class HostHelperTests(unittest.TestCase):
         with patch.object(host_client, "_call", return_value=[reply]):
             session = host_client.sessions()[FIRST]
         self.assertFalse(session["fusion_triggers"])
+        self.assertFalse(session["restartable"])
+        self.assertNotIn("client_pid", session)
         self.assertEqual(session["pid"], 42)
         with patch.object(ds5_session, "current", return_value=record):
             self.assertEqual(dsmode.state(FIRST), dsmode.state(FIRST.upper(), sessions={FIRST: session}))
@@ -254,7 +271,8 @@ class HostHelperTests(unittest.TestCase):
     def test_public_v1_status_hides_process_metadata_and_defaults_older_fields(self):
         record = {"usb": True, "pid": 42, "start": 900, "pad": {"model": "Desk", "nickname": None}}
         expected = dict(usb=True, pid=42, native=False, motors=False, logged=False,
-                        hide_physical=False, masked=False, fusion_triggers=False, pad={"model": "Desk"})
+                        hide_physical=False, masked=False, fusion_triggers=False,
+                        restartable=False, stats={}, pad={"model": "Desk"})
         self.assertEqual(ds5_session.public_status(record), expected)
         with patch.object(ds5_session, "current", return_value=record):
             self.assertEqual(dsmode.state(FIRST), dsmode.state(FIRST, sessions={FIRST: expected}))

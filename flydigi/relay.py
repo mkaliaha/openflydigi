@@ -19,9 +19,7 @@ import time
 from . import ds5, ds5_session, effects, evdev, gpa6, identity, motion, registry
 from .device import DeviceBusy, DeviceNotFound
 from .domain.devices import LEGACY_FEEDBACK_CAPABILITY, Driver, Operation
-from .drivers.access import verified_legacy_target
-
-FLYDIGI_VID, FLYDIGI_PID = 0x37D7, 0x2501
+from .drivers.access import verified_legacy_target, verify_handle
 
 # Positional mapping: Xbox layout -> DualSense layout.
 #
@@ -290,20 +288,12 @@ class PadLink:
     CHECK_INTERVAL = 2.0
 
     def __init__(self, want_ctrl=True, want_motion=True, log=None,
-                 clock=time.monotonic, pad=None, identified=None, mask=None):
+                 clock=time.monotonic, pad=None, identified=None, nodes=None):
         self.want_ctrl = want_ctrl
         self.want_motion = want_motion
-        # Which pad, on a desk with more than one. A selector -- see
-        # `flydigi/registry.py` -- or None for "whichever the bus offers
-        # first", which is what one pad means and what this always did.
-        #
-        # It has to pin *both* nodes or it is worse than nothing. Two Apex 5s
-        # share a vendor id, a product id and all three input-node names, so
-        # every filter `evdev.find_device` has matches both, and a relay that
-        # chose the vendor node by uid and the input node by name would read
-        # one pad's sticks while writing the other pad's triggers. What links
-        # them is the USB device they both hang off.
-        self.mask = mask
+        # Both handles must belong to the selected USB device. Two receivers
+        # can expose identical input names and product IDs.
+        self.nodes = nodes
         self.identified = identified
         self.entry = None
         self.pad = pad
@@ -312,6 +302,7 @@ class PadLink:
         self.path = None
         self.reader = None
         self.ctrl = None
+        self._motion_reader = None
         self.name = None
         self.motion_on = False
         self._motion_requested = False
@@ -333,13 +324,18 @@ class PadLink:
         """Whether input is reaching us. The vendor node is a bonus, not this."""
         return self.reader is not None
 
+    @property
+    def motion_fd(self):
+        return self._motion_reader.fd if self.motion_on and self._motion_reader is not None else None
+
     def fds(self):
         """What to select on. Empty while the pad is away, which is legal."""
         out = []
         if self.reader is not None:
             out.append(self.reader.fileno())
-        if self.motion_on and self.ctrl is not None:
-            out.append(self.ctrl.fd)
+        fd = self.motion_fd
+        if fd is not None:
+            out.append(fd)
         return out
 
     # -- opening ------------------------------------------------------------
@@ -368,17 +364,22 @@ class PadLink:
                 # peer verification can fail or be interrupted before adoption.
                 with ExitStack() as pending:
                     pending.callback(reader.close)
-                    if self.uid:
-                        try:
+                    pending.callback(self._close_nodes)
+                    try:
+                        if self.uid:
                             self._verify_input_peer()
                             if (evdev.usb_device_of_hidraw(self.path) != self.usb_root
                                     or not reader.belongs_to(self.usb_root)):
                                 raise DeviceNotFound("Selected input changed while opening")
-                        except (OSError, DeviceBusy, DeviceNotFound, identity.WrongDevice, gpa6.ProtocolError) as exc:
-                            self.path = self.usb_root = None
-                            return False, str(exc)
-                        if self.identified:
-                            self.identified(self.entry)
+                        # A passed fd may have queued events from a previous
+                        # client. A fresh open also needs already-held buttons.
+                        reader.resync()
+                        if self.nodes is not None and self.nodes.changed:
+                            raise DeviceNotFound("Masked controller changed while opening input")
+                    except (OSError, DeviceBusy, DeviceNotFound, identity.WrongDevice, gpa6.ProtocolError) as exc:
+                        return False, str(exc)
+                    if self.uid and self.identified:
+                        self.identified(self.entry)
                     self.reader, self.name = reader, name
                     pending.pop_all()
                 self.generation += 1
@@ -399,11 +400,6 @@ class PadLink:
                         # A missing acknowledgement cannot disprove dispatch.
                         self._motion_requested = True
                         self.motion_on = motion.enable(self.ctrl)
-            if self.mask:
-                if self.want_ctrl and self.ctrl is None:
-                    self._close_nodes()
-                    return False, problem
-                self.mask.hide(self.reader.fileno())
             return True, problem
 
     def _resolve(self):
@@ -413,6 +409,16 @@ class PadLink:
         handful of exchanges with everything on the bus -- and nothing at all
         when the pad is away, because there is nothing to ask.
         """
+        if self.nodes is not None:
+            try:
+                path = self.nodes.begin_open()
+                root = evdev.usb_device_of_hidraw(path)
+                if not root:
+                    return "Waiting for masked gamepad"
+                self.path, self.usb_root, self.uid = path, root, self.pad[4:]
+                return None
+            except (OSError, DeviceNotFound) as exc:
+                return str(exc)
         try:
             entry = registry.find(self.pad, registry.KIND_PAD, skip_busy=True)
         except DeviceNotFound:
@@ -435,48 +441,53 @@ class PadLink:
         self.path, self.usb_root = entry["path"], root
         return None
 
-    def _legacy_handle(self):
+    def _legacy_handle(self, *, motion=False):
+        if self.nodes is not None:
+            with ExitStack() as stack:
+                ctrl = stack.enter_context(self.nodes.controller(motion=motion))
+                with ctrl.claim():
+                    verify_handle(ctrl, expected_uid=self.uid, driver=self.DRIVER, operation=Operation.RELAY)
+                if self.nodes.changed:
+                    raise DeviceNotFound("Masked controller changed during verification")
+                stack.pop_all()
+                return ctrl
         ctrl, found = registry.open_verified_legacy(
             self.path, capability=LEGACY_FEEDBACK_CAPABILITY, expected_uid=self.uid)
         try:
-            verified_legacy_target(ctrl, found, Operation.RELAY)
+            target = verified_legacy_target(ctrl, found, Operation.RELAY)
+            self.uid, self.pad = target.uid, target.selector
             return ctrl
         except BaseException:
             ctrl.close()
             raise
 
     def _verify_input_peer(self):
-        self._legacy_handle().close()
+        # Keep the verified hidraw queue for motion and command-1 battery
+        # reports. Feedback sends drain pending replies on their own handle.
+        if self.want_ctrl and self.want_motion:
+            self._motion_reader = self._legacy_handle(motion=True)
+        else:
+            self._legacy_handle().close()
 
     def _open_reader(self):
-        """(reader, name, problem). Resolved by id every time, never cached."""
-        path, name = evdev.find_device(vendor=FLYDIGI_VID, product=FLYDIGI_PID,
-                                       axes=True, usb_root=self.usb_root)
-        if not path:
-            path, name = evdev.find_device(name="Apex", axes=True,
-                                           usb_root=self.usb_root)
-        if not path:
-            return None, None, (
-                "Apex 5 gamepad not found in /dev/input -- is it connected? "
-                "It leaves the USB bus entirely when it sleeps, so a button "
-                "press may be all it needs.")
-        # Checked rather than left to fail on open: this runs after the relay
-        # has given root back, so an unreadable node means the session's own
-        # permissions are not enough -- which is exactly what the udev rules
-        # are for. As root it would open regardless and the rules would look
-        # unnecessary right up until DS mode was started any other way.
-        if not os.access(path, os.R_OK):
-            return None, None, (
-                f"{path} is not readable as uid {os.getuid()}.\n"
-                f"Install the udev rules: tools/apex5-setup install-rules")
+        """Use the gamepad on the same USB device as the verified vendor handle."""
         try:
+            if self.nodes is not None:
+                return self.nodes.reader(), self.pad, None
+            path, name = evdev.find_flydigi_gamepad(self.usb_root)
+            if not path:
+                return None, None, "No gamepad input for the selected controller. Check XInput mode."
             return evdev.Reader(path), name, None
-        except OSError as exc:
-            # Lost between the scan and the open -- it sleeps when it likes.
-            return None, None, f"cannot open {path}: {exc}"
+        except PermissionError as exc:
+            return None, None, f"{exc}. Install the udev rules with tools/apex5-setup install-rules"
+        except (OSError, DeviceNotFound) as exc:
+            return None, None, f"Cannot open selected gamepad input: {exc}"
 
     def _open_ctrl(self):
         try:
+            if self.want_motion and self._motion_reader is None:
+                # The unpinned first-device path skips input peer verification.
+                self._verify_input_peer()
             ctrl = self._legacy_handle()
         except (OSError, DeviceNotFound, DeviceBusy, identity.WrongDevice) as exc:
             return None, f"Vendor feedback unavailable: {exc}"
@@ -503,17 +514,19 @@ class PadLink:
         removed hidraw node polls readable forever, so swallowing its ENODEV
         spins this loop on a full core instead of noticing the disconnect.
         """
-        with self.lock:
-            ctrl = self.ctrl
-            if ctrl is None:
-                return None
-            try:
-                data = os.read(ctrl.fd, 64)
-            except BlockingIOError:
-                return None
-            except OSError:
-                self.broken = True
-                return None
+        fd = self.motion_fd
+        if fd is None:
+            return None
+        try:
+            data = os.read(fd, 64)
+        except BlockingIOError:
+            return None
+        except OSError:
+            self.broken = True
+            return None
+        if not data:
+            self.broken = True
+            return None
         parsed = motion.parse(data)
         if parsed:
             return ("motion",) + parsed
@@ -523,14 +536,19 @@ class PadLink:
         return None
 
     def request_info(self):
-        """Ask for battery and connection type, if there is anything to ask."""
-        with self.lock:
-            if self.ctrl is None or not self.motion_on:
-                return
-            try:
-                motion.request_info(self.ctrl)
-            except OSError:
-                self.broken = True
+        """Skip an optional battery poll if feedback or another process is busy."""
+        ctrl = self.ctrl
+        if ctrl is None or not self.motion_on:
+            return
+        # The input thread owns the handle lifetime. Waiting for the writer's
+        # pad lock here could delay input even before we try the HID claim.
+        try:
+            with ctrl.claim(timeout=0):
+                motion.request_info(ctrl)
+        except DeviceBusy:
+            pass
+        except OSError:
+            self.broken = True
 
     # -- losing and finding it again ----------------------------------------
 
@@ -543,10 +561,14 @@ class PadLink:
         must rebuild what it selects on -- and, if `connected` is now true,
         that this pad remembers nothing it was told before.
         """
-        if self.mask:
-            self.mask.check()
         now = self._now() if now is None else now
         changed = False
+        if self.nodes is not None and self.nodes.changed:
+            # An M packet withdraws the whole set even if evdev survived a
+            # hidraw rebind. Deliver a disconnect before adopting replacements.
+            if self.connected:
+                return self.drop("masked handles changed", now)
+            self._next_try = now
         if self.broken:
             changed = self.drop("read failed", now)
         elif self.reader is not None and now >= self._next_check:
@@ -567,18 +589,8 @@ class PadLink:
         return changed
 
     def _node_present(self):
-        """Whether our gamepad node is still the device we opened.
-
-        The name is compared, not merely the node's existence: numbering is
-        reused, so `event23` coming back as somebody's webcam would otherwise
-        read as the pad still being here.
-        """
-        node = os.path.basename(self.reader.path)
         try:
-            if self.usb_root:
-                return self.reader.belongs_to(self.usb_root)
-            with open(f"/sys/class/input/{node}/device/name") as handle:
-                return handle.read().strip() == self.name
+            return self.reader.belongs_to(self.usb_root)
         except OSError:
             return False
 
@@ -587,7 +599,7 @@ class PadLink:
         now = self._now() if now is None else now
         with self.lock:
             self.broken = False
-            if self.reader is None and self.ctrl is None:
+            if self.reader is None and self.ctrl is None and self._motion_reader is None:
                 return False
             self.drops += 1
             self._log(f"pad gone ({reason}) -- the virtual DualSense stays "
@@ -599,21 +611,17 @@ class PadLink:
             return True
 
     def _close_nodes(self):
-        try:
-            if self.mask:
-                self.mask.restore()
-        finally:
-            handles = self.reader, self.ctrl
-            self.reader = self.ctrl = self.name = None
-            self.motion_on = self._motion_requested = False
-            # A returning pad may have a new node or USB port.
-            self.path = self.usb_root = None
-            for handle in handles:
-                if handle is not None:
-                    try:
-                        handle.close()
-                    except OSError:
-                        pass
+        handles = self.reader, self.ctrl, self._motion_reader
+        self.reader = self.ctrl = self._motion_reader = self.name = None
+        self.motion_on = self._motion_requested = False
+        # A returning pad may have a new node or USB port.
+        self.path = self.usb_root = None
+        for handle in handles:
+            if handle is not None:
+                try:
+                    handle.close()
+                except OSError:
+                    pass
 
     def close(self, restore=True):
         """Give the pad back the way we found it, if it is still here at all.
@@ -625,18 +633,25 @@ class PadLink:
         with self.lock:
             try:
                 if restore and self.ctrl is not None:
-                    if self._motion_requested:
-                        try:
-                            if not motion.disable(self.ctrl):
-                                self._log("motion cleanup unconfirmed")
-                        except (OSError, DeviceBusy) as exc:
-                            self._log(f"motion cleanup failed: {exc}")
-                    try:
-                        effects.rumble(self.ctrl, 0, 0, wait=0.0)
-                    except (OSError, DeviceBusy) as exc:
-                        self._log(f"rumble cleanup failed: {exc}")
-                    result = effects.reset_triggers(self.ctrl)
-                    if not result.confirmed:
-                        self._log(f"trigger reset incomplete: {result.summary()}")
+                    with self.ctrl.claim(timeout=0):
+                        verify_handle(self.ctrl, expected_uid=self.uid, driver=self.DRIVER, operation=Operation.RELAY)
+                        self._restore()
+            except (OSError, DeviceBusy, DeviceNotFound, identity.WrongDevice, gpa6.ProtocolError) as exc:
+                self._log(f"pad cleanup skipped: {exc}")
             finally:
                 self._close_nodes()
+
+    def _restore(self):
+        if self._motion_requested:
+            try:
+                if not motion.disable(self.ctrl):
+                    self._log("motion cleanup unconfirmed")
+            except (OSError, DeviceBusy) as exc:
+                self._log(f"motion cleanup failed: {exc}")
+        try:
+            effects.rumble(self.ctrl, 0, 0, wait=0.0)
+        except (OSError, DeviceBusy) as exc:
+            self._log(f"rumble cleanup failed: {exc}")
+        result = effects.reset_triggers(self.ctrl)
+        if not result.confirmed:
+            self._log(f"trigger reset incomplete: {result.summary()}")

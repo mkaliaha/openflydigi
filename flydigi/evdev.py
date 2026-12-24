@@ -189,12 +189,19 @@ def find_device(name=None, vendor=None, product=None, axes=False,
     return None, None
 
 
+def find_flydigi_gamepad(usb_root):
+    """Pick the gamepad on this USB device. Receiver input PIDs can differ."""
+    if not usb_root:
+        return None, None
+    return find_device(vendor=0x37D7, axes=True, usb_root=usb_root, require_gamepad=True)
+
+
 class Reader:
     """Reads a gamepad's evdev node and tracks current axis/button state."""
 
-    def __init__(self, path):
+    def __init__(self, path, *, fd=None):
         self.path = path
-        self.fd = os.open(path, os.O_RDONLY)
+        self.fd = os.dup(fd) if fd is not None else os.open(path, os.O_RDONLY)
         self.abs = {}
         self.axes = {}
         self.keys = {}
@@ -251,7 +258,7 @@ class Reader:
                     # Events after an overrun cannot reconstruct current state.
                     # Discard the rest of this batch and pending older events
                     # before obtaining a fresh kernel snapshot.
-                    self._resync()
+                    self.resync()
                     self._dropped = False
                     self.frame_time_us = None
                     if on_frame:
@@ -268,7 +275,7 @@ class Reader:
                     on_frame(self)
         return synced
 
-    def _resync(self):
+    def resync(self):
         while select.select([self], [], [], 0)[0]:
             try:
                 data = os.read(self.fd, EVENT_SIZE * 64)

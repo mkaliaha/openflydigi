@@ -242,8 +242,18 @@ full identity. The [inventory](../flydigi/runtime/inventory.py) uses that
 identity to keep both pages visible for a selected Apex 6 or Pro. The app can still
 stop its own playback or the selected relay. If an external player owns
 xHaptics, the page shows diagnostics and leaves playback under its control.
-Starting another session or writing settings requires a fresh, eligible
-target. See the [offscreen session tests](../tests/test_apex6_xhaptics_gui.py).
+Starting another session or editing a controller profile requires a fresh,
+eligible target.
+
+The DualSense page stages changes to grip audio and, on Apex 6 and Pro,
+trigger mode. **Apply** replaces the bundled desktop controller client for
+the selected UUID and PID. Input pauses briefly while the USB device and
+physical mask stay active. An external client manages its own settings.
+Physical pad status and report counters come from the attached client's
+session record. Replacing the client clears the counters until its first
+update. If the controller fails to launch, the desktop points to the log
+or terminal and shows how to attach another client. See the
+[offscreen session tests](../tests/test_apex6_xhaptics_gui.py).
 
 ## The QML shell
 
@@ -396,9 +406,9 @@ discovers files under `tests/qml/` automatically.
   false offscreen. Close modal dialogs before clicking behind the overlay.
 - From PySide, use `findChild` or `findChildren` to avoid recursively
   traversing QML objects with `QObject.children()`.
-- Stub `host_client.stop_relay` in model tests. Exercise the real protocol
-  on the host with `python3 tests/test_host_helper.py`. It uses a private
-  session bus, temporary install paths and simulated relay owners. Add
+- Stub `host_client.stop_relay` and `dsmode.restart_controller` in model tests.
+  Run `python3 tests/test_host_helper.py` on the host to exercise the protocol
+  with a private session bus, temporary install paths and simulated relay owners. Add
   `--distrobox <box-name>` for cross-container testing.
 
 `tests/fake_pad.py` is shared with the backend tests and stays MIT and Qt-free.

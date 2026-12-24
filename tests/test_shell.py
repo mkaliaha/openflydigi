@@ -133,6 +133,7 @@ def isolated_pad_bus(*codes):
         local_prefs = partial(prefs.Prefs, path=os.path.join(directory, "games.json"))
         with (patch.dict(os.environ, {mock.ENV: bus, "XDG_DATA_HOME": directory}),
               patch.object(prefs, "Prefs", local_prefs),
+              patch.object(host_client, "sessions", return_value={}),
               patch("gui.models.devices.QSettings", return_value=QSettings(
                   os.path.join(directory, "desktop.ini"), QSettings.IniFormat))):
             mock.reset()
@@ -3924,9 +3925,11 @@ def main():
                      test_tray_controls,
                      test_loading_the_window_is_warning_free):
             try:
-                # Give each window independent desktop and daemon preferences.
+                # The mock bus hides real HID nodes. Relay discovery is
+                # separate and can otherwise add a user's running pad.
                 path = os.path.join(_CONFIG_HOME, test.__name__ + ".json")
                 with (patch.object(prefs, "Prefs", partial(prefs.Prefs, path=path)),
+                      patch.object(host_client, "sessions", return_value={}),
                       patch("gui.models.devices.QSettings", return_value=QSettings(path + ".ini", QSettings.IniFormat))):
                     test(qt_app)
             except Exception as exc:                  # a broken test, not a failure
