@@ -383,13 +383,12 @@ def bind_grip(ctrl, side, bind_type, filt, scale, params):
     return any(ctrl.ack_ok(r, CMD_SET_FORCE_TRIGGER_GRIP) for r in replies)
 
 
-def common_effect_payload(side, mode, params):
+def common_effect_payload(side, mode, params, *, preview=False):
     """Build a SetForceTrigger (81) packet for a config-driven effect.
 
     Mirrors ForceTriggerControllerCommandNewXInput + ForceTriggerConfigCommon:
         [4]=10, [5]=applyFlag, [6]=side, [7]=mode, [8..]=params
-    Used by both the Forza rule engine and the DSX listener, since both carry
-    effects as an opaque (side, mode, params) triple.
+    Forza and DSX apply the effect. Space Station's DualSense route uses preview.
     """
     values = [side, mode] + [int(p) for p in params]
     values += [0] * (7 - len(values))
@@ -399,7 +398,7 @@ def common_effect_payload(side, mode, params):
         values[4] = 0
     buf = device.build(CMD_SET_FORCE_TRIGGER)
     buf[4] = 10
-    buf[5] = 1  # apply, not preview
+    buf[5] = int(not preview)
     for i, value in enumerate(values):
         buf[6 + i] = max(0, min(255, int(value)))
     return buf

@@ -3,24 +3,26 @@
 
 """Apex 5 DualSense feedback over USB/IP.
 
-The host callbacks never claim a controller, run audio DSP, log or block on a
-full queue. HID and PCM levels are independent. Trigger edges keep wire order
-until overload, when only the last release and final mapped state of each
-side matter. The output worker alone translates and writes a batch. Closing
-the worker abandons pending output before PadLink restores the controller.
+Match Space Station 4.2.3.1 from PS5DataManager through ControllerSdk.
+Callbacks translate small HID records and schedule changes. The single
+writer owns controller I/O, logging and optional grip audio processing.
 """
 from __future__ import annotations
 
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+import heapq
+import itertools
 import threading
 import time
-from typing import Callable
+from typing import Callable, Union
 
 from .. import ds5, effects, haptics, relay
 from .relay_workers import RelayWorker
 
-MAX_EDGES = 32
+RIGHT_DELAY = 0.100
+# Allow a full delay window even at one changed R2 report per millisecond.
+MAX_EDGES = 128
 MAX_LATENCY = 0.040
 PCM_FRAME = 2 * haptics.CHANNELS
 MAX_BYTES = int(MAX_LATENCY * haptics.RATE) * PCM_FRAME
@@ -28,29 +30,43 @@ PERIOD = 1.0 / haptics.RUMBLE_HZ
 
 Level = tuple[int, int]
 Audio = tuple[float, bytes]
-Edge = tuple[ds5.TriggerEffect, int]  # the left motor at the time of this edge
 SILENCE: Level = (0, 0)
 
 
-def _compact(edges: list[Edge]) -> list[Edge]:
-    """Bound a burst without losing a release before a re-arm.
+@dataclass(frozen=True)
+class Trigger:
+    """ControllerBusinessService compares mode and all five translated bytes."""
 
-    An unknown effect leaves its side alone. It cannot displace the most
-    recent valid state, even in a flood of unrecognized reports.
-    """
-    retained: list[Edge] = []
-    final: set[str] = set()
-    released: set[str] = set()
-    for effect, left in reversed(edges):
-        side = effect.side
-        if side in released or (side in final and effect.type != 5):
+    side: int
+    mode: int
+    params: bytes
+    source: ds5.TriggerEffect = field(compare=False)
+
+
+Command = Union[Trigger, Level]
+# Serial numbers preserve arrival order when deadlines coincide.
+Pending = tuple[float, int, Command]
+
+
+def _compact(pending: list[Pending]) -> list[Pending]:
+    """On overload keep the last release and final state per side, and latest rumble."""
+    retained = []
+    final: set[int] = set()
+    released: set[int] = set()
+    motor = False
+    for item in sorted(pending, reverse=True):
+        command = item[2]
+        if isinstance(command, Trigger):
+            if command.side in released or (command.side in final and command.mode != 0):
+                continue
+            final.add(command.side)
+            if command.mode == 0:
+                released.add(command.side)
+        elif motor:
             continue
-        if relay.translate_ds5(effect, left) is None:
-            continue
-        retained.append((effect, left))
-        final.add(side)
-        if effect.type == 5:
-            released.add(side)
+        else:
+            motor = True
+        retained.append(item)
     retained.reverse()
     return retained
 
@@ -63,14 +79,17 @@ class Levels:
 
 
 class Inbox:
-    """One HID level, one PCM block for output, and a short diagnostic window."""
+    """A bounded command queue, the latest audio block and a short meter window."""
 
     def __init__(self, *, meter: bool = False, clock: Callable[[], float] = time.monotonic) -> None:
         self.clock = clock
         self.changed = threading.Event()
         self._lock = threading.Lock()
-        self._edges: list[Edge] = []
-        self._keys: dict[str, tuple] = {}
+        self._pending: list[Pending] = []
+        self._overflow_until: float | None = None
+        self._serial = itertools.count()
+        self._effects: dict[int, Trigger] = {}
+        self._unmapped: dict[str, ds5.TriggerEffect] = {}
         self._left = 0
         self._hid = SILENCE
         self._latest: Audio | None = None
@@ -79,25 +98,54 @@ class Inbox:
         self.reports = self.peak_edges = self.peak_audio = 0
         self.dropped_edges = self.dropped_audio = 0
 
+    def _trim(self) -> None:
+        retained = _compact(self._pending)
+        self.dropped_edges += len(self._pending) - len(retained)
+        self._pending = retained
+
+    def _enqueue(self, due: float, command: Command) -> None:
+        if len(self._pending) >= MAX_EDGES:
+            self._trim()
+            self._overflow_until = max(item[0] for item in self._pending)
+        earlier = not self._pending or due < self._pending[0][0]
+        heapq.heappush(self._pending, (due, next(self._serial), command))
+        self.peak_edges = max(self.peak_edges, len(self._pending))
+        if earlier:
+            self.changed.set()
+
     def on_output(self, data: bytes) -> None:
-        parsed = ds5.parse_output(data)
         with self._lock:
             self.reports += 1
-            if parsed["rumble"] is not None:
-                self._hid = parsed["rumble"]
-                self._left = self._hid[0]
-            for effect in parsed["effects"]:
-                key = effect.key()
-                if self._keys.get(effect.side) == key:
+            if not (33 <= len(data) <= 64 and data[0] == ds5.DS_OUTPUT_REPORT_USB):
+                return
+            now = self.clock()
+            # The vendor uses exact flag values for two independent decisions.
+            # Only the cached left motor participates in trigger translation.
+            flags = data[1]
+            if flags in (1, 2, 3):
+                self._hid = (data[4], data[3])
+                self._enqueue(now, self._hid)
+            if flags in (1, 64):
+                self._left = data[4]
+            # PS5DataManager's trigger guard is always true, even on a
+            # motor-only report. Inspect both blocks independently of flags.
+            for side, offset in (("left", 22), ("right", 11)):
+                if not data[offset]:
                     continue
-                self._keys[effect.side] = key
-                if len(self._edges) >= MAX_EDGES:
-                    self._edges = _compact(self._edges)
-                    self.dropped_edges += MAX_EDGES - len(self._edges)
-                self._edges.append((effect, self._left))
-                self.peak_edges = max(self.peak_edges, len(self._edges))
-        if not self.changed.is_set():
-            self.changed.set()
+                effect = ds5.TriggerEffect(side, data[offset], data[offset + 1:offset + 11])
+                mapped = relay.translate(effect, self._left)
+                if mapped is None:
+                    # Preserve --dump diagnostics without displacing valid commands.
+                    self._unmapped[side] = effect
+                    self.changed.set()
+                    continue
+                target, mode, params = mapped
+                command = Trigger(target, mode, bytes(params), effect)
+                if self._effects.get(target) == command:
+                    continue
+                self._effects[target] = command
+                # Each right-side change has its own timer, including Off.
+                self._enqueue(now + RIGHT_DELAY if side == "right" else now, command)
 
     def on_haptics(self, data: bytes, _packets: object) -> None:
         if not data or len(data) % PCM_FRAME:
@@ -106,11 +154,11 @@ class Inbox:
         with self._lock:
             if self._latest is not None:
                 self.dropped_audio += 1
+            else:
+                self.changed.set()
             self._latest = block
             self._meter.append(block)
             self.peak_audio = max(self.peak_audio, len(self._meter), 1)
-        if not self.changed.is_set():
-            self.changed.set()
 
     def meter_blocks(self) -> list[bytes]:
         with self._lock:
@@ -120,32 +168,75 @@ class Inbox:
             return fresh
 
     def disconnect(self) -> None:
-        """Invalidate old motor levels. Trigger state intentionally survives."""
+        """Discard timers and grip levels. Only the final trigger state survives."""
         with self._lock:
+            self._pending.clear()
+            self._overflow_until = None
+            self._unmapped.clear()
             self._hid = SILENCE
+            self._left = 0
             self._latest = None
             self._meter.clear()
             self._disconnected = True
         self.changed.set()
 
-    def take_edges(self) -> list[Edge]:
+    def take_unmapped(self) -> list[ds5.TriggerEffect]:
+        with self._lock:
+            unknown = list(self._unmapped.values())
+            self._unmapped.clear()
+            return unknown
+
+    def take_due(self, replay: bool) -> list[Command]:
         with self._lock:
             self.changed.clear()
-            edges, self._edges = self._edges, []
-            return edges
+            if replay:
+                # The input owner verified a new handle. Include effects that
+                # changed while asleep, without replaying a burst of old shots.
+                self._pending.clear()
+                self._overflow_until = None
+                return [self._effects[k] for k in sorted(self._effects)]
+            now = self.clock()
+            if self._overflow_until is not None and self._pending[0][0] <= now:
+                # Draining immediate L2 commands must not end overload handling
+                # while the R2 part of the same burst is still waiting.
+                self._trim()
+                if now >= self._overflow_until:
+                    self._overflow_until = None
+            ready = []
+            while self._pending and self._pending[0][0] <= now:
+                ready.append(heapq.heappop(self._pending)[2])
+            return ready
+
+    def timeout(self, next_pcm: float | None, expires: float) -> float | None:
+        with self._lock:
+            deadlines = []
+            if self._pending:
+                deadlines.append(self._pending[0][0])
+            if next_pcm is not None and self._latest is not None:
+                deadlines.append(next_pcm)
+            if expires:
+                deadlines.append(expires)
+            return max(0.0, min(deadlines) - self.clock()) if deadlines else None
 
     def current_hid(self) -> Level:
         with self._lock:
             return self._hid
 
-    def take_levels(self) -> Levels:
+    def trigger_due(self) -> bool:
         with self._lock:
-            audio = self._latest
-            if audio is not None and self.clock() - audio[0] > MAX_LATENCY:
-                self.dropped_audio += 1
-                audio = None
+            now = self.clock()
+            return any(due <= now and isinstance(cmd, Trigger) for due, _, cmd in self._pending)
+
+    def take_levels(self, next_pcm: float = 0.0) -> Levels:
+        with self._lock:
+            now = self.clock()
+            audio = None
+            if self._disconnected or now >= next_pcm:
+                audio, self._latest = self._latest, None
+                if audio is not None and now - audio[0] > MAX_LATENCY:
+                    self.dropped_audio += 1
+                    audio = None
             batch = Levels(self._hid, audio, self._disconnected)
-            self._latest = None
             self._disconnected = False
             return batch
 
@@ -161,31 +252,11 @@ class LegacyFeedback:
         self.audio = audio
         self.worker = RelayWorker("feedback worker", self._run, unblock=inbox.changed.set)
         self._generation: int | None = None
-        self._effects: dict[str, bytes] = {}
         self._last: Level | None = None
         self._last_hid: Level = SILENCE
-        self._audio_until = 0.0
+        self._audio_until = self._next_pcm = 0.0
         self.motors: Level = SILENCE
         self.dsp_seconds = 0.0
-
-    def _translate(self, edges: list[Edge], replay: bool) -> list[bytes]:
-        packets = []
-        for effect, left in edges:
-            mapped = relay.translate(effect, left)
-            if mapped is None:
-                if self.log:
-                    self.log(f"{effect} -> unmapped, trigger unchanged")
-                continue
-            side, mode, params = mapped
-            if self.log:
-                self.log(f"{effect} -> mode={mode} params={params}")
-            payload = bytes(effects.common_effect_payload(side, mode, params))
-            self._effects.pop(effect.side, None)  # replay in last-transition order
-            self._effects[effect.side] = payload
-            packets.append(payload)
-        # A returning pad gets only the final state, including changes while
-        # asleep. Never drain an old generation's transition history onto it.
-        return list(self._effects.values()) if replay else packets
 
     def _process_levels(self, batch: Levels) -> None:
         if self.log and batch.hid != self._last_hid:
@@ -193,10 +264,10 @@ class LegacyFeedback:
         self._last_hid = batch.hid
         now = self.inbox.clock()
         if self.audio is not None:
-            if batch.disconnected or now >= self._audio_until:
+            if batch.disconnected or (self._audio_until and now >= self._audio_until):
                 self.audio.reset()
                 self.motors = SILENCE
-                self._audio_until = 0.0
+                self._audio_until = self._next_pcm = 0.0
             if batch.audio is not None:
                 stamp, pcm = batch.audio
                 if now - stamp < MAX_LATENCY:
@@ -204,34 +275,54 @@ class LegacyFeedback:
                     self.motors = self.audio.update(pcm)
                     self.dsp_seconds += time.monotonic() - started
                     self._audio_until = stamp + MAX_LATENCY
+                    self._next_pcm = now + PERIOD
 
     def _current(self, generation: int) -> bool:
         return (not self.worker.cancelled.is_set() and self.pad.generation == generation
                 and not self.pad.broken)
 
     def step(self) -> None:
-        """Send ordered trigger transitions before the newest mixed level."""
         with self.pad.lock:
             generation = self.pad.generation
-            edges = self.inbox.take_edges()
-        changed = self._generation is not None and generation != self._generation
-        self._generation = generation
-        packets = self._translate(edges, changed)
+            changed = self._generation is not None and generation != self._generation
+            self._generation = generation
+            commands = self.inbox.take_due(changed)
         # Release the physical lock between writes. A disconnect or stop
         # during the first exchange cancels the rest of the batch.
-        for payload in packets:
+        for command in commands:
+            if isinstance(command, Trigger):
+                if self.log:
+                    self.log(f"{command.source} -> mode={command.mode} params={list(command.params)}")
+            elif self.audio is not None:
+                continue  # --motors mixes the newest HID level with PCM below.
+            elif self.log:
+                self.log(f"rumble {command}")
             with self.pad.lock:
                 ctrl = self.pad.ctrl
-                if ctrl is None or not self._current(generation):
-                    break
+                if not self._current(generation):
+                    return
+                if ctrl is None:
+                    continue
                 try:
-                    ctrl.send(payload, wait=0.0)
+                    if isinstance(command, Trigger):
+                        packet = effects.common_effect_payload(
+                            command.side, command.mode, command.params, preview=True)
+                        ctrl.send(packet, wait=0.0)
+                    else:
+                        effects.rumble(ctrl, *command, wait=0.0)
                 except OSError:
                     self.pad.broken = True
                     return
+        if self.log:
+            for effect in self.inbox.take_unmapped():
+                self.log(f"{effect} -> unmapped, trigger unchanged")
+        # A second timer can expire during the first write. Drain it
+        # before mixing PCM or sending any grip update.
+        if self.audio is None or self.inbox.trigger_due():
+            return
         # A stop level received while a trigger write blocked supersedes
         # the previous level before it can reach the controller.
-        batch = self.inbox.take_levels()
+        batch = self.inbox.take_levels(self._next_pcm)
         if changed or batch.disconnected:
             self._last = None
         self._process_levels(batch)
@@ -239,8 +330,6 @@ class LegacyFeedback:
             ctrl = self.pad.ctrl
             if ctrl is None or not self._current(generation):
                 return
-            # Either DSP or the physical lock may have stalled. Mix the
-            # current HID level without consuming any newer PCM block.
             if self.inbox.clock() >= self._audio_until:
                 self.motors = SILENCE
             value = haptics.mix_rumble(self.inbox.current_hid(), self.motors)
@@ -253,14 +342,12 @@ class LegacyFeedback:
                 self.pad.broken = True
 
     def _run(self) -> None:
-        # USB establishes a neutral baseline after 100 ms of silence.
-        self.inbox.changed.wait(0.1)
+        # A quiet USB startup establishes a neutral baseline for mixed grips.
+        if self.audio is not None:
+            self.inbox.changed.wait(0.1)
         while not self.worker.cancelled.is_set():
             self.step()
-            # Audio alone must fall silent even if the host stops sending
-            # buffers. No periodic controller writes when the pad is idle.
-            until = self._audio_until
-            delay = min(PERIOD, max(0.0, until - self.inbox.clock())) if until else PERIOD
-            if self.worker.cancelled.wait(delay):
+            if self.worker.cancelled.is_set():
                 return
-            self.inbox.changed.wait(max(0.0, until - self.inbox.clock()) if until else None)
+            timeout = self.inbox.timeout(self._next_pcm if self.audio is not None else None, self._audio_until)
+            self.inbox.changed.wait(timeout)
