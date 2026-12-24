@@ -8,6 +8,7 @@ from pathlib import Path
 import select
 import sys
 import threading
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -22,7 +23,7 @@ from flydigi.mock.apex6 import FakeApex6, FakeVader5
 from flydigi.mock.pad import FakePad
 from flydigi.runtime import usbip_relay
 from flydigi.runtime.legacy_relay import LegacyInput, connected_input
-from flydigi.runtime.legacy_feedback import Inbox, LegacyFeedback, MAX_EDGES, MAX_LATENCY
+from flydigi.runtime.legacy_feedback import Inbox, LegacyFeedback, MAX_EDGES, MAX_LATENCY, RIGHT_DELAY
 from flydigi.runtime.relay_workers import RelayWorker, Wakeup
 
 
@@ -137,7 +138,8 @@ class EligibilityTests(unittest.TestCase):
                     self.assertTrue(source.pad.connected)
                     self.assertIs(source.pad.ctrl, None if dump else ctrl)
                     inbox = Inbox()
-                    inbox.on_output(output(motors=(44, 2), left=(1, 22, 44)))
+                    inbox.on_output(output(motors=(44, 2)))
+                    inbox.on_output(output(left=(1, 22, 44)))
                     LegacyFeedback(source.pad, inbox).step()
                     self.assertEqual(bool(ctrl.live_effects), not dump)
                     self.assertEqual(rumble.called, not dump)
@@ -445,7 +447,7 @@ class TransportTests(unittest.TestCase):
         self.assertEqual(events[-1], "release")
 
 
-def output(*, motors=None, left=None, right=None):
+def output(*, motors=None, left=None, right=None, flags=None):
     data = bytearray(48)
     data[0] = 2
     if motors:
@@ -455,6 +457,8 @@ def output(*, motors=None, left=None, right=None):
         if trigger:
             data[1] |= flag
             data[offset:offset + len(trigger)] = bytes(trigger)
+    if flags is not None:
+        data[1] = flags
     return bytes(data)
 
 
@@ -474,27 +478,167 @@ class LegacyFeedbackTests(unittest.TestCase):
     def edges(self):
         return [tuple(call.args[0][6:10]) for call in self.pad.ctrl.send.call_args_list]
 
-    def test_fifo_edges_keep_original_left_motor_before_latest_level(self):
+    def test_trigger_deadlines_are_independent_of_grip_audio(self):
+        self.inbox.on_output(output(motors=(10, 20)))
         for _ in range(2):
-            self.inbox.on_output(output(motors=(10, 20), right=(1, 25, 30), left=(38, 240, 3)))
-        self.inbox.on_output(output(motors=(40, 90), right=(5,)))
+            self.inbox.on_output(output(right=(1, 25, 30), left=(38, 240, 3)))
+        self.inbox.on_output(output(right=(5,)))
+        self.inbox.on_output(output(motors=(40, 90)))
         self.inbox.on_haptics(bytes(8), ())
         self.feedback.step()
-        self.assertEqual(self.edges(), [(2, 1, 25, 30), (1, 1, 30, 10), (2, 0, 0, 0)])
+        self.assertEqual(self.edges(), [(1, 1, 30, 10)])
         self.rumble.assert_called_once_with(self.pad.ctrl, 64, 90, wait=0.0)
         self.feedback.step()
         self.rumble.assert_called_once()
-        self.assertEqual(len(self.edges()), 3)
         self.now += MAX_LATENCY
         self.feedback.step()
         self.rumble.assert_called_with(self.pad.ctrl, 40, 90, wait=0.0)
+        self.assertEqual(len(self.edges()), 1)
+        self.now = 1.100
+        self.feedback.step()
+        self.assertEqual(self.edges(), [(1, 1, 30, 10), (2, 1, 25, 30), (2, 0, 0, 0)])
+
+    def test_unity_off_and_weapon_each_get_a_timer_including_across_audio_ticks(self):
+        weapon = (0x25, 12, 0, 2)
+        aim = (0x21, 255, 3, 73, 146, 36, 9)
+        self.inbox.on_output(output(left=(5,), right=(5,)))
+        self.now += 0.0002
+        self.inbox.on_output(output(left=aim, right=weapon))
+        self.inbox.on_haptics(bytes(8), ())
+        self.feedback.step()
+        self.assertEqual(self.edges(), [(1, 0, 0, 0), (1, 1, 140, 10)])
+        self.now = 1.0999
+        self.inbox.on_haptics(bytes(8), ())
+        self.feedback.step()
+        self.assertEqual(len(self.edges()), 2)
+        self.assertAlmostEqual(self.inbox.timeout(None, 0), 0.0001)
+        self.now = 1.100
+        self.feedback.step()
+        self.assertEqual(self.edges()[2:], [(2, 0, 0, 0)])
+        self.assertAlmostEqual(self.inbox.timeout(None, 0), 0.0002)
+        self.now = 1.10021
+        self.feedback.step()
+        self.assertIsNone(self.inbox.timeout(None, 0))
+        packets = [bytes(c.args[0][3:13]) for c in self.pad.ctrl.send.call_args_list]
+        self.assertEqual(packets, [bytes.fromhex(s) for s in (
+            "51 0a 00 01 00 00 00 00 00 00", "51 0a 00 01 01 8c 0a 00 00 00",
+            "51 0a 00 02 00 00 00 00 00 00", "51 0a 00 02 03 46 00 0c 00 00")])
+
+    def test_duplicates_compare_final_parameters_without_moving_deadlines(self):
+        self.inbox.on_output(output(right=(0x25, 12, 0, 2), flags=0))
+        self.now += 0.05
+        self.inbox.on_output(output(right=(0x25, 36, 0, 7)))
+        self.inbox.on_output(output(right=(0x25, 12, 0, 6)))
+        self.inbox.on_output(output(left=(1, 45, 80)))
+        self.feedback.step()
+        self.assertEqual(self.edges(), [(1, 1, 45, 80)])
+        self.now = 1.100
+        self.feedback.step()
+        self.assertEqual(self.edges()[1:], [(2, 3, 70, 0)])
+        self.assertIsNone(self.inbox.timeout(None, 0))
+        self.inbox.on_output(output(left=(1, 45, 80, 42)))
+        self.inbox.on_output(output(left=(1, 45, 81)))
+        self.feedback.step()
+        self.assertEqual(self.edges()[2:], [(1, 1, 45, 81)])
+
+    def test_separate_rumble_and_trigger_cache_flags_and_unguarded_trigger_blocks(self):
+        feedback = LegacyFeedback(self.pad, self.inbox)
+        for flag in (1, 1, 2, 3, 7, 12, 64, 0):
+            self.inbox.on_output(output(flags=flag, motors=(flag, 19), left=(38, 240, 3)))
+        feedback.step()
+        self.assertEqual([call.args[1:] for call in self.rumble.call_args_list],
+                         [(1, 19), (1, 19), (2, 19), (3, 19)])
+        self.assertEqual(self.edges(), [(1, 1, 30, 1), (1, 1, 30, 64)])
+
+    def test_bad_usb_reports_cannot_update_cache_or_start_a_timer(self):
+        data = output(motors=(55, 66), left=(1, 10, 20), right=(5,), flags=1)
+        for invalid in (b"", data[:32], bytes([0x31])+data[1:], data+bytes(17)):
+            self.inbox.on_output(invalid)
+        self.assertEqual(self.inbox.current_hid(), (0, 0))
+        self.assertIsNone(self.inbox.timeout(None, 0))
+        self.inbox.on_output(output(flags=0, left=(38, 240, 3)))
+        self.feedback.step()
+        self.assertEqual(self.edges(), [(1, 1, 30, 0)])
+
+    def test_audio_rate_limit_does_not_defer_trigger_changes(self):
+        self.inbox.on_haptics(bytes(8), ())
+        self.feedback.step()
+        self.now += 0.001
+        self.inbox.on_haptics(bytes([7])*8, ())
+        self.inbox.on_output(output(left=(1, 80, 90)))
+        self.feedback.step()
+        self.assertEqual(self.edges(), [(1, 1, 80, 90)])
+        self.audio.update.assert_called_once()
+        self.now += 0.017
+        self.feedback.step()
+        self.audio.update.assert_called_with(bytes([7])*8)
+
+    def test_second_timer_expires_during_off_write_before_grip_mix(self):
+        order = []
+
+        def send(payload, wait):
+            order.append(payload[7])
+            self.now += .004
+
+        self.pad.ctrl.send.side_effect = send
+        self.rumble.side_effect = lambda *a, **kw: order.append("grips")
+        self.inbox.on_output(output(right=(5,)))
+        self.now += .0002
+        self.inbox.on_output(output(right=(0x25, 12, 0, 2)))
+        self.now = 1.100
+        self.inbox.on_haptics(bytes(8), ())
+        self.feedback.step()
+        self.assertEqual(self.inbox.timeout(None, 0), 0)
+        self.feedback.step()
+        self.assertEqual(order, [0, 3, "grips"])
+
+    def test_worker_wakes_for_r2_without_another_report(self):
+        inbox = Inbox()
+        feedback = LegacyFeedback(self.pad, inbox)
+        delivered = threading.Event()
+        times = []
+
+        def send(payload, wait):
+            times.append(time.monotonic())
+            delivered.set()
+
+        self.pad.ctrl.send.side_effect = send
+        feedback.worker.start()
+        try:
+            started = time.monotonic()
+            inbox.on_output(output(right=(5,)))
+            self.assertTrue(delivered.wait(2))
+        finally:
+            feedback.worker.close()
+        feedback.worker.check()
+        self.assertGreaterEqual(times[0] - started, RIGHT_DELAY - 1e-6)
+        self.assertEqual(self.edges(), [(2, 0, 0, 0)])
+
+    def test_shutdown_abandons_a_pending_r2_timer(self):
+        # Freeze the inbox clock while the worker waits on the real event.
+        delivered = threading.Event()
+        self.pad.ctrl.send.side_effect = lambda *a, **kw: delivered.set()
+        feedback = LegacyFeedback(self.pad, self.inbox)
+        feedback.worker.start()
+        try:
+            self.inbox.on_output(output(right=(1, 20, 45)))
+            self.inbox.on_output(output(left=(1, 30, 50)))
+            self.assertTrue(delivered.wait(2))
+        finally:
+            feedback.worker.close()
+        feedback.worker.check()
+        self.assertEqual(self.edges(), [(1, 1, 30, 50)])
 
     def test_pressure_keeps_the_release_before_rearming_and_ignores_unknown(self):
         self.inbox.on_output(output(left=(1, 23, 45)))
         for i in range(4096):
             self.inbox.on_output(output(right=(1, 12, 55) if i % 2 else (5,)))
+            if i == 4011:
+                # The worker may wake during overload while R2 is still pending.
+                self.feedback.step()
         for i in range(100):
             self.inbox.on_output(output(left=(0xff, i), right=(0xff, i)))
+        self.now += RIGHT_DELAY
         self.feedback.step()
         self.assertEqual(self.inbox.peak_edges, MAX_EDGES)
         self.assertGreater(self.inbox.dropped_edges, 4000)
@@ -512,7 +656,8 @@ class LegacyFeedbackTests(unittest.TestCase):
         self.rumble.assert_called_once_with(self.pad.ctrl, 0, 0, wait=0.0)
 
     def test_legacy_reconnect_reapplies_only_final_triggers_and_releases_old_levels(self):
-        self.inbox.on_output(output(motors=(20, 50), left=(1, 23, 45), right=(1, 9, 8)))
+        self.inbox.on_output(output(motors=(20, 50)))
+        self.inbox.on_output(output(left=(1, 23, 45), right=(1, 9, 8)))
         self.feedback.step()
         self.pad.ctrl = None
         self.inbox.disconnect()
@@ -525,6 +670,9 @@ class LegacyFeedbackTests(unittest.TestCase):
         self.feedback.step()
         self.assertEqual(self.edges(), [(1, 1, 23, 45), (2, 0, 0, 0)])
         self.rumble.assert_called_with(self.pad.ctrl, 0, 0, wait=0.0)
+        self.now += RIGHT_DELAY
+        self.feedback.step()
+        self.assertEqual(len(self.edges()), 2)
 
     def test_slow_dsp_cannot_revive_expired_pcm_or_superseded_hid(self):
         def slow(block):
@@ -548,7 +696,8 @@ class LegacyFeedbackTests(unittest.TestCase):
             self.inbox.on_output(output(motors=(0, 0)))
 
         self.pad.ctrl.send.side_effect = release
-        self.inbox.on_output(output(left=(1,), motors=(150, 100)))
+        self.inbox.on_output(output(motors=(150, 100)))
+        self.inbox.on_output(output(left=(1,)))
         self.feedback.step()
         self.rumble.assert_called_once_with(self.pad.ctrl, 0, 0, wait=0.0)
 
@@ -565,7 +714,8 @@ class LegacyFeedbackTests(unittest.TestCase):
                 self.pad.ctrl.send.side_effect = retire
                 self.inbox = Inbox()
                 self.feedback = LegacyFeedback(self.pad, self.inbox)
-                self.inbox.on_output(output(motors=(99, 50), left=(1,), right=(1,)))
+                self.inbox.on_output(output(left=(1,), right=(1,)))
+                self.inbox.on_output(output(motors=(99, 50)))
                 self.feedback.step()
                 self.pad.ctrl.send.assert_called_once()
                 self.rumble.assert_not_called()

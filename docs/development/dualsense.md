@@ -44,6 +44,27 @@ at 24/26/28 with its report ID included. The Apex 6 and Pro decoder reads
 six signed words starting at byte 17 of the unwrapped GPA6 report.
 [Apex 6 motion input](apex6.md#motion-input)
 
+### Apex 5 trigger scheduling
+
+The [Apex 5 feedback worker](../../flydigi/runtime/legacy_feedback.py)
+follows Space Station 4.2.3.1. It checks both trigger blocks of each USB
+output report, including blocks whose trigger flag is clear. It compares
+the translated mode and all five parameters independently for each side.
+An unsupported effect leaves that side's state unchanged.
+
+Changed effects use command 81 in preview mode. L2 is due immediately.
+Each R2 change is due 100 ms after receipt, including Off. For example,
+Off followed by Weapon 0.2 ms later schedules two writes 0.2 ms apart.
+The writer preserves order when deadlines coincide. USB transfer time
+and host scheduling determine when writes actually complete. The delay
+applies only to feedback. The input loop keeps forwarding both axes.
+
+Space Station accepts HID motor levels when the first flag byte equals
+`01`, `02` or `03` and refreshes the left motor value used by trigger type
+`26` on `01` or `40` (hex). With `--motors`, OpenFlydigi mixes the latest
+HID levels with grip audio. The 60 Hz audio processing interval leaves
+the trigger deadlines independent. Apex 6 and Pro use their own renderer.
+
 ## USB/IP architecture and privilege boundary
 
 The USB/IP relay serves the captured DualSense USB descriptors in userspace and
@@ -234,16 +255,17 @@ Across all three models the virtual pad stays attached while the physical pad
 is away. The relay releases held inputs and looks for the same UUID. The
 [model table](#playback-by-model) gives trigger behavior on return.
 
-On Apex 5, the [feedback worker](../../flydigi/runtime/legacy_feedback.py)
-keeps HID rumble separate from PCM and expires audio after 40 ms. It keeps
-up to 32 ordered trigger changes. On overload it preserves the last release
-and final valid state for each side. A fatal worker failure ends the relay.
+On Apex 5 the worker expires audio after 40 ms. The queue holds up to
+128 scheduled commands, enough for a full R2 delay window at one change
+per millisecond. On overload it retains the last release and final valid
+state per side and the latest grip level. Disconnect discards queued
+transitions. The verified replacement handle receives only the final
+trigger state. A fatal worker failure ends the relay.
 
-The [synthetic relay benchmark](../../tests/bench_relay.py) delivered 240
-input reports and 960 audio blocks per trial. In three trials, normal input
-gaps stayed within 8 ms. A burst of 4,096 alternating trigger changes
-produced one longer gap per trial (8.47–8.81 ms). These timings depend on
-host scheduling. See [test instructions](testing.md#architecture-checks).
+The [synthetic relay benchmark](../../tests/bench_relay.py) exercises 240
+input reports and 960 audio blocks per trial. Compare normal input gaps
+with a burst of 4,096 alternating trigger changes on the same host.
+See [test instructions](testing.md#architecture-checks).
 
 The relay writes a per-run log to
 `$XDG_STATE_HOME/flydigi/ds5-relay-<uuid>.log` when the desktop starts it.

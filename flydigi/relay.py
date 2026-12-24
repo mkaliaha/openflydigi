@@ -118,7 +118,10 @@ def translate_ds5(effect, left_motor=0):
                 return 2, _pad5([50, 1, 10, 10, 10])
             if p[0] == 12:
                 return 3, _pad5([70, 0, 12, 0])
-            if p[0] == 36 and p[2] <= 6:
+            if p[0] == 36:
+                # This branch consumes the mask even without a matching strength.
+                if p[2] > 6:
+                    return None
                 return 3, _pad5([10, 36, 10 + p[2] * 10, 0])
             if p[0] == 68:
                 return 3, _pad5([70, 50, 68, 0])

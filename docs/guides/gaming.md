@@ -268,7 +268,10 @@ sudo tools/flydigi-ds5 --device uid:YOUR_UUID --hide-physical --motors
 ~~~
 
 Omit `--hide-physical` to keep the physical pad visible. The Apex 5 translates
-DualSense effects into native force-trigger commands. `--motors` converts
+DualSense effects into native force-trigger commands. As in Space Station,
+left trigger feedback changes immediately and right trigger feedback changes
+after a 100 ms delay. The game still receives both trigger inputs without
+that delay. `--motors` converts
 haptic audio to low- and high-frequency levels for its two rotary grip
 motors. Omit it to keep input, triggers and HID rumble without grip audio.
 
