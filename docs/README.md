@@ -37,6 +37,7 @@
 
 ## Research
 
+- [Apex 5 DualSense trigger translation and motor replay](research/apex5-triggers.md)
 - [Apex 6 firmware and physical measurements](research/apex6.md)
 - [Vader 5 Pro GPA6 firmware replay and web Space Station comparison](research/vader5.md)
 - [Device identification, capabilities and CD2 measurements](research/devices.md)

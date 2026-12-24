@@ -16,7 +16,7 @@ See flydigi.host.environment.on_host for container launch options.
 import argparse
 
 from .common import Effect, register, resolve, run
-from flydigi import host_client
+from flydigi import ds5_session, host_client
 from flydigi.host import environment, install, probes, readiness
 
 MARK = {readiness.OK: "ok", readiness.FAIL: "FAIL", readiness.SKIP: "--", readiness.UNKNOWN: "?"}
@@ -83,6 +83,8 @@ def sessions(args):
             fields.append(f"controller-pid={record['client_pid']}")
         elif record.get("client_pid") == 0:
             fields.append("waiting for controller")
+        if "adjustable_triggers" in record:
+            fields.append("triggers=" + ds5_session.apex5_renderer_name(record["adjustable_triggers"]))
         print(*fields)
     return 0
 

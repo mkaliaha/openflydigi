@@ -19,6 +19,7 @@ mypy --follow-imports=silent --check-untyped-defs --disallow-untyped-defs \
     flydigi/runtime/engines.py flydigi/runtime/supervisor.py \
     flydigi/runtime/auto.py flydigi/runtime/auto_output.py flydigi/auto_apex5.py flydigi/runtime/relay_workers.py \
     flydigi/runtime/auto_playback.py flydigi/auto_apex6.py flydigi/runtime/legacy_feedback.py \
+    flydigi/runtime/adjustable_triggers.py flydigi/ds5_trigger_apex5.py \
     flydigi/runtime/relay_protocol.py \
     flydigi/runtime/relay_proxy.py flydigi/runtime/relay_client.py flydigi/runtime/gpa6_triggers.py \
     flydigi/codecs/cd2.py flydigi/codecs/dock_picture.py flydigi/drivers/screens.py flydigi/screen_stock.py flydigi/drivers/dock.py \

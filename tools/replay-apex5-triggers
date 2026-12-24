@@ -1,0 +1,309 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
+# SPDX-License-Identifier: MIT
+
+"""Local K5 motor replay for OpenFlydigi adjustable triggers. No hardware or game required."""
+import argparse
+import os
+from pathlib import Path
+import struct
+import sys
+from types import SimpleNamespace
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT), str(ROOT / "tools")]
+from firmware_acceptance.images import APEX5
+from firmware_acceptance.machine import FLASH, INPUT, SRAM, TX, Machine
+from firmware_acceptance.suite import offline
+from flydigi import ds5_usbip, relay
+from flydigi.domain.trigger_tuning import DEFAULTS, parse
+from flydigi.runtime.adjustable_triggers import AdjustableInbox
+from flydigi.runtime.legacy_feedback import LegacyFeedback
+from tests.apex5_trigger_cases import ACTIVE, report
+
+TIMER = 0x40000800
+
+
+def previews(side, block, tuning=DEFAULTS):
+    """Run a synthetic USB report and Off through the client writer with a fake clock."""
+    now = 0.
+    inbox = AdjustableInbox(clock=lambda: now, play_audio=False, tuning=tuning)
+    endpoint = ds5_usbip.DualSense(on_output=inbox.on_output)
+    link = relay.PadLink()
+    sent = []
+    link.ctrl = SimpleNamespace(send=lambda packet, wait: sent.append(bytes(packet)))
+    writer = LegacyFeedback(link, inbox)
+    for n, value in enumerate((block, "05")):
+        endpoint.transfer_out(3, report(value, value, flags=8 if side == 1 else 4))
+        now += .110
+        writer.step()
+        assert len(sent) == n + 1 and sent[-1][3:7] == bytes((81, 10, 0, side))
+    if tuning == DEFAULTS:
+        assert sent[0][7:13] == bytes(ACTIVE[block]).ljust(6, b"\0")
+    assert sent[1][7:13] == bytes(6)
+    return sent
+
+
+class Motors:
+    """Execute the command handler and sensor loop, reading actual timer state."""
+
+    def __init__(self, path):
+        self.machine = Machine(path, APEX5)
+        self.cpu = self.machine.cpu
+        self.cpu.mem_map(0x40000000, 0x23000)
+        self.machine.reset()
+        # Apply the two startup scatter-load entries before the clock setup.
+        for offset in (0x23e84, 0x23e94):
+            src, dst, size, routine = self.read(FLASH + offset, "<4I")
+            self.machine.call(routine - FLASH, src, dst, size)
+        self.cpu.mem_write(0x40021000, struct.pack("<II", 0x02020000, 8))
+        self.machine.call(0x1af78)
+        self.machine.call(0x1aeae)
+        assert self.read(TIMER + 0x28, "<II") == (8, 255)
+        self.initial = bytes(self.cpu.mem_read(SRAM, 0x7000))
+        self.timer = bytes(self.cpu.mem_read(TIMER, 0x50))
+
+    def read(self, address, fmt):
+        return struct.unpack(fmt, self.cpu.mem_read(address, struct.calcsize(fmt)))
+
+    def start(self, side, fallback, *, secondary=None):
+        self.side = side
+        self.cpu.mem_write(SRAM, self.initial)
+        self.cpu.mem_write(TIMER, self.timer)
+        if fallback:
+            self.machine.call(0xd2b6)
+        else:
+            for address, value in ((0x40e4, 1000), (0x40fc, 11000)):
+                self.cpu.mem_write(SRAM + address, struct.pack("<4I", *([value] * 4)))
+        high = self.read(SRAM + 0x40fc, "<4I")
+        if secondary is not None:
+            self.cpu.mem_write(SRAM + 0x40e4, struct.pack("<II", high[0] - secondary, high[1] - secondary))
+        low = self.read(SRAM + 0x40e4, "<4I")
+        # Calibration stores the secondary sensor first. INPUT is primary first.
+        self.rest = high[2:] + high[:2]
+        self.span = [b - a for a, b in zip(low[2:] + low[:2], self.rest)]
+        assert self.span[:2] == [800 if fallback else 10000] * 2
+        assert self.span[2:] == [secondary or (3000 if fallback else 10000)] * 2
+        self.hold(0, 10)
+
+    def send(self, packet):
+        self.cpu.mem_write(TX, packet[1:])
+        self.machine.call(0xbfa2, TX)
+        state = self.cpu.mem_read(SRAM + 0x8cc + 6 * (packet[6] - 1), 6)
+        assert state == packet[7:13]
+
+    def step(self, position):
+        # Position is in half-percent steps. Leave the opposite trigger at rest.
+        values = list(self.rest)
+        for i in (self.side - 1, self.side + 1):
+            values[i] -= round(self.span[i] * position / 200)
+        self.cpu.mem_write(INPUT, struct.pack("<4H", *values))
+        self.machine.call(0x10a88, INPUT)
+        assert self.read(INPUT, "<2H") == tuple(values[:2]), "trigger input substituted"
+        a, b = self.read(TIMER + 0x34 + (self.side - 1) * 8, "<II")
+        if self.side == 2:
+            a, b = b, a
+        if a == b == 0:
+            return 0
+        assert max(a, b) == 256 and min(a, b) <= 255
+        return 255 - a if b == 256 else b - 255
+
+    def hold(self, position, count):
+        return [self.step(position) for _ in range(count)]
+
+
+def sensitivity(rig):
+    """Change one sensor span at a time, keeping each command fixed."""
+    for block in ("25 0c 00 02", "25 0c 00 06"):
+        on, _ = previews(2, block)
+        for fallback, centre in ((False, 10000), (True, 3000)):
+            positions = []
+            for span in (centre * 9 // 10, centre, centre * 11 // 10):
+                rig.start(2, fallback, secondary=span)
+                rig.send(on)
+                rig.hold(0, 130)
+                # Finer 0.05% steps to separate small threshold changes.
+                hit = next(i for i in range(2001) if rig.step(i / 10) == 160)
+                positions.append(hit / 20)
+            print(f"{block} span {centre} at 90/100/110%: break positions (%) {positions}")
+
+
+def exercise(rig, block, side, fallback, stride, tuning=DEFAULTS):
+    on, off = previews(side, block, tuning)
+    rig.start(side, fallback)
+    rig.send(on)
+    rig.hold(0, 130)
+    pull = [rig.step(x) for x in range(0, 201, stride)]
+    held = rig.hold(200, 500)
+    first = next(i * stride for i, level in enumerate(pull) if level)
+    mode, start, param = on[7:10]
+    if mode == 1:
+        steady = max(50, 1 + 159 * param // 255)
+        assert held[-100:] == [-steady] * 100
+        detail = f"steady={-held[-1]}"
+    elif mode == 2:
+        turns = [i for i in range(101, len(held)) if held[i - 1] < 0 < held[i]]
+        periods = {b - a for a, b in zip(turns, turns[1:])}
+        assert periods == {1000 // on[11]}, periods
+        detail = f"period={periods.pop()}"
+    else:
+        assert mode == 3
+        hit = pull.index(160)
+        span = rig.span[side + 1]
+        base = max(0, (span * start + 254) // 255 - 300)
+        threshold = base + 500 + (span * param // 255) * 4 // 10
+        assert hit == threshold // (span * stride // 200) + 1
+        assert (pull + held)[hit:hit + 27] == [160] * 27
+        assert not any(held[-100:])
+        detail = f"break={hit * stride / 2:g}%"
+    # Small release and return with the same program, then release fully.
+    partial = rig.hold(196, 60) + rig.hold(200, 150)
+    assert 160 not in partial
+    for x in range(200, -1, -stride):
+        rig.step(x)
+    rig.hold(0, 150)
+    repull = [rig.step(x) for x in range(0, 201, stride)]
+    if mode == 3:
+        assert repull.index(160) == hit
+    else:
+        assert any(repull)
+    settled = rig.hold(200, 500)
+    # A peer preview can disturb an otherwise stable motor.
+    peer, _ = previews(3 - side, "01 00 6e")
+    rig.send(peer)
+    after = rig.hold(200, 200)
+    if mode == 3:
+        assert not any(settled[-100:]) and after[:20] == [-160] * 20
+    elif mode == 1:
+        assert after == [held[-1]] * 200
+    else:
+        # A second write at a different phase should restart the same pattern.
+        rig.hold(200, 7)
+        rig.send(peer)
+        assert rig.hold(200, 200) == after
+    rig.send(off)
+    stopped = rig.hold(200, 240)
+    assert not any(stopped[140:]), "motor did not settle after Off"
+    assert rig.read(TIMER + 0x34 + (side - 1) * 8, "<II") == (0, 0)
+    return first, detail, any(partial), after, pull, repull
+
+
+def adjustments(rig):
+    """Measure changed motor behavior with the same synthetic sensor calibration."""
+    for block, options, expected in (
+            ("21 ff 03 49 92 24 09", {"strength_percent": 150}, "steady=90"),
+            ("06 0f 3f 80", {"frequency_percent": 200}, "period=33"),
+            ("25 0c 00 02", {"end_offset": 10}, "break=34%")):
+        tuned = parse({"version": 1, "effects": {block[:2]: options}})
+        for side in (1, 2):
+            _, detail, *_ = exercise(rig, block, side, False, 1, tuned)
+            assert detail == expected, (block, detail)
+        print(f"{block} {options} on both sides: {detail}")
+
+    # Feed the client an ideal linear reported axis in lockstep with the
+    # sensors. This explicitly models the host's withdrawal and return.
+    for gap in (5, 0):
+        for side in (1, 2):
+            rig.start(side, False)
+            now = 0.
+            tuning = parse({"version": 1, "effects": {"25": {"rearm_gap": gap}}})
+            queue = AdjustableInbox(clock=lambda: now, tuning=tuning)
+            link = relay.PadLink()
+            sent = []
+
+            def send(payload, wait):
+                sent.append((axis, payload[7]))
+                rig.send(bytes(payload))
+
+            link.ctrl = SimpleNamespace(send=send)
+            writer = LegacyFeedback(link, queue)
+            axis = 0
+            queue.on_output(report("25 0c 00 02", "25 0c 00 02", flags=8 if side == 1 else 4))
+            now = .110
+            writer.step()
+            rig.hold(0, 130)
+            reset = 77 - gap
+            path = [*range(256), *([255] * 180), 250, 246, *range(245, reset, -1),
+                    *range(reset + 1, 256), *range(254, reset - 1, -1)]
+            drive = []
+            for axis in path:
+                now += .001  # Synthetic host clock, independent of the K5 control rate.
+                queue.positions(axis if side == 1 else 0, axis if side == 2 else 0)
+                writer.step()
+                drive.append(rig.step(axis * 200 / 255))
+            assert sent == [(0, 3), (102, 0), (reset, 3)], sent
+            assert 160 in drive[:102] and not any(drive[256:-1])
+            assert drive[-1] == (-73 if gap else 160), (gap, side, drive[-1])
+        print(f"Weapon at {reset}/255 on both sides: first return drive {drive[-1]}")
+
+
+def late_weapon(rig, fallback):
+    """Return from Off while already beyond the break at the R2 deadline."""
+    rig.start(2, fallback)
+    now = 0.
+    queue = AdjustableInbox(clock=lambda: now)
+    link = relay.PadLink()
+    link.ctrl = SimpleNamespace(send=lambda packet, wait: rig.send(bytes(packet)))
+    writer = LegacyFeedback(link, queue)
+    queue.on_output(report(right="05", flags=4))
+    now = .110
+    writer.step()
+    rig.hold(0, 150)
+    queue.on_output(report(right="25 0c 00 02", flags=4))
+    for axis in (130, 255, 250, 246, 73, 255):
+        now += .060
+        queue.positions(0, axis)
+        writer.step()
+        assert not any(rig.hold(axis * 200 / 255, 120)), (fallback, axis)
+    queue.positions(0, 72)
+    writer.step()
+    assert rig.step(72 * 200 / 255) == (-28 if fallback else -73)
+
+
+def compare(mode, left, right):
+    assert left[:4] == right[:4], "asymmetric onset, steady response or peer update"
+    skew = 0
+    for a, b in zip(left[4:], right[4:]):
+        for i, (l, r) in enumerate(zip(a, b)):
+            if l == r:
+                continue
+            # During movement K5 can switch vibration polarity one call
+            # earlier on R2. Some transitions pass through zero for a call.
+            assert mode == 2 and i + 1 < len(a) and l >= 0 >= r, (i, l, r)
+            assert a[i + 1] <= 0 and b[i + 1] < 0, (i, l, r)
+            skew += 1
+    return skew
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--image", type=Path, default=ROOT / "work/firmware" / APEX5.name)
+    args = parser.parse_args()
+    if not __debug__ or os.environ.get("CI") or os.environ.get("GITHUB_ACTIONS"):
+        parser.error("Use a local Python with assertions enabled")
+    sys.addaudithook(offline)
+    rig = Motors(args.image)
+    sensitivity(rig)
+    adjustments(rig)
+    total = asymmetric = 0
+    for fallback in (False, True):
+        late_weapon(rig, fallback)
+        for stride in (1, 10):
+            for block in ACTIVE:
+                try:
+                    left, right = [exercise(rig, block, s, fallback, stride) for s in (1, 2)]
+                    skew = compare(ACTIVE[block][0], left, right)
+                except (AssertionError, StopIteration, ValueError) as exc:
+                    raise AssertionError((block, fallback, stride, str(exc))) from exc
+                total += 2
+                asymmetric += bool(skew)
+                first, detail, partial, after, *_ = left
+                print(f"{'fallback' if fallback else 'reference'} step={stride / 2:g}% "
+                      f"{block:32} start={first / 2:g}% {detail} partial={partial} "
+                      f"peer={after[0]} differing_samples={skew}")
+    print(f"Passed {total} simulated sweeps. {asymmetric}/{total // 2} pairs had vibration edge skew.")
+    print("Time is in control calls. No physical force measurements.")
+
+
+if __name__ == "__main__":
+    main()

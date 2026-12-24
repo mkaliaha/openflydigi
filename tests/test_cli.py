@@ -52,7 +52,9 @@ class Dispatch(unittest.TestCase):
             self.assertIs(main, ds5_usbip.main)
             with self.subTest(script=name), patch.object(ds5_usbip, "serve", return_value=0) as serve, \
                     patch("os.geteuid", return_value=0) as geteuid:
-                for args in (["--hide-physical"], ["--experimental-apex6"], ["--fusion-triggers"], ["--stay-root"]):
+                for args in (["--hide-physical"], ["--experimental-apex6"], ["--fusion-triggers"], ["--stay-root"],
+                             ["--adjustable-triggers", "--proxy-only"],
+                             ["--adjustable-triggers", "--experimental-apex6", "--device", "Desk"]):
                     self.assertEqual(main(args, self.context), 2)
                 geteuid.assert_not_called()
                 self.assertEqual(main(["--dump"], self.context), 1)
@@ -63,6 +65,9 @@ class Dispatch(unittest.TestCase):
                 args, _ = serve.call_args.args
                 self.assertTrue(args.motors and args.haptics)
                 self.assertFalse(args.experimental_apex6)
+                self.assertFalse(args.adjustable_triggers)
+                self.assertEqual(main(["--adjustable-triggers", "--dump"], self.context), 0)
+                self.assertTrue(serve.call_args.args[0].adjustable_triggers)
                 self.assertEqual(main(["--experimental-apex6", "--device", "Desk", "--hide-physical"],
                                       self.context), 0)
                 args, _ = serve.call_args.args

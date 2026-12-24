@@ -135,6 +135,18 @@ Kirigami.ScrollablePage {
             FormCard.FormDelegateSeparator { visible: App.dsmode.supportsFusion }
 
             ModelSwitch {
+                objectName: "dsAdjustableTriggersToggle"
+                visible: App.dsmode.supportsAdjustable
+                text: "OpenFlydigi adjustable triggers (experimental)"
+                description: "Tune each effect separately. Turn off to use Flydigi’s Space Station renderer."
+                value: App.dsmode.adjustableTriggers
+                enabled: visible && App.dsmode.canConfigure && !App.dsmode.busy
+                onMoved: wanted => App.dsmode.adjustableTriggers = wanted
+            }
+
+            FormCard.FormDelegateSeparator { visible: App.dsmode.supportsAdjustable }
+
+            ModelSwitch {
                 objectName: "dsMotorsToggle"
                 text: "Reproduce haptic audio on the pad's motors"
                 description: App.dsmode.stereoWaveforms
@@ -172,6 +184,23 @@ Kirigami.ScrollablePage {
                                 ? "Present but not loaded — turning the switch "
                                   + "on loads it."
                                 : "Not in this kernel.")
+            }
+        }
+
+        FormCard.FormHeader {
+            visible: App.dsmode.adjustableTriggers
+            title: "Fine-tune adjustable triggers"
+        }
+
+        Loader {
+            objectName: "dsTriggerTuning"
+            Layout.fillWidth: true
+            active: App.dsmode.adjustableTriggers
+            visible: active
+            sourceComponent: TriggerTuningCard {
+                tuning: App.dsmode.triggerTuning
+                enabled: !App.dsmode.busy
+                managed: App.dsmode.running && App.dsmode.canConfigure
             }
         }
 

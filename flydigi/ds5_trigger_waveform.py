@@ -17,13 +17,13 @@ The travel gates map wire positions proportionally to Apex input travel.
 from dataclasses import dataclass
 import math
 
-from . import gpa6, waveform
+from . import ds5, gpa6, waveform
 
 ACTIVE_TYPES = frozenset((0x01, 0x02, 0x06, 0x11, 0x12, 0x21,
                           0x22, 0x23, 0x25, 0x26, 0x27))
 # Stop (00), withdraw (05), and the three factory/debug functions have
 # no playable signal on a voice coil. Other IDs carry no recognized update.
-QUIET_TYPES = frozenset((0x00, 0x05, 0xFC, 0xFD, 0xFE))
+QUIET_TYPES = ds5.QUIET_TRIGGER_TYPES
 SUPPORTED_TYPES = ACTIVE_TYPES | QUIET_TYPES
 _FEEDBACK_HZ = 85
 _BREAK_HZ = 95
@@ -87,14 +87,6 @@ class _Machine:
         return _motor_level(level / 7) * math.sin(math.tau * self.frequency * t)
 
 
-def _zone_pair(p, lowest, highest):
-    mask = int.from_bytes(p[:2], "little")
-    zones = [i for i in range(lowest, highest + 1) if mask & (1 << i)]
-    if len(zones) == 2 and mask == (1 << zones[0]) | (1 << zones[1]):
-        return zones
-    return None
-
-
 def _zone_start(zone):
     return (zone * 256 + 9) // 10
 
@@ -121,7 +113,7 @@ def _decode(kind, p):
             and p[0] <= p[1] <= p[0] + 100 and p[2] <= 10):
         return _Break(p[0], p[1], p[2] / 10)
     if kind in (0x22, 0x25) and len(p) >= 3:
-        zones = _zone_pair(p, 2 if kind == 0x25 else 0, 8)
+        zones = ds5.trigger_zone_pair(p, 2 if kind == 0x25 else 0, 8)
         if zones:
             start, end = map(_zone_start, zones)
             level = ((p[2] & 7) + 1) / 8
@@ -130,7 +122,7 @@ def _decode(kind, p):
                 return _Break(start, end, snap, draw=level)
             return _Break(start, end, level)
     if kind in (0x23, 0x27) and len(p) >= (4 if kind == 0x23 else 5) and p[3]:
-        zones = _zone_pair(p, 0, 9)
+        zones = ds5.trigger_zone_pair(p, 0, 9)
         if zones:
             low, high = p[2] & 7, (p[2] >> 3) & 7
             if kind == 0x27:
@@ -138,10 +130,7 @@ def _decode(kind, p):
             if high < low:
                 return _Gallop(*zones, (high, low), p[3])
     if (kind == 0x21 and len(p) >= 6) or (kind == 0x26 and len(p) >= 9):
-        mask = int.from_bytes(p[:2], "little")
-        packed = int.from_bytes(p[2:6], "little")
-        levels = tuple((1 + ((packed >> (3 * i)) & 7)) / 8 if mask & (1 << i)
-                       else 0.0 for i in range(10))
+        levels = tuple(level / 8 for level in ds5.trigger_levels(p))
         return _Tone(0, p[8] if kind == 0x26 else _FEEDBACK_HZ, levels)
     return None
 

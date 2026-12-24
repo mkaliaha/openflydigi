@@ -24,6 +24,7 @@ from .dock import (DIRECTION_NAMES, MODE_NAMES, SWITCH_LABELS, SWITCHES,
                    DockColoursModel, DockModel)
 from .xhaptics import XHapticsModel
 from .dsmode import DsModeModel
+from .trigger_tuning import TriggerTuningModel
 from .games import (ALL_ROUTES, APPLIABLE_ROUTE, ROUTE_NAMES, TIER_LABELS,
                     GameFilterModel, GameListModel, game_name, route_detail,
                     route_name)
@@ -68,7 +69,7 @@ __all__ = [
     "TRIGGER_MODES", "TURBO_MAX_HZ",
     "TURBO_MODES",
     "ColourListModel", "DeviceModel", "DevicesModel", "DockColoursModel",
-    "DockModel", "DsModeModel", "EffectParamsModel", "GameFilterModel",
+    "DockModel", "DsModeModel", "TriggerTuningModel", "EffectParamsModel", "GameFilterModel",
     "GameListModel", "KeyMapModel", "LightingEditor", "LightingModel", "MacroModel",
     "MacroStepsModel",
     "MotionModel", "ProfileCatalog", "ProfileListModel", "ProfileModel",

@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
 # SPDX-License-Identifier: MIT
 backend tests/test_apex5_tools.py
+backend tests/test_apex5_triggers.py
 backend tests/test_apex6.py
 backend tests/test_apex6_activators.py
 models tests/test_apex6_analog_gui.py

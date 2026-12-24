@@ -95,15 +95,17 @@ def attached(server, args, log, *, route=ds5_session.LEGACY):
 
 
 def relay_argv(haptics=True, motors=True, quiet=True, extra=(), device=None,
-               route=ds5_session.LEGACY, hide_physical=False, fusion_triggers=False):
+               route=ds5_session.LEGACY, hide_physical=False, fusion_triggers=False, adjustable_triggers=False):
     """The relay's own command line, without the escalation in front of it."""
     argv = [RELAY]
-    route.validate(device, fusion_triggers=fusion_triggers)
+    route.validate(device, fusion_triggers=fusion_triggers, adjustable_triggers=adjustable_triggers)
     if device is not None:
         argv += ["--device", device]
     argv.extend(route.arguments)
     if fusion_triggers:
         argv.append("--fusion-triggers")
+    if adjustable_triggers:
+        argv.append("--adjustable-triggers")
     if hide_physical:
         if not device:
             raise ValueError("Physical masking needs a selected controller")
@@ -134,10 +136,11 @@ def attach_command(device, route):
     return shlex.join([*launcher, *attach_args(device, route)])
 
 
-def restart_controller(device, pid, route, *, motors, fusion_triggers):
+def restart_controller(device, pid, route, *, motors, fusion_triggers=False, adjustable_triggers=False):
     """Run the replacement on the host. Only the proxy takes the log lock."""
     argv = start_argv(device=device, route=route, motors=motors, fusion_triggers=fusion_triggers,
-                      haptics=False, extra=("--attach", "--replace", str(pid), "--desktop-log"))
+                      adjustable_triggers=adjustable_triggers, haptics=False,
+                      extra=("--attach", "--replace", str(pid), "--desktop-log"))
     with open(log_path(device), "a") as log:
         return subprocess.Popen(argv, stdout=log, stderr=subprocess.STDOUT)
 

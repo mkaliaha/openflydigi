@@ -257,8 +257,9 @@ See [updating local device rules](setup.md#updating-local-device-rules) when upg
 ## Changing feedback during a game
 
 On **DualSense**, change **Reproduce haptic audio on the pad's motors**
-or, on Apex 6 and Pro, **Use shared Fusion triggers**. Choose **Apply**
-to restart the controller client with both settings. The game keeps its
+or choose the trigger renderer. Apex 5 offers **OpenFlydigi adjustable
+triggers (experimental)**. Apex 6 and Pro offer **Use shared Fusion triggers**.
+Choose **Apply** to restart the controller client with both settings. The game keeps its
 USB controller and audio device. Input briefly returns to neutral, and
 feedback resumes with the next game output. Turning off grip audio still
 allows HID rumble and adaptive triggers.
@@ -278,7 +279,8 @@ the physical pad visible.
 tools/flydigi-ds5 --proxy-only --device uid:YOUR_UUID --hide-physical
 ~~~
 
-Start the controller in a second terminal. The example uses Apex 5.
+Start the controller in a second terminal. The example uses the default
+Apex 5 renderer. Add `--adjustable-triggers` to try the adjustable renderer.
 Add `--experimental-apex6` for Apex 6 or Pro.
 
 ~~~bash
@@ -315,11 +317,98 @@ that delay. `--motors` converts
 haptic audio to low- and high-frequency levels for its two rotary grip
 motors. Omit it to keep input, triggers and HID rumble without grip audio.
 
+The default renderer follows **Flydigi Space Station**. Turn on
+**OpenFlydigi adjustable triggers (experimental)** or add `--adjustable-triggers`
+to translate eleven effect types using the game's zones, strength and
+vibration rate. You can [change renderers during a game](#changing-feedback-during-a-game).
+
+The adjustable renderer filters rapid repeats of the same Weapon effect
+and matching aim feedback. It can temporarily release the motor after
+breakthrough and use strength changes on the next pull. A change to the
+other trigger can still drive both motors. See the [firmware tests](../research/apex5-triggers.md#held-weapon-updates).
+
 If the Apex 5 sleeps, the virtual pad stays attached. On reconnect, the relay
 reapplies the last trigger effect for each side. If the controller process
 fails, the proxy keeps the virtual pad and physical mask active. Check the
 error and [reattach a controller](#running-the-proxy-and-controller-separately)
 with `--attach`.
+
+### Fine-tune Apex 5 triggers
+
+Turn on **OpenFlydigi adjustable triggers (experimental)** on the DualSense
+page. Choose an effect by name or hex code and adjust one or more effects.
+
+- With a desktop client running, **Apply** saves tuning and restarts the
+  selected controller client once with the new tuning, renderer and grip
+  settings. This saves any tuning edits even when switching back to
+  Space Station. The virtual pad and physical mask stay active.
+- Before emulation starts, **Save tuning** saves your edits for the next
+  launch. Starting emulation with adjustable triggers also saves the draft.
+- If you started a client in a terminal, save your tuning and restart that
+  client to pick it up.
+
+**Reset effect** restores just the selected effect. **Reset all** restores
+all eleven. Both change the draft. **Reload saved** discards the draft.
+Both sides and all Apex 5 controllers for this user share the saved file.
+Other running clients keep their current settings until their next launch.
+Tuning leaves stored controller profiles, reported input, Space Station
+and Apex 6 unchanged.
+
+| Effect | Controls |
+|---|---|
+| Simple Feedback (01), Limited Feedback (11), Feedback (21) | Start offset and strength |
+| Simple Weapon (02), Limited Weapon (12), Bow (22), Weapon (25) | Start and break offsets, strength, release after breakthrough, release margin and re-engagement gap |
+| Simple Vibration (06), Gallop (23), Vibration (26), Machine (27) | Start offset, strength, rate and pressure |
+
+Offsets use counts on the 0–255 axis. Positive values move the point
+deeper into the pull. Strength and rate scale the game's translated
+effect. At 100% its value stays unchanged. Set strength to 0% to disable
+one effect. The firmware limits the available range. Several low strength
+values can feel identical, especially for Weapon. Strength changes the
+load before breakthrough. The initial kick follows a fixed motor sequence.
+
+For **Weapon (25)** the game chooses the start and end zones and strength.
+With zones 2–3 the estimated break is 77. The adjustable renderer switches
+the motor to Normal 25 counts later at 102, then restores resistance
+5 counts below the break at 72. If a Weapon effect is due when the trigger
+is already at or past 102, the motor stays in Normal until the same return
+point. This can skip a late first kick. Increase **Re-engagement gap** to require more release.
+Zero can cause a kick on the return stroke. Increase **Release margin** if
+the first kick feels cut short. Turn off **Release after breakthrough**
+to leave the motor in its native mode. The switch defaults to on for
+Weapon only. Other zones use the same offsets from their own break.
+These settings do not control when a game accepts another shot.
+
+The desktop and CLI use `$XDG_CONFIG_HOME/flydigi/apex5-triggers.json`,
+normally `~/.config/flydigi/apex5-triggers.json`. A partial file is valid.
+This example moves the re-engagement point from 72 to 67 for zones 2–3
+and increases Feedback strength by 10%.
+
+~~~json
+{
+  "version": 1,
+  "effects": {
+    "25": {"rearm_gap": 10},
+    "21": {"strength_percent": 110}
+  }
+}
+~~~
+
+| JSON field | Range | Default |
+|---|---|---|
+| `start_offset`, `end_offset` (break) | −255 to 255 | 0 |
+| `strength_percent` | 0–200 | 100 |
+| `frequency_percent` | 1–400 | 100 |
+| `pressure` | 1–255 | 1 |
+| `release_after_break` | true or false | true for 25 only |
+| `release_margin` | 1–255 | 25 |
+| `rearm_gap` | 0–255 | 5 |
+
+Use two-digit hex effect keys and integer values except for the switch.
+Omitted fields use defaults. Each adjustable client reads the file once
+at startup and uses defaults if the file is missing or invalid. Invalid files
+also produce a log message. See the [firmware limitations](../research/apex5-triggers.md#intent-and-approximation)
+for the effects that lose detail in translation.
 
 ## Apex 6 and Apex 6 Pro virtual DualSense
 

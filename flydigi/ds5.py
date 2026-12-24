@@ -23,6 +23,7 @@ effects; see parse_output().
 """
 import hashlib
 import struct
+from typing import Optional
 
 AXIS_NEUTRAL = 0x80
 REPORT_ID_INPUT = 0x01
@@ -135,6 +136,27 @@ class InputState:
         report[54] = 0x0C
         self.seq = (self.seq + 1) & 0xFF
         return bytes(report)
+
+
+QUIET_TRIGGER_TYPES = frozenset((0x00, 0x05, 0xFC, 0xFD, 0xFE))
+
+
+def trigger_zone_pair(params: bytes, lowest: int, highest: int) -> Optional[tuple[int, int]]:
+    """Only two enabled zones, both inside this effect's allowed range."""
+    mask = int.from_bytes(params[:2], "little")
+    low = (mask & -mask).bit_length() - 1
+    high = mask.bit_length() - 1
+    if lowest <= low < high <= highest and mask == (1 << low) | (1 << high):
+        return low, high
+    return None
+
+
+def trigger_levels(params: bytes) -> tuple[int, ...]:
+    """Ten packed Feedback or Vibration strengths, 0 for each disabled zone."""
+    mask = int.from_bytes(params[:2], "little")
+    packed = int.from_bytes(params[2:6], "little")
+    return tuple(1 + ((packed >> (3 * i)) & 7) if mask & (1 << i) else 0
+                 for i in range(10))
 
 
 class TriggerEffect:

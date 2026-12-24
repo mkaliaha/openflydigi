@@ -73,6 +73,8 @@ def reply(method, args):
             status = ds5_session.public_status(record)
             fields = {key: GLib.Variant("b", status[key]) for key in ds5_session.PUBLIC_FLAGS}
             fields["pid"] = GLib.Variant("u", status["pid"])
+            if "adjustable_triggers" in status:
+                fields["adjustable_triggers"] = GLib.Variant("b", status["adjustable_triggers"])
             if "client_pid" in status:
                 fields["client_pid"] = GLib.Variant("u", status["client_pid"])
             if "controller_error" in status:

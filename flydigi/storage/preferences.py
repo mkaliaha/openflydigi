@@ -5,10 +5,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-import fcntl
 import os
 from pathlib import Path
-import stat
 import tempfile
 from typing import Iterable
 
@@ -71,12 +69,7 @@ class Change:
 
 
 def update(path: Path, changes: Iterable[Change]) -> dict:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    # Lock a stable inode across replacement, including the initial creation.
-    with open(path.with_name(path.name + ".lock"), "a", opener=files.nonblocking) as lock:
-        if not stat.S_ISREG(os.fstat(lock.fileno()).st_mode):
-            raise OSError("Preference lock must be a regular file")
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with files.editing(path, label="Preference"):
         data = read(path)
         for change in changes:
             change.apply(data)
