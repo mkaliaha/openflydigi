@@ -111,7 +111,8 @@ def relay_target(entry):
     A session row keeps the original relay addressable for Stop, even if its
     physical device is asleep. Only a separate, live observation permits Start.
     """
-    route = _ROUTES.get(feedback_driver(entry.get("code")))
+    driver = feedback_driver(entry.get("code"))
+    route = _ROUTES.get(driver) if driver is not None else None
     if route is None or not route.accepts(registry.key(entry)):
         return RelayTarget()
     observed = observation(entry)
@@ -167,64 +168,99 @@ def _start_time(pid):
     return int(stat.rsplit(b")", 1)[1].split()[19])
 
 
-@contextlib.contextmanager
-def claim(selector, *, route=LEGACY, motors=False, logged=False, hide_physical=False,
-          fusion_triggers=False, playback=None):
-    """Publish ownership while holding the lock, including through sleep and cleanup."""
+class Publication:
+    """Publish device identity, mask changes and counters from the owning threads."""
+
+    def __init__(self, record, info):
+        self.record = record
+        self.info = info
+        self.lock = threading.Lock()
+
+    def __call__(self, entry=None, *, masked=None):
+        with self.lock:
+            if masked is not None:
+                self.info["masked"] = masked
+            if entry:
+                self.info["pad"] = {k: entry.get(k) for k in ("path", "model", "nickname", "code")}
+            self._write()
+
+    def applied(self, key, value):
+        with self.lock:
+            self.info[key] = value
+            self._write()
+
+    def _write(self):
+        # A newline delimits a shorter update. Keep the locked inode across runs.
+        self.record.seek(0)
+        self.record.write(json.dumps(self.info) + "\n")
+        self.record.flush()
+
+
+def _lock_record(record):
+    # A status scan briefly holds a shared lock on an unowned file. Both
+    # proxy and client publication can race that scan during attachment.
+    for attempt in range(3):
+        try:
+            fcntl.flock(record, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            if attempt == 2:
+                raise
+            time.sleep(.005)
+
+
+def endpoint(selector, extension):
     if not full_selector(selector):
-        raise ValueError("A relay needs a full controller UUID")
-    route.validate(selector, fusion_triggers=fusion_triggers)
-    directory = _directory()
-    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    path = directory / selector[4:].lower()
-    with os.fdopen(os.open(path, os.O_RDWR | os.O_CREAT, 0o600), "r+") as record:
-        # _owner briefly takes a shared lock on unowned files. Give an
-        # overlapping probe time to close. Never publish without the exclusive
-        # lock, even if a writer has yet to publish its PID or start time.
-        for attempt in range(3):
-            try:
-                fcntl.flock(record, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
-            except BlockingIOError:
-                owner = _owner(selector)
-                if not owner and attempt < 2:
-                    time.sleep(.005)
-                    continue
-                if playback or owner.get("playback"):
-                    raise ValueError(f"Stop DualSense or xHaptics playback on {selector} first") from None
-                raise RuntimeError(f"DualSense emulation is already running for {selector}") from None
-        info = dict(pid=os.getpid(), start=_start_time(os.getpid()),
-                    native=route.driver is Driver.APEX6, motors=motors, logged=logged,
-                    hide_physical=hide_physical, fusion_triggers=fusion_triggers)
+        raise ValueError("A controller connection requires a full UUID")
+    return _directory() / (selector[4:].lower() + extension)
 
-        if playback:
-            info["playback"] = playback
-        else:
-            info["usb"] = True
-        write_lock = threading.Lock()
 
-        def publish(entry=None, *, masked=None):
-            with write_lock:
-                if masked is not None:
-                    info["masked"] = masked
-                if entry:
-                    info["pad"] = {k: entry.get(k) for k in ("path", "model", "nickname", "code")}
-                # A single short write. A trailing newline delimits the record if
-                # the next update is shorter. Keep the locked inode across runs.
-                record.seek(0)
-                record.write(json.dumps(info) + "\n")
-                record.flush()
+@contextlib.contextmanager
+def _publication(selector, extension, **info):
+    path = endpoint(selector, extension)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with os.fdopen(os.open(path, os.O_CREAT | os.O_RDWR, 0o600), "r+") as record:
+        _lock_record(record)
+        pid = os.getpid()
+        yield Publication(record, dict(pid=pid, start=_start_time(pid), **info))
 
+
+@contextlib.contextmanager
+def claim(selector, *, route=LEGACY, logged=False, hide_physical=False, playback=None):
+    """Publish ownership while holding the lock, including through sleep and cleanup."""
+    if not route.accepts(selector):
+        raise ValueError("Choose an identified controller for this DualSense relay")
+    # Publish a waiting proxy even before the listener and client are ready.
+    owner = dict(playback=playback) if playback else dict(usb=True, client_pid=0)
+    with contextlib.ExitStack() as stack:
+        try:
+            publish = stack.enter_context(_publication(
+                selector, "", native=route.driver is Driver.APEX6, logged=logged,
+                hide_physical=hide_physical, **owner))
+        except BlockingIOError:
+            if playback or _owner(selector).get("playback"):
+                raise ValueError(f"Stop DualSense or xHaptics playback on {selector} first") from None
+            raise RuntimeError(f"DualSense emulation is already running for {selector}") from None
         publish()
         yield publish
 
 
-def _owner(selector):
+@contextlib.contextmanager
+def controller(selector, *, route, motors=False, fusion_triggers=False, restartable=False):
+    """Report the attached client's fixed settings for its lifetime."""
+    route.validate(selector, fusion_triggers=fusion_triggers)
+    with _publication(selector, ".client", motors=motors, fusion_triggers=fusion_triggers,
+                      restartable=restartable) as publish:
+        publish()
+        yield publish
+
+
+def _owner(selector, extension=""):
     """A dead relay leaves an unlocked file. Its old PID must never be signalled."""
     if not full_selector(selector):
         return {}
     try:
-        with (_directory() / selector[4:].lower()).open() as record:
+        with endpoint(selector, extension).open() as record:
             try:
                 fcntl.flock(record, fcntl.LOCK_SH | fcntl.LOCK_NB)
             except BlockingIOError:
@@ -238,7 +274,14 @@ def _owner(selector):
 
 def current(selector):
     record = _owner(selector)
-    return {} if record.get("playback") else record
+    if record.get("playback"):
+        return {}
+    if record.get("client_pid"):
+        client = _owner(selector, ".client")
+        if client.get("pid") == record["client_pid"]:
+            fields = ("motors", "fusion_triggers", "restartable", "pad", "stats")
+            record.update({k: client[k] for k in fields if k in client})
+    return record
 
 
 def playback_sessions():
@@ -251,7 +294,7 @@ def playback_sessions():
     return result
 
 
-PUBLIC_FLAGS = ("usb", "native", "motors", "logged", "hide_physical", "masked", "fusion_triggers")
+PUBLIC_FLAGS = ("usb", "native", "logged", "hide_physical", "masked", "motors", "fusion_triggers", "restartable")
 
 
 def public_status(record: dict) -> dict:
@@ -260,9 +303,14 @@ def public_status(record: dict) -> dict:
     A previous helper or a still-running older relay may lack optional
     flags. Keep the PID start time private to the ownership checks.
     """
+    controller_error = record.get("controller_error") if record.get("client_pid") == 0 else None
     return {
         **{key: bool(record.get(key)) for key in PUBLIC_FLAGS},
         "pid": record["pid"],
+        "stats": {key: value for key, value in record.get("stats", {}).items()
+                  if type(value) is int and 0 <= value < 2**64},
+        **({"client_pid": record["client_pid"]} if "client_pid" in record else {}),
+        **({"controller_error": controller_error} if controller_error else {}),
         "pad": {k: v for k, v in record.get("pad", {}).items() if v},
     }
 

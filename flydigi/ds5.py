@@ -21,6 +21,7 @@ Input report (USB, report id 0x01, 64 bytes total):
 Output report (USB 0x02 / BT 0x31) carries rumble and the adaptive trigger
 effects; see parse_output().
 """
+import hashlib
 import struct
 
 AXIS_NEUTRAL = 0x80
@@ -72,6 +73,14 @@ def hat_from_dpad(x, y):
     if x < 0 and y < 0:
         return HAT_NW
     return HAT_NEUTRAL
+
+
+def pairing_address(selector: str) -> bytes:
+    """Stable local unicast address in DualSense feature report byte order."""
+    address = bytearray(hashlib.sha256(selector.lower().encode()).digest()[:6])
+    # Pairing reports carry the Bluetooth address least significant byte first.
+    address[-1] = (address[-1] & 0xfc) | 2
+    return bytes(address)
 
 
 class InputState:

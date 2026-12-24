@@ -55,9 +55,12 @@ config.write_text("""<busconfig>
     <allow own="*"/>
   </policy>
 </busconfig>""")
-with ds5_session.claim(selector, route=ds5_session.APEX6, fusion_triggers=True) as publish:
+with ds5_session.claim(selector, route=ds5_session.APEX6) as proxy, ds5_session.controller(
+        selector, route=ds5_session.APEX6, motors=True, fusion_triggers=True) as publish:
+    proxy.applied("client_pid", os.getpid())
     publish(dict(model="Test pad"))
     remote = host_client.sessions()
+    assert remote[selector]["client_pid"] == os.getpid() and remote[selector]["motors"]
     assert remote[selector]["fusion_triggers"] and "start" not in remote[selector]
     with subprocess.Popen(["dbus-daemon", "--nofork", "--print-address=1", "--config-file=bus.conf"],
                           stdout=subprocess.PIPE, text=True) as bus:

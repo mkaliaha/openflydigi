@@ -260,14 +260,18 @@ class Server:
         ret = _RET.pack(status, actual, 0, count, errors)
         self._send(header + ret + data + body)
 
+    def _ret_in(self, seqnum, ep, length, data, status=0):
+        # A device must never return more than the host asked for.
+        self._ret_submit(seqnum, ep, DIR_IN, status, data[:length])
+
     def complete(self, seqnum, data=b"", status=0):
         """Finish a URB that transfer_in() parked."""
         with self._parked_lock:
             parked = self._parked.pop(seqnum, None)
         if parked is None:
             return False
-        ep, _length = parked
-        self._ret_submit(seqnum, ep, DIR_IN, status, data)
+        ep, length = parked
+        self._ret_in(seqnum, ep, length, data, status)
         return True
 
     def complete_one(self, ep, data, status=0):
@@ -277,13 +281,13 @@ class Server:
         interrupt IN URBs outstanding, and each report completes the oldest.
         """
         with self._parked_lock:
-            for seqnum, (parked_ep, _length) in self._parked.items():
+            for seqnum, (parked_ep, length) in self._parked.items():
                 if parked_ep == ep:
                     del self._parked[seqnum]
                     break
             else:
                 return False
-        self._ret_submit(seqnum, ep, DIR_IN, status, data)
+        self._ret_in(seqnum, ep, length, data, status)
         return True
 
     def _serve(self):
@@ -368,5 +372,4 @@ class Server:
             self._ret_submit(seqnum, ep, direction, 0, b"",
                              actual=len(out_data))
         else:
-            # A device must never return more than the host asked for.
-            self._ret_submit(seqnum, ep, direction, 0, result[:length])
+            self._ret_in(seqnum, ep, length, result)

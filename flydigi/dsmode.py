@@ -26,13 +26,12 @@ devices is a keyboard. A user-driven switch costs one authentication and grants
 nothing lasting.
 """
 from contextlib import ExitStack, contextmanager
-import errno
 import fcntl
 import os
 import select
+import shlex
 import signal
 import subprocess
-import time
 
 from . import ds5_session, pad_mask, usbip
 from .host import commands, environment, privilege
@@ -63,12 +62,6 @@ def ignore_devices(route=ds5_session.LEGACY):
 
 IGNORE_DEVICES = ignore_devices()
 
-# Both USB/IP relays log host HID writes in `out` and USB audio transfers
-# (including silence) in `iso_urbs`. `pad` and `drops` describe the physical
-# controller connection. The virtual pad can stay attached across a drop.
-STATUS_KEYS = ("reports", "evdev", "motion", "out", "iso_urbs", "loopback",
-               "pad", "drops")
-
 STOP_GRACE = 5.0
 
 
@@ -86,9 +79,7 @@ def attached(server, args, log, *, route=ds5_session.LEGACY):
     with ExitStack() as cleanup:
         stream, port, channel = cleanup.enter_context(privilege.attachment(hide, args.desktop_log))
         log(f"virtual DualSense attached on vhci port {port}")
-        with ds5_session.claim(selector, route=route, motors=args.motors,
-                               logged=args.desktop_log, hide_physical=hide,
-                               fusion_triggers=getattr(args, "fusion_triggers", False)) as publish:
+        with ds5_session.claim(selector, route=route, logged=args.desktop_log, hide_physical=hide) as publish:
             # Close the server, restore the mask and reap its helper before
             # allowing another session to claim the same physical controller.
             with cleanup.pop_all() as session:
@@ -133,111 +124,22 @@ def start_argv(**kwargs):
     return environment.on_host(*relay_argv(**kwargs))
 
 
-RELAY_NAMES = tuple(name.encode() for name in commands.RELAYS)
+def attach_args(device, route):
+    return ["--attach", "--device", device, *route.arguments]
 
 
-def _is_relay(cmdline):
-    """Whether a /proc cmdline belongs to the relay itself.
-
-    Not a substring test for the path, which was the first attempt and is
-    wrong in both directions. It matches the `pkexec` in front of the relay --
-    so the switch would report "on" while the password dialog was still up and
-    nothing had been attached -- and it misses a relay started by a relative
-    path, since the recorded name is then relative too.
-
-    Both command names run as Python scripts. Match their basenames so
-    relative paths and staged copies of the relay work too.
-    """
-    args = [a for a in cmdline.split(b"\0") if a]
-    if len(args) < 2 or not os.path.basename(args[0]).startswith(b"python"):
-        return False
-    return any(os.path.basename(a) in RELAY_NAMES for a in args[1:])
+def attach_command(device, route):
+    """Command to paste in a host terminal, using this installation."""
+    launcher = [environment.APPIMAGE, commands.RELAY] if environment.APPIMAGE else [RELAY]
+    return shlex.join([*launcher, *attach_args(device, route)])
 
 
-def running_pids():
-    """Pids of relays running right now, ours or anyone's.
-
-    Asked of /proc rather than remembered, so the answer survives the app being
-    restarted while DS mode is on -- otherwise the switch would come back off
-    with a virtual pad still attached, and no way to turn it off from the UI.
-
-    A distrobox shares the host's pid namespace, so this sees the relay whether
-    it was started from inside the container or on the host. A Flatpak build
-    would not; that is one more thing DS mode will need if the app is ever
-    packaged that way.
-    """
-    out = []
-    mine = os.getpid()
-    try:
-        entries = os.listdir("/proc")
-    except OSError:
-        return out
-    for entry in entries:
-        if not entry.isdigit():
-            continue
-        pid = int(entry)
-        if pid == mine:
-            continue
-        try:
-            with open(f"/proc/{entry}/cmdline", "rb") as handle:
-                cmdline = handle.read()
-        except OSError:                       # exited, or not ours to read
-            continue
-        if _is_relay(cmdline):
-            out.append(pid)
-    return out
-
-
-def running():
-    return bool(running_pids())
-
-
-def stop(pids=None, grace=STOP_GRACE):
-    """Ask every running relay to stop, and make sure it did.
-
-    SIGTERM rather than SIGKILL: the relay puts the pad's motors and triggers
-    back on the way out, and killing it outright would leave whatever the game
-    last wrote buzzing.
-    """
-    pids = list(running_pids() if pids is None else pids)
-    for pid in pids:
-        try:
-            os.kill(pid, signal.SIGTERM)
-        except OSError as exc:
-            # ESRCH: already gone. EPERM: another user's relay.
-            if exc.errno not in (errno.ESRCH, errno.EPERM):
-                raise
-    deadline = time.monotonic() + grace
-    while time.monotonic() < deadline:
-        alive = [p for p in pids if _alive(p)]
-        if not alive:
-            return True
-        time.sleep(0.1)
-    for pid in [p for p in pids if _alive(p)]:
-        try:
-            os.kill(pid, signal.SIGKILL)
-        except OSError:
-            pass
-    return not any(_alive(p) for p in pids)
-
-
-def _alive(pid):
-    """Whether a pid is a process that has not exited yet.
-
-    Read out of /proc rather than tested with `kill(pid, 0)`, because a zombie
-    answers that signal: a relay started by this process exits, stays in the
-    table until it is reaped, and `kill(pid, 0)` keeps saying yes. That made
-    `stop()` wait out its whole grace period and then SIGKILL something that had
-    been dead for five seconds. Permission does not enter into it either.
-    """
-    try:
-        with open(f"/proc/{pid}/stat", "rb") as handle:
-            # The command name is in parentheses and may contain spaces, so the
-            # state field is found by splitting after the LAST ')'.
-            fields = handle.read().rsplit(b")", 1)[1].split()
-    except (OSError, IndexError):
-        return False
-    return bool(fields) and fields[0] not in (b"Z", b"X")
+def restart_controller(device, pid, route, *, motors, fusion_triggers):
+    """Run the replacement on the host. Only the proxy takes the log lock."""
+    argv = start_argv(device=device, route=route, motors=motors, fusion_triggers=fusion_triggers,
+                      haptics=False, extra=("--attach", "--replace", str(pid), "--desktop-log"))
+    with open(log_path(device), "a") as log:
+        return subprocess.Popen(argv, stdout=log, stderr=subprocess.STDOUT)
 
 
 _DEFAULT_LOG = object()
@@ -298,77 +200,57 @@ def tail(count=40, log=LOG_PATH):
     return [line for line in lines if line.strip()][-count:]
 
 
-def latest_status(log=LOG_PATH):
-    """The most recent counters the relay reported, or {}."""
-    for line in reversed(tail(log=log)):
-        parsed = parse_status(line)
-        if parsed:
-            return parsed
-    return {}
-
-
-def parse_status(line):
-    """`key=value` pairs out of one of the relay's status lines.
-
-    Returns {} for the lines that carry none, so a caller can feed it every line
-    the relay prints without deciding first which kind it is.
-    """
-    out = {}
-    for token in line.replace(",", " ").split():
-        key, sep, value = token.partition("=")
-        if sep and key in STATUS_KEYS:
-            try:
-                out[key] = int(value)
-            except ValueError:
-                pass
-    return out
-
-
 def stop_pad(device, grace=STOP_GRACE):
     """Signal the current relay owner of this UUID. Pin the PID across the wait."""
     session = ds5_session.current(device)
     if not session.get("usb"):
         return True
-    pid = session["pid"]
+
+    def selected():
+        current = ds5_session.current(device)
+        return (current.get("pid"), current.get("start")) == (session["pid"], session["start"])
+
+    return _stop(session["pid"], selected, grace)
+
+
+def stop_controller(device, pid):
+    """Replace only the desktop client shown when the user chose Apply."""
+    def selected():
+        current = ds5_session.current(device)
+        return current.get("restartable") and current.get("client_pid") == pid
+
+    if not _stop(pid, selected, STOP_GRACE, replacing=True):
+        raise RuntimeError("The controller client did not stop.")
+
+
+def _stop(pid, selected, grace, *, replacing=False):
     try:
         fd = os.pidfd_open(pid)
+        try:
+            if not selected():
+                raise ProcessLookupError
+            signal.pidfd_send_signal(fd, signal.SIGTERM)
+            poll = select.poll()
+            poll.register(fd, select.POLLIN)
+            return bool(poll.poll(int(grace * 1000)))
+        finally:
+            os.close(fd)
     except ProcessLookupError:
+        if replacing:
+            raise ValueError("The controller client changed. Refresh and try again.") from None
         return True
     except OSError:
         return False
-    try:
-        current = ds5_session.current(device)
-        if (current.get("pid"), current.get("start")) != (pid, session["start"]):
-            return True
-        signal.pidfd_send_signal(fd, signal.SIGTERM)
-        poll = select.poll()
-        poll.register(fd, select.POLLIN)
-        return bool(poll.poll(int(grace * 1000)))
-    except ProcessLookupError:
-        return True
-    except OSError:
-        return False
-    finally:
-        os.close(fd)
 
 
-def state(device=None, *, sessions=None):
-    """Read the selected UUID's live USB session, or all relay PIDs if omitted."""
-    if device is None:
-        pids = running_pids()
-        details = {}
-    else:
-        session = ds5_session.current(device) if sessions is None else sessions.get(device.lower(), {})
-        pids = [session["pid"]] if session.get("usb") else []
-        details = {}
-        if pids:
-            status = ds5_session.public_status(session)
-            details = {key: status[key] for key in ("motors", "logged", "hide_physical", "fusion_triggers", "masked")}
+def state(device, *, sessions=None):
+    """Read the selected UUID's live USB session."""
+    session = ds5_session.current(device) if sessions is None else sessions.get(device.lower(), {})
+    running = bool(session.get("usb"))
     return {
-        **details,
+        **(ds5_session.public_status(session) if running else {}),
         "available": usbip.module_available(),
         "loaded": usbip.module_loaded(),
-        "running": bool(pids),
-        "pids": pids,
+        "running": running,
         "relay": RELAY,
     }

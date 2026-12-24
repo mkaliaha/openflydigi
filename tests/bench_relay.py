@@ -5,8 +5,7 @@
 """Run `python3 tests/bench_relay.py` from the checkout for three paired trials.
 
 This is a manual timing probe, with no speed assertions. It exercises the real
-legacy USB/IP feedback worker, DSP and meter, with a stub controller and USB
-owner. Each 4 ms sleep is followed by one HID report and four 1 ms audio
+legacy feedback worker, DSP and meter with a stub pad and transport. Each 4 ms sleep is followed by one HID report and four 1 ms audio
 blocks. The stress case adds 4096 alternating trigger edges in one poll.
 Callbacks run synchronously in that poll to make the cost of the burst visible.
 The host scheduler affects timings. No USB, HID, evdev, permissions or services
@@ -26,8 +25,9 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from flydigi import ds5, dsmode, effects, relay, usbip
-from flydigi.runtime import usbip_relay
+from flydigi import ds5, effects, relay
+from flydigi.runtime import controller_relay, legacy_relay, relay_client
+from flydigi.runtime.legacy_feedback import space_station
 
 
 def report(level, trigger=None):
@@ -48,7 +48,7 @@ def trial(burst):
                            experimental_apex6=False, haptics=True)
     reports, motors, triggers, closed, intervals = [], [], [], [], []
 
-    def complete(ep, data):
+    def complete(data):
         assert len(data) == 64
         reports.append(time.perf_counter())
         return True
@@ -57,17 +57,15 @@ def trial(burst):
         assert wait == 0
         triggers.append(bytes(payload))
 
-    device = SimpleNamespace(haptic_urbs=0, first_iso=None, stalls=None)
-    server = SimpleNamespace(worker=SimpleNamespace(check=lambda: None), device=device, complete_one=complete)
-    pad = SimpleNamespace(lock=threading.RLock(), generation=1, drops=0, motion_on=False, broken=False,
+    port = relay_client.FeedbackPort(meter=True)
+    client = SimpleNamespace(selector="mock", nodes=None, port=port, wake=SimpleNamespace(fd=-1, notify=lambda: None),
+                             check=lambda: None, send_input=complete, receive=lambda sink: nullcontext(port.bind(sink)))
+    pad = SimpleNamespace(lock=threading.RLock(), generation=1, drops=0, motion_on=False, motion_fd=None,
+                          broken=False, nodes=None,
                           ctrl=SimpleNamespace(path="stub", send=send), connected=True,
                           reader=SimpleNamespace(path="stub", fileno=lambda: -1), name="stub",
                           open=lambda: (True, None), poll=lambda: False, fds=lambda: [],
                           close=lambda: closed.append(True))
-
-    def virtual(**callbacks):
-        vars(device).update(callbacks)
-        return device
 
     pcm = pack("<hhhh", 0, 0, 8000, -8000) * 48
     silence = bytes(len(pcm))
@@ -81,33 +79,30 @@ def trial(burst):
         start = time.perf_counter()
         if burst and tick == 125:
             for i in range(4096):
-                device.on_output(report(i % 255, 1 if i % 2 else 5))
-        device.on_output(report(tick if tick <= 225 else 0, edges.get(tick)))
+                port.on_output(report(i % 255, 1 if i % 2 else 5), time.monotonic())
+        port.on_output(report(tick if tick <= 225 else 0, edges.get(tick)), time.monotonic())
         for _ in range(4):
-            device.on_haptics(pcm if 20 < tick < 220 else silence, ())
-            device.haptic_urbs += 1
+            port.on_audio(pcm if 20 < tick < 220 else silence, time.monotonic())
         intervals.append(1000 * (time.perf_counter() - start))
         return [], [], []
 
-    with patch.object(usbip_relay, "DualSense", virtual), patch.object(usbip, "Server", return_value=server), \
-            patch.object(dsmode, "attached", return_value=nullcontext(("mock", None, None))), \
-            patch.object(relay, "PadLink", return_value=pad), patch.object(relay, "build_state"), \
+    writer = space_station(pad, args, lambda _: None)
+    with patch.object(relay, "PadLink", return_value=pad), patch.object(relay, "build_state"), \
             patch.object(effects, "rumble", lambda c, l, r, wait: motors.append((l, r))), \
             patch("select.select", poll):
         start, cpu = time.perf_counter(), time.process_time()
-        usbip_relay.serve(args, lambda _: None)
+        legacy_relay.run(args, lambda _: None, controller_relay.Haptics(), client, None, renderer=lambda *_: writer)
         elapsed, cpu = time.perf_counter() - start, time.process_time() - cpu
 
-    inbox = device.on_output.__self__
     delta = [1000 * (b - a) for a, b in zip(reports, reports[1:])]
-    return dict(burst=burst, peak_audio=inbox.peak_audio, peak_edges=inbox.peak_edges,
+    return dict(burst=burst, peak_audio=port.peak_audio, peak_edges=writer.inbox.peak_edges,
                 stopped=closed == [True] and motors[-1:] == [(0, 0)], sent=len(reports),
                 elapsed_ms=round(elapsed * 1000, 1), cpu_ms=round(cpu * 1000, 1),
                 period_med_ms=round(median(delta), 3), period_p95_ms=round(quantiles(delta, n=20)[18], 3),
                 period_max_ms=round(max(delta), 3), over8ms=sum(d > 8 for d in delta),
                 callback_max_ms=round(max(intervals), 3), triggers=len(triggers),
                 digest=sha256(b"".join(triggers)).hexdigest()[:10],
-                motor_levels=len(motors), received=inbox.reports, audio=device.haptic_urbs)
+                motor_levels=len(motors), received=port.reports, audio=port.haptic_urbs)
 
 
 if __name__ == "__main__":

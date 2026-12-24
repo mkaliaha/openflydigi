@@ -186,6 +186,21 @@ def test_everything_that_opens_a_pad_to_write_takes_the_guard():
                 if ("identity.require" in body or "models.require" in body
                         or "registry.verify_legacy(" in body):
                     continue
+                # The mask owner gates the selected handle before hiding it.
+                # The client wraps a duplicate of that handle and verifies it
+                # again on the same path as an ordinary unmasked controller.
+                if (rel == "flydigi/runtime/relay_nodes.py"
+                        and sum(body.count(marker) for marker in OPENS_A_PAD) == 1
+                        and 'registry.open_pad(entry["path"])' in body
+                        and "with ctrl.claim(timeout=0):" in body
+                        and "verify_handle(ctrl, expected_uid=self.selector[4:], driver=self.route.driver, "
+                            "operation=Operation.RELAY)" in body):
+                    continue
+                if (rel == "flydigi/runtime/relay_client.py"
+                        and sum(body.count(marker) for marker in OPENS_A_PAD) == 1
+                        and "fd, path = self._get(handles.motion if motion else handles.control)" in body
+                        and "return device.Controller(path, fd=fd)" in body):
+                    continue
                 # Dedicated diagnostic reader never exposes its handle.
                 # A normal legacy identity request is invalid on this build.
                 if (rel == "flydigi/drivers/vader5.py" and body.count("bus.open_gpa6_pad(") == 1

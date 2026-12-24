@@ -132,11 +132,11 @@ returns the API version and update instructions. Version 1 uses
 use the same per-controller USB/IP sessions.
 
 `ListRelays` exposes the same [public fields](../../flydigi/ds5_session.py)
-as the [local fallback](../../flydigi/host_client.py). Missing optional flags,
-including `fusion_triggers`, default to false. The private start time stays
-in the ownership record used to verify a PID before stopping it.
+as the [local fallback](../../flydigi/host_client.py). The desktop can
+[restart its controller client](dualsense.md#bundled-controller-settings)
+while the USB proxy and mask stay active. The host checks the client's PID
+against the selected UUID before stopping it.
 
-The session bus service runs as the user. It can list and stop relays.
 Each [USB attachment](dualsense.md#usbip-architecture-and-privilege-boundary)
 and each explicit device-rule action goes through a separate
 [host client](../../flydigi/host/privilege.py) and a private
@@ -165,8 +165,10 @@ refresh every row after recovering from an invalid document.
   owner can stop its session. Starting competing output or writing a profile
   requires a fresh live observation after release. See [session tests](../../tests/test_apex6_xhaptics_gui.py).
 - **Relay transport.** The [USB/IP relay](../../flydigi/runtime/usbip_relay.py)
-  holds the session lock until cleanup finishes.
-  [Workers](../../flydigi/runtime/relay_workers.py) report failures to the owner. See [reconnect behavior](dualsense.md#reconnection-behavior-and-status-counters).
+  holds the session lock, virtual device and mask. Any controller process
+  can use the [local socket protocol](dualsense.md#connecting-a-new-renderer).
+  The [bundled client](../../flydigi/runtime/relay_client.py) owns physical
+  input and rendering. Its workers can exit independently of the USB device.
 - **Renderer.** [Versioned events](../../flydigi/codecs/renderer.py) travel
   separately from binary audio. The [control reader](../../flydigi/runtime/playback.py)
   handles diagnostics and exits. Keep JSON and log writes off the packet

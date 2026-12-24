@@ -1977,8 +1977,6 @@ def make_dsmode(state, start=None):
     active DualSense session, even if another frontend started it.
     """
     ds_backend.state = lambda device=None, **_: dict(state)
-    ds_backend.latest_status = lambda **_: {"out": 7, "iso_urbs": 99,
-                                            "reports": 5}
     ds_backend.tail = lambda **kwargs: []
     host_client.stop_relay = lambda *a, **k: (STOPS.append((a, k)), True)[1]
     if start is not None:
@@ -1999,7 +1997,7 @@ def test_dsmode_reads_the_system_rather_than_remembering():
         # Started by something else -- a terminal, or this app before it was
         # restarted. The switch has to notice.
         live["running"] = True
-        live["pids"] = [4242]
+        live.update(pid=4242, client_pid=42, logged=False, stats=dict(out=7, iso_urbs=99, reports=5))
         model.refresh()
         check("a relay started elsewhere reads as on", model.running is True)
         check("and its counters are picked up", model.outputReports == 7,
@@ -2007,8 +2005,10 @@ def test_dsmode_reads_the_system_rather_than_remembering():
         check("including the haptic ones", model.hapticUrbs == 99,
               str(model.hapticUrbs))
 
+        live.update(client_pid=43, stats={})
+        model.refresh()
+        check("a replacement client starts without stale counters", not model.statsAvailable)
         live["running"] = False
-        live["pids"] = []
         model.refresh()
         check("and it notices when the relay goes", model.running is False)
         check("dropping the counters with it", model.outputReports == 0,
@@ -2108,13 +2108,7 @@ def spin(msecs):
 
 
 def test_dsmode_polls_only_while_it_is_asked_to():
-    """The /proc scan has a lifetime now, and it does not begin on its own.
-
-    It used to be armed from a page's `Component.onCompleted` and stopped only
-    at shutdown, so one visit to the DualSense page cost a walk of the process
-    table every two seconds until the app quit -- on every other page as well,
-    since Kirigami keeps a replaced page alive.
-    """
+    """Keep reading the session only while the DualSense page is visible."""
     live = {"available": True, "loaded": True, "running": False, "pids": [],
             "relay": "x"}
     reads = []
@@ -2124,7 +2118,7 @@ def test_dsmode_polls_only_while_it_is_asked_to():
     edges = []
     model.pollingChanged.connect(lambda: edges.append(model.polling))
     try:
-        check("a new model is not scanning /proc", model.polling is False)
+        check("a new model is not polling", model.polling is False)
         # It does take one reading as it is built, which is deliberate: the
         # window shows DS mode's state before any page has asked for it. What it
         # must not do is keep taking them.

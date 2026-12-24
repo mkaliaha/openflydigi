@@ -254,6 +254,46 @@ relay as your user. For the AppImage, replace `sudo tools/flydigi-ds5` in the ex
 `~/Applications/OpenFlydigi.AppImage flydigi-ds5` and approve the Polkit prompt.
 See [updating local device rules](setup.md#updating-local-device-rules) when upgrading.
 
+## Changing feedback during a game
+
+On **DualSense**, change **Reproduce haptic audio on the pad's motors**
+or, on Apex 6 and Pro, **Use shared Fusion triggers**. Choose **Apply**
+to restart the controller client with both settings. The game keeps its
+USB controller and audio device. Input briefly returns to neutral, and
+feedback resumes with the next game output. Turning off grip audio still
+allows HID rumble and adaptive triggers.
+
+Apply is available for clients started by the desktop. For a terminal or
+custom renderer, restart that client with the desired settings. Changing
+the physical mask requires stopping emulation and starting it again.
+
+### Running the proxy and controller separately
+
+Normal startup launches both processes. For testing another renderer,
+start the USB/IP proxy once in a terminal. Use a full UUID from
+`tools/flydigi-devices list`. Omit `--hide-physical` if you want to keep
+the physical pad visible.
+
+~~~bash
+tools/flydigi-ds5 --proxy-only --device uid:YOUR_UUID --hide-physical
+~~~
+
+Start the controller in a second terminal. The example uses Apex 5.
+Add `--experimental-apex6` for Apex 6 or Pro.
+
+~~~bash
+tools/flydigi-ds5 --attach --device uid:YOUR_UUID --motors
+~~~
+
+Press Ctrl-C in the **controller terminal** and start another client with
+the same UUID. The game keeps its USB device and receives neutral input
+in the gap. A [custom renderer](../development/dualsense.md#connecting-a-new-renderer)
+can connect directly to the socket printed by the proxy. Only one client
+can be attached at once. `tools/apex5-setup sessions` shows the controller
+PID or reports that the proxy is waiting. Press Ctrl-C in the **proxy
+terminal** or use Stop in the desktop app to end emulation and restore the
+physical controller.
+
 ## Apex 5 virtual DualSense
 
 Before starting the relay, turn off **Controller → Let other software
@@ -276,14 +316,16 @@ haptic audio to low- and high-frequency levels for its two rotary grip
 motors. Omit it to keep input, triggers and HID rumble without grip audio.
 
 If the Apex 5 sleeps, the virtual pad stays attached. On reconnect, the relay
-reapplies the last trigger effect for each side. A fatal USB/IP feedback
-error ends the session. Check the reported error before restarting it.
+reapplies the last trigger effect for each side. If the controller process
+fails, the proxy keeps the virtual pad and physical mask active. Check the
+error and [reattach a controller](#running-the-proxy-and-controller-separately)
+with `--attach`.
 
 ## Apex 6 and Apex 6 Pro virtual DualSense
 
 Use XInput mode. Select the physical pad in **Devices** and open **DualSense**.
-For grip audio, turn on **Reproduce haptic audio on the pad's motors** before
-enabling **Present as a DualSense (experimental)**. For a terminal launch with
+Enable **Present as a DualSense (experimental)** and **Reproduce haptic
+audio on the pad's motors**. For a terminal launch with
 those playback settings, use the UUID from `tools/flydigi-devices list`.
 
 ~~~bash
@@ -295,8 +337,8 @@ Omit `--hide-physical` to keep the physical pad visible.
 See [Masking the physical pad for games](#masking-the-physical-pad-for-games) for the desktop and Steam settings.
 
 Both models approximate **11 DualSense trigger effect types** with vibration.
-Choose the trigger mode before starting emulation. The desktop saves the choice
-per controller. The relay keeps that mode until you restart it.
+You can [change modes while playing](#changing-feedback-during-a-game).
+The desktop remembers the trigger choice per controller.
 
 | Trigger mode | How to select it | What you feel |
 |---|---|---|

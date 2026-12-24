@@ -219,19 +219,26 @@ class HelperTests(unittest.TestCase):
     def test_direct_sudo_drops_all_credentials_before_exec(self):
         user = Mock(pw_uid=1001, pw_gid=1002, pw_name="tester", pw_dir="/home/tester")
         calls = []
-        with patch.object(privileged, "_caller", return_value=user), patch.object(os, "fork", return_value=789), \
+        with patch.object(privileged, "_caller", return_value=user), patch.object(os, "fork", return_value=789) as fork, \
                 patch.object(os, "initgroups", side_effect=lambda *v: calls.append(v)), \
                 patch.object(os, "setgid", side_effect=lambda gid: calls.append(gid)), \
                 patch.object(os, "setuid", side_effect=lambda uid: calls.append(uid)), \
                 patch.object(os, "getresuid", return_value=(1001,) * 3), \
                 patch.object(os, "getresgid", return_value=(1002,) * 3), \
-                patch.object(os, "execve", side_effect=SystemExit) as execute, self.assertRaises(SystemExit):
-            privileged._bootstrap(commands.RELAY, ["--motors"])
-        self.assertEqual(calls, [("tester", 1002), 1002, 1001])
-        _, argv, env = execute.call_args.args
-        self.assertEqual(argv[-2:], [dsmode.RELAY, "--motors"])
-        self.assertTrue(env["OPENFLYDIGI_ATTACH"].endswith(":789"))
-        self.assertNotIn("PYTHONPATH", env)
+                patch.object(os, "execve", side_effect=SystemExit) as execute:
+            for mode in ("--attach", "--motors"):
+                calls.clear()
+                with self.assertRaises(SystemExit):
+                    privileged._bootstrap(commands.RELAY, [mode])
+                self.assertEqual(calls, [("tester", 1002), 1002, 1001])
+                _, argv, env = execute.call_args.args
+                self.assertEqual(argv[-2:], [dsmode.RELAY, mode])
+                self.assertNotIn("PYTHONPATH", env)
+                if mode == "--attach":
+                    fork.assert_not_called()
+                    self.assertNotIn("OPENFLYDIGI_ATTACH", env)
+                else:
+                    self.assertTrue(env["OPENFLYDIGI_ATTACH"].endswith(":789"))
 
     def test_fixed_vhci_parameters_contention_and_no_port(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(privileged, "VHCI", Path(tmp)), \

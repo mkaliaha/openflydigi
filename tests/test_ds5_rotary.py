@@ -39,10 +39,18 @@ class RotaryTests(unittest.TestCase):
     def test_idle_changes_held_hid_stop_and_restart(self):
         for levels in ((0, 0), (0, 0), (255, 1), (255, 1), (2, 255),
                        (0, 0), (0, 0), (2, 255)):
-            self.grips.write(None, levels)
+            self.grips.write(None, levels, now=0)
         self.assertEqual(self.output.method_calls, [
-            call.play(65535, 257, duration_ms=0), call.play(514, 65535, duration_ms=0),
-            call.stop(), call.play(514, 65535, duration_ms=0)])
+            call.play(65535, 257, duration_ms=150), call.play(514, 65535, duration_ms=150),
+            call.stop(), call.play(514, 65535, duration_ms=150)])
+
+    def test_constant_rumble_renews_a_finite_hold_and_silence_never_rearms_it(self):
+        for now in (0, .04, .08, .10):
+            self.grips.write(None, (255, 0), now)
+        self.grips.write(None, (0, 0), .11)
+        self.grips.write(None, (0, 0), 1)
+        self.assertEqual(self.output.method_calls, [
+            call.play(65535, 0, duration_ms=150), call.play(65535, 0, duration_ms=150), call.stop()])
 
     def test_matches_apex5_usb_levels_on_consecutive_urbs(self):
         # Golden 8-bit outputs of the original Apex 5 USB relay chain. Each
@@ -59,7 +67,7 @@ class RotaryTests(unittest.TestCase):
             with self.subTest(hz=hz, left=left, right=right):
                 grips = ds5_rotary.RotaryGrips(Mock(), **self.defaults)
                 for offset, levels in zip((0, 192, 384), expected):
-                    grips.write(tone(hz, offset, left, right), (0, 0))
+                    grips.write(tone(hz, offset, left, right), (0, 0), now=0)
                     self.assertEqual(grips.playing, levels)
 
     def test_custom_tuning_and_incomplete_decimation_group_match_apex5(self):
@@ -68,34 +76,34 @@ class RotaryTests(unittest.TestCase):
             # Seven extra full frames and one incomplete frame cannot form
             # another eight-frame average in this URB.
             data = tone(320, offset) + struct.pack("<hhhh", 0, 0, 30000, 30000) * 7 + b"x"
-            grips.write(data, (0, 0))
+            grips.write(data, (0, 0), now=0)
             self.assertEqual(grips.playing, expected)
 
     def test_audio_is_held_between_urbs_and_mixed_with_hid_per_motor(self):
-        self.grips.write(tone(50), (0, 0))
-        self.grips.write(None, (0, 0))
-        self.grips.write(None, (255, 0))
-        self.grips.write(None, (0, 255))
-        self.grips.write(None, (0, 0))
+        self.grips.write(tone(50), (0, 0), now=0)
+        self.grips.write(None, (0, 0), now=0)
+        self.grips.write(None, (255, 0), now=0)
+        self.grips.write(None, (0, 255), now=0)
+        self.grips.write(None, (0, 0), now=0)
         self.assertEqual(self.output.method_calls, [
-            call.play(93 * 257, 26 * 257, duration_ms=0),
-            call.play(65535, 26 * 257, duration_ms=0),
-            call.play(93 * 257, 65535, duration_ms=0),
-            call.play(93 * 257, 26 * 257, duration_ms=0)])
+            call.play(93 * 257, 26 * 257, duration_ms=150),
+            call.play(65535, 26 * 257, duration_ms=150),
+            call.play(93 * 257, 65535, duration_ms=150),
+            call.play(93 * 257, 26 * 257, duration_ms=150)])
 
     def test_reset_discards_both_held_levels_and_filter_tail(self):
-        self.grips.write(tone(50), (0, 0))
+        self.grips.write(tone(50), (0, 0), now=0)
         self.grips.reset_filter()
-        self.grips.write(None, (0, 0))
+        self.grips.write(None, (0, 0), now=0)
         self.output.stop.assert_called_once_with()
-        self.grips.write(tone(50), (0, 0))
+        self.grips.write(tone(50), (0, 0), now=0)
         self.assertEqual(self.grips.playing, (93, 26))
 
     def test_failed_change_is_retried(self):
         self.output.play.side_effect = [OSError(errno.ENODEV, "unplugged"), None]
         with self.assertRaises(OSError):
-            self.grips.write(None, (1, 2))
-        self.grips.write(None, (1, 2))
+            self.grips.write(None, (1, 2), now=0)
+        self.grips.write(None, (1, 2), now=0)
         self.assertEqual(self.output.play.call_count, 2)
 
 
@@ -151,6 +159,30 @@ class RumbleOpenTests(unittest.TestCase):
         self.close.assert_not_called()
         output.close()
         self.close.assert_called_once_with(88)
+        self.write.assert_not_called()
+
+    def test_masked_handoff_erases_only_effects_owned_by_the_retained_handle(self):
+        # A previous client died after upload. The kernel still has its effect
+        # because the proxy retains the same open file description.
+        owners = {1: 88, 2: 99}
+
+        def ioctl(fd, request, arg, *args):
+            if request & 255 != 0x81:
+                return self.read_ioctl(fd, request, arg, *args)
+            if arg not in owners:
+                raise OSError(errno.EINVAL, "empty")
+            if owners[arg] != fd:
+                raise OSError(errno.EACCES, "different owner")
+            del owners[arg]
+
+        self.ioctl.side_effect = ioctl
+        nodes = Mock()
+        nodes.rumble_fd.return_value = 88
+        output = ds5_rotary.open_rumble(self.input_path, self.hidraw_path, nodes=nodes)
+        nodes.rumble_fd.assert_called_once_with(self.input_path)
+        self.open.assert_not_called()
+        self.assertEqual(owners, {2: 99})
+        output.close()
         self.write.assert_not_called()
 
     def test_identity_or_topology_change_rejects_before_capabilities_or_output(self):

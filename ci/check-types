@@ -6,6 +6,10 @@ set -euo pipefail
 # Check the typed rule parsers in the legacy playback engines.
 mypy --follow-imports=silent flydigi/forza.py flydigi/monitor.py
 
+# Check the relay adapters against the typed proxy, renderer and worker contracts.
+mypy --follow-imports=silent --check-untyped-defs flydigi/ds5_apex6.py flydigi/ds5_session.py \
+    flydigi/host_client.py flydigi/cli/ds5_usbip.py flydigi/runtime/{legacy_relay,usbip_relay,controller_relay,relay_nodes}.py
+
 # Check contracts strictly, following calls into adapters with partial annotations.
 mypy --follow-imports=silent --check-untyped-defs --disallow-untyped-defs \
     gui/models/playback_status.py gui/navigation_policy.py gui/models/mapping_editor.py \
@@ -15,6 +19,8 @@ mypy --follow-imports=silent --check-untyped-defs --disallow-untyped-defs \
     flydigi/runtime/engines.py flydigi/runtime/supervisor.py \
     flydigi/runtime/auto.py flydigi/runtime/auto_output.py flydigi/auto_apex5.py flydigi/runtime/relay_workers.py \
     flydigi/runtime/auto_playback.py flydigi/auto_apex6.py flydigi/runtime/legacy_feedback.py \
+    flydigi/runtime/relay_protocol.py \
+    flydigi/runtime/relay_proxy.py flydigi/runtime/relay_client.py flydigi/runtime/gpa6_triggers.py \
     flydigi/codecs/cd2.py flydigi/codecs/dock_picture.py flydigi/drivers/screens.py flydigi/screen_stock.py flydigi/drivers/dock.py \
     flydigi/drivers/gpa6_capture.py flydigi/drivers/gpa6_pad.py flydigi/drivers/gpa6_write.py \
     flydigi/drivers/targets.py flydigi/drivers/access.py flydigi/drivers/settings.py flydigi/drivers/legacy_sessions.py flydigi/drivers/legacy_family.py flydigi/profile_write.py flydigi/drivers/gpa6_live.py \

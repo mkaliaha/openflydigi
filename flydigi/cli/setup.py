@@ -78,7 +78,12 @@ def command(argv, context):
 def sessions(args):
     for uid, record in host_client.sessions().items():
         pad = record.get("pad", {})
-        print(uid, pad.get("nickname") or pad.get("model") or "")
+        fields = [uid, pad.get("nickname") or pad.get("model") or ""]
+        if record.get("client_pid"):
+            fields.append(f"controller-pid={record['client_pid']}")
+        elif record.get("client_pid") == 0:
+            fields.append("waiting for controller")
+        print(*fields)
     return 0
 
 

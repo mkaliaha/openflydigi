@@ -2068,8 +2068,12 @@ class PickerStartupTests(MockBusTests):
             second.setRunning(True)
             start.assert_called_with(device=b, route=ds5_session.LEGACY, motors=True,
                                      haptics=False, hide_physical=False, fusion_triggers=False)
-            with ds5_session.claim(a, route=ds5_session.APEX6, hide_physical=True, fusion_triggers=True) as publish, \
-                    ds5_session.claim(b, motors=True):
+            with ds5_session.claim(a, route=ds5_session.APEX6, hide_physical=True) as publish, \
+                    ds5_session.claim(b) as other, \
+                    ds5_session.controller(a, route=ds5_session.APEX6, motors=False, fusion_triggers=True, restartable=True), \
+                    ds5_session.controller(b, route=ds5_session.LEGACY, motors=True, restartable=True):
+                publish.applied("client_pid", os.getpid())
+                other.applied("client_pid", os.getpid())
                 publish(masked=True)
                 self.app.devices.refresh()
                 self.app.devices.select(0)
@@ -2091,6 +2095,105 @@ class PickerStartupTests(MockBusTests):
                 self.assertTrue(second.running)
                 self.assertTrue(second.motors)
                 self.assertNotEqual(first.logPath, second.logPath)
+
+    def test_failed_controller_keeps_proxy_running_and_points_to_its_log(self):
+        self.configure(("k5",), (True,))
+        self.launch()
+        model = self.app.dsmode
+        owner = dict(usb=True, pid=19, client_pid=0, logged=True)
+        model.update_sessions({model.selector: owner})
+        self.assertTrue(model.waitingForController)
+        self.assertFalse(model.controllerError)
+        owner["controller_error"] = "Could not start the controller client."
+        model.update_sessions({model.selector: owner})
+        self.assertTrue(model.running and model.waitingForController)
+        self.assertIn(owner["controller_error"], model.controllerError)
+        self.assertIn(model.logPath, model.controllerError)
+        owner.update(logged=False, controller_error="Controller exited with status 1.")
+        model.update_sessions({model.selector: owner})
+        self.assertIn("status 1", model.controllerError)
+        self.assertIn("terminal", model.controllerError)
+        owner.update(client_pid=42)
+        model.update_sessions({model.selector: owner})
+        self.assertTrue(model.running)
+        self.assertFalse(model.waitingForController or model.controllerError)
+
+    def test_idle_proxy_preserves_grip_audio_for_the_next_launch(self):
+        self.configure(("k5",), (True,))
+        self.launch()
+        model = self.app.dsmode
+        owner = dict(usb=True, pid=19, client_pid=42, restartable=True, motors=True)
+        model.update_sessions({model.selector: owner})
+        self.assertTrue(model.motors)
+        for pid in (0, 43):
+            owner.update(client_pid=pid, restartable=False, motors=False)
+            model.update_sessions({model.selector: owner})
+            self.assertFalse(model.canConfigure)
+            self.assertTrue(model.motors)
+        with patch.object(dsmode, "start") as start, patch.object(dsmode.usbip, "module_available", return_value=True):
+            model.update_sessions({})
+            model.setRunning(True)
+            self.assertTrue(start.call_args.kwargs["motors"])
+
+    def test_draft_and_restart_belong_to_one_controller(self):
+        self.configure(("k6", "k5"), (True, True))
+        self.launch()
+        model = self.app.dsmode
+        self.addCleanup(model._settings.remove, model._fusion_key)
+        owner = dict(usb=True, native=True, pid=19, client_pid=42, restartable=True,
+                     motors=True, fusion_triggers=False)
+        sessions = {model.selector: owner}
+        model.update_sessions(sessions)
+        model.motors = False
+        model.motors = True
+        self.assertFalse(model.hasChanges)
+        model.fusionTriggers = True
+        model.update_sessions(sessions)
+        self.assertTrue(model.hasChanges and model.fusionTriggers)
+        owner.update(client_pid=43)
+        model.update_sessions(sessions)
+        self.assertFalse(model.hasChanges or model.fusionTriggers)
+        with patch.object(dsmode, "restart_controller") as restart:
+            restart.return_value.poll.return_value = None
+            model.motors = False
+            model.fusionTriggers = True
+            model.applyChanges()
+            model.applyChanges()
+            restart.assert_called_once_with(model.selector, 43, ds5_session.APEX6, motors=False, fusion_triggers=True)
+            model.update_sessions(sessions)
+            self.assertTrue(model.busy)
+            owner.update(client_pid=0, restartable=False)
+            model.update_sessions(sessions)
+            self.assertTrue(model.busy)
+            self.app.devices.select(1)
+            self.assertIsNot(self.app.dsmode, model)
+            self.assertFalse(self.app.dsmode.busy)
+            self.assertTrue(model._poll.isActive())
+            owner.update(client_pid=44, restartable=True, motors=False, fusion_triggers=True)
+            model.update_sessions(sessions)
+            self.assertFalse(model.busy or model.hasChanges or model.motors)
+            self.assertFalse(model._poll.isActive())
+            self.assertTrue(model.fusionTriggers)
+            self.assertTrue(model._settings.value(model._fusion_key, False, type=bool))
+            self.assertFalse(self.app.dsmode.fusionTriggers)
+
+    def test_failed_restart_releases_controls_without_changing_the_proxy(self):
+        self.configure(("k5",), (True,))
+        self.launch()
+        model = self.app.dsmode
+        errors = []
+        model.failed.connect(errors.append)
+        owner = dict(usb=True, pid=19, client_pid=42, restartable=True, motors=True)
+        with patch.object(dsmode, "restart_controller") as restart:
+            model.update_sessions({model.selector: owner})
+            model.motors = False
+            model.applyChanges()
+            restart.return_value.poll.return_value = 1
+            model.update_sessions({model.selector: owner})
+            self.assertFalse(model.busy or model.hasChanges)
+            self.assertTrue(model.running and model.motors and model.canConfigure)
+            self.assertIn("status 1", errors[-1])
+            self.assertIn(model.logPath, errors[-1])
 
     def test_write_before_discovery_cannot_reach_a_pad(self):
         self.configure(("k5", "k6"), (True, True))

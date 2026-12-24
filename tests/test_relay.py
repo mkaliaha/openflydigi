@@ -8,6 +8,7 @@
 
     python3 tests/test_relay.py
 """
+from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
@@ -24,7 +25,7 @@ from flydigi import ds5, ds5_session, evdev, mock, registry, relay  # noqa: E402
 
 
 def open_ctrl_tests(results):
-    """The real `PadLink._open_ctrl`, which `FakeLink` above replaces.
+    """The real `PadLink._open_ctrl`, with the normal vendor handle opener.
 
     Everything else in this file points that seam at `FakeBus`, so none of it
     says anything about what the method itself does -- and what it does now is
@@ -51,7 +52,7 @@ def open_ctrl_tests(results):
             os.unlink(path)
 
     def a_pad_we_drive():
-        link = relay.PadLink()
+        link = relay.PadLink(want_motion=False)
         ctrl, error = link._open_ctrl()
         results.append(check("an Apex 5 opens for the relay",
                              ctrl is not None and error is None, str(error)))
@@ -59,7 +60,7 @@ def open_ctrl_tests(results):
             ctrl.close()
 
     def a_pad_we_do_not():
-        link = relay.PadLink()
+        link = relay.PadLink(want_motion=False)
         ctrl, error = link._open_ctrl()
         results.append(check("a Vader is refused for legacy DualSense feedback",
                              ctrl is None and "Vader 5 Pro" in error, str(error)))
@@ -131,6 +132,9 @@ class FakeNode:
     def fileno(self):
         return self.fd
 
+    def resync(self):
+        self.frames = 0
+
     def read(self):
         if not self.bus.present:
             raise OSError(19, "No such device")
@@ -142,6 +146,9 @@ class FakeNode:
             raise OSError(19, "No such device")
         # Enough of a reply for motion.enable to call itself successful.
         return [bytes([0x04, 0x5A, 0xA5, 17, 0, 1, 0])]
+
+    def claim(self, timeout=None):
+        return nullcontext(self)
 
     def close(self):
         self.bus.closed.append(self.path)
@@ -161,10 +168,10 @@ class FakeLink(relay.PadLink):
         self.bus.opens += 1
         return FakeNode(self.bus, "/dev/input/event9", 30), "Flydigi Apex 5", None
 
-    def _open_ctrl(self):
+    def _legacy_handle(self, *, motion=False):
         if not (self.bus.present and self.bus.ctrl_present):
-            return None, "no vendor node"
-        return FakeNode(self.bus, "/dev/hidraw7", 31), None
+            raise relay.DeviceNotFound("no vendor node")
+        return FakeNode(self.bus, "/dev/hidraw7", 32 if motion else 31)
 
     def _node_present(self):
         return self.bus.present
@@ -260,50 +267,12 @@ def link_tests(results):
     results.append(check("...and counts as a new generation",
                          link.generation > generation))
 
-    bus = FakeBus()
-    bus.ctrl_present = False
-    mask = Mock()
-    link = FakeLink(bus, want_motion=False, mask=mask)
-    connected, _ = link.open()
-    results.append(check("masking waits for both physical handles",
-                         not connected and not link.connected and not mask.hide.called))
-    bus.ctrl_present = True
-    link.poll()
-    results.append(check("the mask receives the open gamepad descriptor",
-                         mask.hide.call_args.args == (link.reader.fileno(),)))
-    mask.reset_mock()
-    bus.present = False
-    bus.tick(relay.PadLink.CHECK_INTERVAL + .01)
-    link.poll()
-    results.append(check("a disconnected pad releases its mask",
-                         not link.connected and mask.restore.call_count == 1))
-    bus.present = True
-    bus.tick(relay.PadLink.RETRY_INTERVAL + .01)
-    link.poll()
-    results.append(check("a returning pad is masked again", link.connected and mask.hide.called))
-    link.close(restore=False)
-
-    bus = FakeBus()
-    mask = Mock()
-    link = FakeLink(bus, want_motion=True, mask=mask)
-    link.open()
-    mask.restore.side_effect = OSError("mask restore failed")
-    failure = None
-    try:
-        link.close(restore=False)
-    except OSError as exc:
-        failure = exc
-    results.append(check("a mask restoration failure still releases both handles",
-                         failure is mask.restore.side_effect
-                         and bus.closed == ["/dev/input/event9", "/dev/hidraw7"]
-                         and not link.connected and link.ctrl is None and not link.motion_on))
-
     # Motion is re-enabled by the reopen, not left to the caller to remember.
     bus = FakeBus()
     link = FakeLink(bus, want_motion=True)
     link.open()
     results.append(check("motion enabled on open", link.motion_on))
-    results.append(check("motion fd is watched", len(link.fds()) == 2))
+    results.append(check("only the separate motion fd is watched alongside evdev", link.fds() == [30, 32]))
     bus.present = False
     bus.tick(relay.PadLink.CHECK_INTERVAL + 0.01)
     link.poll()
@@ -318,8 +287,8 @@ def link_tests(results):
 
 def feedback_tests(results):
     """Run the actual worker while all device and kernel interfaces are fake."""
-    from contextlib import nullcontext
-    from flydigi.runtime import usbip_relay
+    from flydigi.runtime import legacy_relay, relay_client
+    from flydigi.runtime.legacy_feedback import space_station
     args = SimpleNamespace(dump=False, no_motion=True, gain=1.0, gate=0,
                            quiet=True, haptics=False, experimental_apex6=False,
                            crossover=120, curve=1.0, motors=True, verify=False)
@@ -337,18 +306,20 @@ def feedback_tests(results):
         time.sleep(timeout)
         return [], [], []
 
-    with patch.object(usbip_relay.dsmode, "attached", return_value=nullcontext((None, None, None))), \
-            patch.object(relay, "PadLink", return_value=pad), \
+    client = Mock(nodes=None, port=relay_client.FeedbackPort())
+    client.wake.fd = -1
+    client.receive.return_value = nullcontext()
+    with patch.object(relay, "PadLink", return_value=pad), \
             patch.object(relay, "build_state"), \
             patch.object(relay.effects, "rumble", side_effect=failure), \
             patch("select.select", side_effect=poll), \
             patch.object(threading, "excepthook") as hook:
         error = None
         try:
-            usbip_relay.serve(args, lambda _: None)
+            legacy_relay.run(args, lambda _: None, None, client, None, renderer=space_station)
         except RuntimeError as exc:
             error = exc
-        results.append(check("a feedback failure reaches the USB/IP owner",
+        results.append(check("a feedback failure reaches the controller client",
                              error is not None and error.__cause__ is failure and not hook.called))
         results.append(check("the owner closes the link after the worker stops",
                              pad.close.call_count == 1))
@@ -356,12 +327,13 @@ def feedback_tests(results):
     bus = FakeBus()
     link = FakeLink(bus, want_motion=True)
     link.open()
-    with patch.object(relay.motion, "disable", side_effect=failure), \
+    with patch.object(relay, "verify_handle"), \
+            patch.object(relay.motion, "disable", side_effect=failure), \
             patch.object(relay.effects, "rumble", side_effect=failure) as rumble, \
             patch.object(relay.effects, "normal", side_effect=[failure, True]) as normal:
         link.close()
-        results.append(check("busy cleanup attempts every output and releases both handles",
-                             rumble.called and normal.call_count == 2 and len(bus.closed) == 2))
+        results.append(check("busy cleanup attempts every output and releases all handles",
+                             rumble.called and normal.call_count == 2 and len(bus.closed) == 3))
 
 
 def main():

@@ -13,6 +13,10 @@ import socket
 import time
 
 
+class MaskRejected(RuntimeError):
+    """The helper rejected a request and rolled back any partial mask."""
+
+
 class PhysicalMask:
     def __init__(self, channel, log):
         self.channel = channel
@@ -51,5 +55,7 @@ class PhysicalMask:
 
     def _confirm(self):
         reply = self.channel.recv(1024)
+        if not reply:
+            raise RuntimeError('Physical controller mask: helper exited')
         if reply != b'ok':
-            raise RuntimeError('Physical controller mask: ' + (reply.decode() or 'helper exited'))
+            raise MaskRejected('Physical controller mask: ' + reply.decode())

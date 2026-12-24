@@ -8,30 +8,28 @@ The output thread owns its HID handle and session claim, including cleanup.
 USB callbacks enqueue bounded PCM and latch HID effects per side. Physical
 trigger travel comes from raw operator reports while independent scenes play.
 """
+from __future__ import annotations
+
 from collections import deque
 from contextlib import ExitStack
+from functools import partial
 import errno
 import math
 import os
-import select
 import struct
 import threading
 import time
 
-from . import (ds5, ds5_rotary, ds5_session, ds5_trigger_waveform, dsmode, evdev,
-               gpa6, haptics, identity, registry, relay, usbip, waveform)
+from . import (ds5, ds5_rotary, ds5_session, ds5_trigger_waveform, evdev,
+               gpa6, haptics, identity, registry, relay, waveform)
 from .device import DeviceBusy, DeviceNotFound
 from .domain.devices import Driver, Operation
-from .runtime.relay_workers import RelayWorker, Wakeup
-from .ds5_usbip import DualSense, EP_HID_IN, FEATURE_REPORTS
+from .runtime import controller_relay, gpa6_triggers
+from .runtime.relay_protocol import MAX_BYTES, MAX_LATENCY
+from .runtime.relay_workers import RelayWorker
+from .ds5_usb import FEATURE_REPORTS
 
-PCM_WIDTH = 8  # four signed 16-bit channels
-PCM_RATE = 48000
-MAX_LATENCY = 0.040
-MAX_BYTES = int(PCM_RATE * MAX_LATENCY) * PCM_WIDTH
 NEUTRAL_GRIP = bytes([128]) * waveform.SAMPLES
-MODE_ACK_TIMEOUT = 0.016  # two grip frames, below the audio queue limit
-MODE_RETRY_DELAY = 0.125  # allow the firmware's 100 ms duplicate window to expire
 TRAVEL_TIMEOUT = 0.050
 MOTION_TIMEOUT = 0.100
 MOTION_SILENCE = 0.5
@@ -54,6 +52,10 @@ def _needs_raw_input(info, motion, fusion_triggers):
     return (motion and info["imu"]) or (info["trigger_haptic"] and not fusion_triggers)
 
 
+def _sensor_timestamp(now):
+    return int(now * 3_000_000) & 0xffffffff
+
+
 def _apply_motion(state, sample, now, gyro_scale, accel_scale):
     gyro, accel = sample
     def word(value):
@@ -64,7 +66,7 @@ def _apply_motion(state, sample, now, gyro_scale, accel_scale):
     state.accel = [word(_ACCEL_CENTER[i] + value * (
         _ACCEL_UNIT[i] if accel_scale is None else accel_scale))
         for i, value in enumerate(accel)]
-    state.sensor_timestamp = int(now * 3_000_000) & 0xffffffff
+    state.sensor_timestamp = _sensor_timestamp(now)
 
 
 class InputLink(relay.PadLink):
@@ -84,36 +86,26 @@ class InputLink(relay.PadLink):
 
     def _verify_input_peer(self):
         with ExitStack() as stack:
-            ctrl = stack.enter_context(registry.open_pad(self.path))
+            ctrl = stack.enter_context(self.nodes.controller(motion=True) if self.nodes else registry.open_pad(self.path))
             info = identity.require_apex6_info(ctrl)
             if gpa6.Protocol(ctrl).uid() != self.uid:
                 raise identity.WrongDevice("selected Apex 6 UUID changed while opening input")
             waveform.verify_output(ctrl, info, self.uid, Operation.RELAY)
             self.forward_motion = self.motion and info["imu"]
+            # Separate the motion queue from the writer's command replies.
             if _needs_raw_input(info, self.motion, self.fusion_triggers) and ctrl.fd is not None:
-                # One hidraw open per reader. The motor worker can drain its
-                # own ACK queue without consuming this handle's raw input.
-                self.ctrl = ctrl
+                self._motion_reader = ctrl
                 self.motion_on = True
                 stack.pop_all()
 
-    def open(self):
-        connected, problem = super().open()
-        if not connected and self.ctrl is not None:
-            self._close_nodes()
-        return connected, problem
-
-    def close(self, restore=False):
-        # The feedback session owns the GPA6 routing and motor cleanup.
-        super().close(restore=False)
-
     def read_motion(self):
-        if not self.motion_on or self.ctrl is None:
+        reader = self._motion_reader
+        if not self.motion_on or reader is None:
             return None
         latest = None
         for _ in range(64):
             try:
-                report = os.read(self.ctrl.fd, 65)
+                report = os.read(reader.fd, 65)
             except BlockingIOError:
                 break
             except OSError:
@@ -122,7 +114,7 @@ class InputLink(relay.PadLink):
             if not report:
                 self.broken = True
                 return None
-            body = self.ctrl.report_layout.unwrap(report)
+            body = reader.report_layout.unwrap(report)
             sample = gpa6.parse_motion(body)
             if sample is not None:
                 # Mapped operator reports contain the same digital values
@@ -134,30 +126,15 @@ class InputLink(relay.PadLink):
         return latest
 
     def _open_reader(self):
-        # No product/name fallback outside this USB root. Receiver input PIDs
-        # need not equal the vendor interface PID.
-        path, name = evdev.find_device(vendor=relay.FLYDIGI_VID, axes=True,
-                                       usb_root=self.usb_root)
-        if not path:
-            return self._reader_unavailable(
-                "selected Apex 6 has no evdev gamepad; use XInput mode")
-        try:
-            reader = evdev.Reader(path)
-        except OSError as exc:
-            return self._reader_unavailable(f"cannot open selected Apex 6 input: {exc}")
+        reader, name, problem = super()._open_reader()
+        if reader is None:
+            return None, None, problem
         required = (evdev.ABS_X, evdev.ABS_Y, evdev.ABS_RX, evdev.ABS_RY,
                     evdev.ABS_Z, evdev.ABS_RZ, evdev.ABS_HAT0X, evdev.ABS_HAT0Y)
         if not all(axis in reader.abs for axis in required):
             reader.close()
-            return self._reader_unavailable(
-                "selected input lacks Xbox-style axes; use XInput mode")
+            return None, None, "selected input lacks Xbox-style axes; use XInput mode"
         return reader, name, None
-
-    def _reader_unavailable(self, problem):
-        # Vendor and input nodes can appear separately. Until both are open,
-        # retry the pinned UUID in case it moves to another USB port.
-        self.path = self.usb_root = None
-        return None, None, problem
 
 
 class DualSenseSession(waveform.GripSession):
@@ -178,12 +155,7 @@ class DualSenseSession(waveform.GripSession):
         self.rumble = (0, 0)
         self.effects = {}
         self.travel = (0, 0)
-        self.triggers = ds5_trigger_waveform.TriggerWaveforms()
-        self.presets = (None, None)
-        self.requested = [None, None]
-        self.retry_at = [None, None]
-        self.next_mode = 0.0
-        self.deferred_side = None
+        self.triggers = gpa6_triggers.renderer(fusion_triggers, self.protocol, self.clock, self.log)
         self.next_rotary = None
         self.active_grip_frames = [0, 0]
         self.active_trigger_frames = [0, 0]
@@ -199,18 +171,21 @@ class DualSenseSession(waveform.GripSession):
             else:
                 self.rotary = ds5_rotary.RotaryGrips(self.ff_output, **self.rotary_options)
         if _needs_raw_input(self.info, self.motion, self.stream_triggers):
-            try:
+            self._start_raw_motion()
+
+    def _start_raw_motion(self):
+        try:
+            if not self.protocol.motion_in_use():
+                if self.protocol.uid() != self.uid:
+                    raise identity.WrongDevice("selected Apex 6 UUID changed during motion probe")
+                # The receiver can accept a command even if its caller
+                # sees a transport failure. Remember to undo the attempt.
+                self.owns_raw_motion = True
+                self.protocol.set_raw_motion(True)
                 if not self.protocol.motion_in_use():
-                    if self.protocol.uid() != self.uid:
-                        raise identity.WrongDevice("selected Apex 6 UUID changed during motion probe")
-                    # The receiver can accept a command even if its caller
-                    # sees a transport failure. Remember to undo the attempt.
-                    self.owns_raw_motion = True
-                    self.protocol.set_raw_motion(True)
-                    if not self.protocol.motion_in_use():
-                        self.log("Apex 6 motion has not produced any raw reports")
-            except (OSError, gpa6.ProtocolError) as exc:
-                self.log(f"Apex 6 motion routing unavailable: {exc}")
+                    self.log("Apex 6 motion has not produced any raw reports")
+        except (OSError, gpa6.ProtocolError) as exc:
+            self.log(f"Apex 6 motion routing unavailable: {exc}")
 
     def feed(self, pcm, now=None):
         if not self.active:
@@ -280,74 +255,17 @@ class DualSenseSession(waveform.GripSession):
             ])
         return mixed
 
-    def _update_presets(self, now):
-        if now + 1e-9 < self.next_mode:
-            return
-        # Only one 0x53 exchange per output tick. Its status reply carries
-        # neither the side nor the mode. Keep playing grips between changes.
-        pending = {}
-        for side in (0, 1):
-            params = ds5_trigger_waveform.preset(self.effects.get(side))
-            retry = self.retry_at[side]
-            if params != self.requested[side] or (retry is not None and now >= retry):
-                pending[side] = params
-        if not pending:
-            self.deferred_side = None
-            return
-
-        # A one-shot (01) needs a crossing after arming. A loop (00) can
-        # start under an existing hold. Give a skipped side the next turn
-        # if still due, always using its latest request.
-        left, right = pending.get(0), pending.get(1)
-        if self.deferred_side in pending:
-            side = self.deferred_side
-        elif left and right and left[0] == 0 and right[0] == 1:
-            side = 1
-        else:
-            side = min(pending)
-        params = pending[side]
-        self.deferred_side = 1 - side if len(pending) == 2 else None
-
-        # A lost ACK does not mean the write failed. Use raw input for
-        # the affected side until a clear is confirmed. A new effect or
-        # release supersedes any outstanding retry for this side.
-        retrying = self.retry_at[side] is not None and params == self.requested[side]
-        self.requested[side] = params
-        self.retry_at[side] = None
-        mode = 4 if params else 0
-        if params:
-            self.presets = tuple(params if i == side else old for i, old in enumerate(self.presets))
-        label = f"0x53 target={side} mode={mode} params={(params or b'').hex()}"
-        try:
-            self.protocol.mode(side, mode, params or b"", timeout=MODE_ACK_TIMEOUT)
-        except gpa6.ProtocolError as exc:
-            if not retrying and (isinstance(exc, gpa6.ReplyTimeout) or not params):
-                self.retry_at[side] = self.clock() + MODE_RETRY_DELAY
-                self.log(f"Apex 6 {label} failed, retrying after 125 ms: {exc}")
-            elif not params:
-                # A failed clear could leave the motor armed. Let session
-                # cleanup restore the profile before reopening this same mode.
-                raise gpa6.ReplyTimeout(f"could not clear {label}: {exc}") from exc
-            else:
-                self.log(f"Apex 6 {label} unconfirmed, waiting for a new effect: {exc}")
-        else:
-            if retrying:
-                self.log(f"Apex 6 acknowledged {label} after retry")
-            if not params:
-                self.presets = tuple(None if i == side else old for i, old in enumerate(self.presets))
-        self.next_mode = self.clock() + waveform.PERIOD
-
     def _write_due(self, now, missed):
-        trigger, selector = (), 0
+        trigger: tuple[float, ...] = ()
+        selector = 0
         if self.info["trigger_haptic"]:
-            if self.stream_triggers:
-                trigger, selector = self.triggers.render(self.effects, self.travel, now)
-            else:
-                self._update_presets(now)
-                if not self.info["haptic_grip"]:
-                    return
+            trigger, selector = self.triggers.render(self.effects, self.travel, now)
+            if not self.info["haptic_grip"] and not self.stream_triggers:
+                return
         left, right = (), ()
         if self.info["haptic_grip"]:
+            # A trigger mode exchange can outlast the remaining PCM budget.
+            now = max(now, self.clock())
             left, right = self._take_samples(now, missed)
             left, right = self._linear_samples(left, right, now)
         frame = self._write_samples(left, right, trigger=trigger, selector=selector)
@@ -375,7 +293,7 @@ class DualSenseSession(waveform.GripSession):
             if self.last_feed is not None and now - self.last_feed > self.max_latency:
                 self.reset_audio()
             try:
-                self.rotary.write(self.rotary_pcm, self.rumble)
+                self.rotary.write(self.rotary_pcm, self.rumble, now)
                 self.rotary_pcm = None
             except OSError as exc:
                 if exc.errno != errno.ENOSPC:
@@ -452,11 +370,10 @@ class Feedback:
     def __init__(self, uid, *, audio=True, motion=True, gain=1.0, crossover=haptics.USB_CROSSOVER_HZ,
                  gate=haptics.GATE, curve=haptics.CURVE, clock=time.monotonic,
                  open_pad=None, open_rumble=None, log=None, fusion_triggers=False):
-        # Validate before the privileged attach or worker starts.
+        # The CLI validates before attachment. Also check direct callers.
         if not math.isfinite(gain) or not 0 <= gain <= 4:
             raise ValueError("Apex 6 audio gain must be finite and between 0 and 4")
         self.rotary_options = dict(gain=gain, crossover=crossover, gate=gate, curve=curve)
-        self.mask = None
         self.fusion_triggers = fusion_triggers
         self.raw_travel = None
         self.raw_until = 0.0
@@ -467,7 +384,7 @@ class Feedback:
         self.input_path = None
         self.log = relay.best_effort(log)
         self.lock = threading.Lock()
-        self.blocks = deque()
+        self.blocks: deque[tuple[float, bytes]] = deque()
         self.queued_bytes = 0
         self.discontinuity = False
         self.rumble = (0, 0)
@@ -475,11 +392,12 @@ class Feedback:
         self.travel = (0, 0)
         self.travel_lows = [None, None]
         self.connected = self.accepting = False
+        self._session_since = 0.0
         self.epoch = 0
         self.session_epoch = -1
         self.ctrl = self.session = None
         self.next_try = 0.0
-        self.dropped_bytes = self.invalid_urbs = self.output_reports = 0
+        self.dropped_bytes = 0
         self.rumble_active_reports = self.trigger_reports = self.trigger_active_reports = 0
         self.sent = 0
         self.worker = RelayWorker("Apex 6 feedback", self._run)
@@ -502,7 +420,7 @@ class Feedback:
             session = self.session
             if (self.accepting and session and self.raw_travel is not None
                     and now < self.raw_until):
-                lt, rt = session.presets
+                lt, rt = session.triggers.presets
                 if lt:
                     left = self.raw_travel[0]
                 if rt:
@@ -516,17 +434,14 @@ class Feedback:
             if self.recovery:
                 self.recovery.receive(body, self.clock())
 
-    def _clear_audio(self):
-        self.dropped_bytes += self.queued_bytes
-        self.blocks.clear()
-        self.queued_bytes = 0
-        self.discontinuity = True
-
     def _clear(self):
         self.raw_travel = None
         self.travel_lows = [None, None]
         self.recovery = None
-        self._clear_audio()
+        self.dropped_bytes += self.queued_bytes
+        self.blocks.clear()
+        self.queued_bytes = 0
+        self.discontinuity = True
         self.rumble = (0, 0)
         self.effects.clear()
 
@@ -552,11 +467,10 @@ class Feedback:
                         self.travel_lows[side] = ds5_trigger_waveform.lowest_travel(
                             self.travel_lows[side], (value, now))
 
-    def on_output(self, data):
+    def on_output(self, data, received_at=None):
         parsed = ds5.parse_output(data)
         with self.lock:
-            self.output_reports += 1
-            if not self.accepting:
+            if not self.accepting or (received_at is not None and received_at < self._session_since):
                 return
             if parsed["rumble"] is not None:
                 self.rumble = parsed["rumble"]
@@ -570,42 +484,16 @@ class Feedback:
                     if effect.type not in ds5_trigger_waveform.QUIET_TYPES:
                         self.trigger_active_reports += 1
 
-    def on_haptics(self, data, packets):
-        if not self.audio:
-            return
-        now = self.clock()
+    def on_audio(self, pcm: bytes, received_at: float) -> None:
         with self.lock:
-            if not self.accepting:
+            if not self.accepting or not self.audio or received_at < self._session_since:
                 return
-            # These are OUT submissions. Linux initializes status to -EXDEV
-            # and actual_length to zero before handing the URB to USB/IP.
-            # Only offset and requested length describe the submitted audio.
-            end = total = 0
-            for offset, length, _actual, _status in packets:
-                if (offset < end or length < 0 or length % PCM_WIDTH
-                        or offset + length > len(data)):
-                    self.invalid_urbs += 1
-                    self._clear_audio()
-                    return
-                end = offset + length
-                total += length
-            if total == 0:
-                return
-            # Preserve each URB as one PCM buffer. Linear pads consume every
-            # fresh frame; rotary pads measure the newest complete buffer.
-            skip = max(0, total - MAX_BYTES)
-            if skip:
-                self.dropped_bytes += skip
+            # A full window may be the tail of a larger transfer trimmed by
+            # the proxy. Its predecessor is outside the playback budget.
+            if len(pcm) >= MAX_BYTES:
                 self.discontinuity = True
-            chunks = []
-            for offset, length, _actual, _status in packets:
-                trim = min(skip, length)
-                skip -= trim
-                if length > trim:
-                    chunks.append(data[offset + trim:offset + length])
-            block = b"".join(chunks)
-            self.blocks.append((now, block))
-            self.queued_bytes += len(block)
+            self.blocks.append((received_at, pcm))
+            self.queued_bytes += len(pcm)
             while self.queued_bytes > MAX_BYTES:
                 stamp, oldest = self.blocks.popleft()
                 count = min(len(oldest), self.queued_bytes - MAX_BYTES)
@@ -622,8 +510,6 @@ class Feedback:
         session, ctrl = self.session, self.ctrl
         self.session = self.ctrl = None
         with ExitStack() as cleanup:
-            if self.mask:
-                cleanup.callback(self.mask.restore)
             if ctrl is not None:
                 cleanup.callback(ctrl.close)
             if session is not None:
@@ -637,7 +523,7 @@ class Feedback:
     def _recover_motion(self):
         try:
             with self.lock:
-                if (self.recovery is None or self.worker.cancelled.is_set()
+                if (self.recovery is None or self.session is None or self.worker.cancelled.is_set()
                         or not self.accepting or self.session_epoch != self.epoch):
                     return
                 command = self.recovery.next_command(self.clock())
@@ -651,8 +537,6 @@ class Feedback:
             self.log(f"Apex 6 motion recovery unavailable: {exc}")
 
     def step(self):
-        if self.mask:
-            self.mask.check()
         with self.lock:
             connected, epoch, input_path = self.connected, self.epoch, self.input_path
         try:
@@ -680,11 +564,11 @@ class Feedback:
                 if not self._current(epoch):
                     self._disconnect()
                     return
-                if self.mask:
-                    self.mask.hide(self.ctrl.fd)
                 self.session_epoch = epoch
                 with self.lock:
                     self._clear()
+                    # The receiver may still be draining pre-setup packets.
+                    self._session_since = self.clock()
                     self.accepting = self.connected and self.epoch == epoch and not self.worker.cancelled.is_set()
                     if self.accepting and session.owns_raw_motion:
                         self.recovery = MotionRecovery(self.uid)
@@ -720,8 +604,7 @@ class Feedback:
             self.session.rumble = rumble
             self.session.effects = effects
             self.session.travel = travel
-            if self.fusion_triggers:
-                self.session.triggers.observe_releases(lows)
+            self.session.triggers.observe_releases(lows)
             # Feeding PCM can outlive an input generation. Retain the old
             # session only for cleanup, never for a late output tick.
             if not self._current(epoch, active=True):
@@ -742,15 +625,25 @@ class Feedback:
 
     def _run(self):
         try:
-            if self.mask:
-                self.step()
-                if self.session is None and not self.worker.cancelled.is_set():
-                    raise RuntimeError(f"Could not open feedback for physical masking: {self._problem}")
             while not self.worker.cancelled.is_set():
                 self.step()
                 self.worker.cancelled.wait(0.002)
         finally:
             self._disconnect()
+
+    def status(self) -> str:
+        lines = [f"feedback_ticks={self.sent} pcm_dropped={self.dropped_bytes} "
+                 f"trigger_reports={self.trigger_reports} rumble_active_reports={self.rumble_active_reports} "
+                 f"trigger_active_reports={self.trigger_active_reports}"]
+        session = self.session
+        if session is not None:
+            if session.info["trigger_haptic"]:
+                raw = self.raw_travel is not None and self.clock() < self.raw_until
+                lines.append(session.triggers.status(raw, session.active_trigger_frames))
+            if session.info["haptic_grip"]:
+                left, right = session.active_grip_frames
+                lines.append(f"nonneutral_grip_frames left={left} right={right}")
+        return "\n       ".join(lines)
 
     @property
     def failed(self):
@@ -767,152 +660,73 @@ class Feedback:
             self._disconnect()
 
 
-def run(args, log, diagnostics=None):
+class GPA6Input(controller_relay.PadInput):
+    """Preserve every evdev trigger edge and apply fresh raw travel at report time."""
+
+    def __init__(self, pad, args, feedback):
+        super().__init__(pad, args, feedback)
+        self.last_motion = None
+        self.state.sensor_timestamp = _sensor_timestamp(time.monotonic())
+        pad.on_control = feedback.on_control
+        if pad.connected:
+            self._connected()
+
+    def _connected(self):
+        reader = self.pad.reader
+        self.feedback.set_connected(True, reader.path)
+        self._on_frame(reader)
+
+    def _on_frame(self, reader):
+        relay.build_state(reader, self.state)
+        self.feedback.set_travel(self.state.l2, self.state.r2)
+
+    def _clear_motion(self, now):
+        if self.last_motion is not None:
+            self.state.sensor_timestamp = _sensor_timestamp(now)
+            self.last_motion = None
+        self.state.gyro, self.state.accel = [0] * 3, [0] * 3
+
+    def poll(self):
+        if not self.pad.poll():
+            return
+        self._clear_motion(time.monotonic())
+        if self.pad.connected:
+            self._connected()
+        else:
+            self.feedback.set_connected(False)
+            relay.release(self.state)
+
+    def read(self, ready):
+        pad = self.pad
+        if pad.reader and pad.reader.fileno() in ready and pad.read_input(on_frame=self._on_frame):
+            self.frames += 1
+        if pad.motion_fd in ready:
+            started, sample = self.read_motion()
+            if sample is not None:
+                self.feedback.on_motion(pad.raw_travel)
+                if pad.forward_motion:
+                    _apply_motion(self.state, sample, started, self.args.gyro_scale, self.args.accel_scale)
+                    self.last_motion = started
+                    self.motion_frames += 1
+
+    def pack(self, now):
+        if self.last_motion is not None and now - self.last_motion > MOTION_TIMEOUT:
+            self._clear_motion(now)
+        self.feedback.apply_travel(self.state, now)
+        return self.state.pack()
+
+
+def run(args, log, diagnostics, client, publish):
     """Run the explicitly selected experimental route without legacy writes."""
-    fusion_triggers = getattr(args, "fusion_triggers", False)
-    feedback = Feedback(None, motion=not args.no_motion, fusion_triggers=fusion_triggers,
+    feedback = Feedback(client.selector[4:], motion=not args.no_motion,
+                        fusion_triggers=getattr(args, "fusion_triggers", False),
                         audio=args.motors, gain=args.gain, crossover=args.crossover,
                         gate=args.gate, curve=args.curve, log=log)
-    # Diagnostics run on the main thread through their own bounded queue.
-    meter_lock = threading.Lock()
-    meter_blocks = deque(maxlen=8)
-
-    def on_haptics(data, packets):
-        feedback.on_haptics(data, packets)
-        if diagnostics:
-            with meter_lock:
-                meter_blocks.append((time.monotonic(), data[-MAX_BYTES:]))
-
-    device = DualSense(on_output=feedback.on_output, on_haptics=on_haptics)
-    server = usbip.Server(device)
-    with Wakeup() as wake:
-        feedback.worker.on_exit = server.worker.on_exit = wake.notify
-        with dsmode.attached(server, args, log, route=ds5_session.APEX6) as (selector, publish, mask):
-            feedback.mask = mask
-            _serve(args, log, diagnostics, feedback, device, server,
-                   InputLink(selector, motion=not args.no_motion, fusion_triggers=fusion_triggers,
-                             log=log, identified=publish),
-                   meter_lock, meter_blocks, wake.fd)
-
-
-def _serve(args, log, diagnostics, feedback, device, server, pad, meter_lock, meter_blocks, wake_fd=None):
-    loopback = None
-    state = ds5.InputState()
-
-    def on_frame(reader):
-        relay.build_state(reader, state)
-        feedback.set_travel(state.l2, state.r2)
-
-    try:
-        server.worker.check()
-        connected, problem = pad.open()
-        if not connected:
-            raise RuntimeError(problem)
-        feedback.uid = pad.uid
-        pad.on_control = feedback.on_control
-        feedback.set_connected(True, pad.reader.path)
-        on_frame(pad.reader)
-        server.worker.check()
-        feedback.start()
-        log(f"experimental Apex 6 input: {pad.name} ({pad.reader.path}); UUID {pad.uid}")
-        log(f"grip audio {'enabled' if args.motors else 'disabled (use --motors)'}; "
-            "HID rumble and trigger vibration follow the pad's capabilities")
-        if not feedback.mask:
-            log("games: set " + dsmode.ignore_devices(ds5_session.APEX6))
-        if args.verify:
-            select.select([wake_fd] if wake_fd is not None else [], [], [], 1.5)
-            server.worker.check()
-            feedback.worker.check()
-            path, _ = device.gamepad_node()
-            if path:
-                loopback = evdev.Reader(path)
-            else:
-                log("verify: virtual DualSense evdev node not found")
-        reports = frames = verified = motion_frames = 0
-        last_motion = None
-        logged_iso = False
-        next_report = 0.0
-        next_status = time.monotonic() + 10
-        while True:
-            server.worker.check()
-            feedback.worker.check()
-            if pad.poll():
-                if last_motion is not None:
-                    state.sensor_timestamp = int(time.monotonic() * 3_000_000) & 0xffffffff
-                last_motion = None
-                state.gyro, state.accel = [0] * 3, [0] * 3
-                feedback.set_connected(pad.connected, pad.reader.path if pad.connected else None)
-                if pad.connected:
-                    on_frame(pad.reader)
-                else:
-                    relay.release(state)
-            watch = pad.fds() + ([loopback.fileno()] if loopback else [])
-            if wake_fd is not None:
-                watch.append(wake_fd)
-            ready, _, _ = select.select(watch, [], [], 0.004)
-            if wake_fd in ready:
-                server.worker.check()
-                feedback.worker.check()
-            if pad.reader and pad.reader.fileno() in ready and pad.read_input(on_frame=on_frame):
-                frames += 1
-            if loopback and loopback.fileno() in ready and loopback.read():
-                verified += 1
-            now = time.monotonic()
-            if pad.motion_on and pad.ctrl is not None and pad.ctrl.fd in ready:
-                sample = pad.read_motion()
-                if sample is not None:
-                    feedback.on_motion(pad.raw_travel)
-                    if pad.forward_motion:
-                        _apply_motion(state, sample, now, args.gyro_scale, args.accel_scale)
-                        last_motion = now
-                        motion_frames += 1
-            if last_motion is not None and now - last_motion > MOTION_TIMEOUT:
-                state.gyro, state.accel = [0] * 3, [0] * 3
-                state.sensor_timestamp = int(now * 3_000_000) & 0xffffffff
-                last_motion = None
-            if now >= next_report:
-                next_report = now + 0.004
-                feedback.apply_travel(state, now)
-                reports += bool(server.complete_one(EP_HID_IN, state.pack()))
-            if diagnostics:
-                with meter_lock:
-                    blocks = list(meter_blocks)
-                    meter_blocks.clear()
-                for stamp, data in blocks:
-                    if now - stamp <= MAX_LATENCY:
-                        diagnostics.feed(data)
-            if now >= next_status:
-                next_status = now + 10
-                log(f"reports={reports} evdev={frames} motion={motion_frames} out={feedback.output_reports} "
-                    f"iso_urbs={device.haptic_urbs} pad={int(pad.connected)} drops={pad.drops} "
-                    f"loopback={verified} feedback_ticks={feedback.sent} "
-                    f"pcm_dropped={feedback.dropped_bytes} trigger_reports={feedback.trigger_reports} "
-                    f"rumble_active_reports={feedback.rumble_active_reports} "
-                    f"trigger_active_reports={feedback.trigger_active_reports}")
-                session = feedback.session
-                if session is not None and session.info["trigger_haptic"]:
-                    if not session.stream_triggers:
-                        log(f"mode4_requested left={bool(session.requested[0])} "
-                            f"right={bool(session.requested[1])} raw_travel={feedback.raw_travel is not None and now < feedback.raw_until}")
-                    else:
-                        left, right = session.active_trigger_frames
-                        log(f"nonneutral_trigger_frames left={left} right={right}")
-                if diagnostics:
-                    log(diagnostics.summary())
-                    if device.first_iso is not None and not logged_iso:
-                        log(f"first USB audio descriptors (offset,length,actual,status): "
-                            f"{device.first_iso['descriptors']}")
-                        logged_iso = True
-                    if session is not None and session.info["haptic_grip"]:
-                        left, right = session.active_grip_frames
-                        log(f"nonneutral_grip_frames left={left} right={right}")
-    except KeyboardInterrupt:
-        log("stopping")
-    finally:
-        with ExitStack() as cleanup:
-            if loopback:
-                cleanup.callback(loopback.close)
-            cleanup.callback(pad.close, restore=False)
-            feedback.close()
-    feedback.worker.check()
-    server.worker.check()
+    pad = InputLink(client.selector, motion=feedback.motion, fusion_triggers=feedback.fusion_triggers,
+                    log=log, identified=publish, nodes=client.nodes)
+    if client.nodes is not None:
+        feedback.open_pad = lambda _: client.nodes.controller()
+        feedback.open_rumble = partial(ds5_rotary.open_rumble, nodes=client.nodes)
+    with controller_relay.receive(client, pad, feedback, log):
+        source = GPA6Input(pad, args, feedback)
+        controller_relay.serve(source, client, diagnostics, log, publish)

@@ -53,6 +53,20 @@ assert not any(mod in sys.modules for mod in (
 assert flydigi.device.Controller
 """], cwd=ROOT, check=True)
 
+    def test_dualsense_clients_and_proxy_load_independently(self):
+        proxy = ("usbip", "ds5_usbip", "host.privilege", "pad_mask", "runtime.usbip_relay")
+        clients = ("runtime.relay_client", "runtime.controller_relay", "runtime.legacy_feedback", "ds5_apex6")
+        for modules, excluded in ((clients, proxy), (proxy, clients)):
+            with self.subTest(modules=modules):
+                subprocess.run([sys.executable, "-c", f"""
+from importlib import import_module
+import sys
+for name in {modules!r}:
+    import_module("flydigi." + name)
+loaded = [name for name in {excluded!r} if "flydigi." + name in sys.modules]
+assert not loaded, loaded
+"""], cwd=ROOT, check=True)
+
     def test_no_private_module_helpers_across_boundaries(self):
         layers = {"application", "codecs", "domain", "drivers", "storage", "runtime", "host"}
         for module, path in MODULES.items():
