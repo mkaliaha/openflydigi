@@ -8,10 +8,10 @@ from PySide6.QtCore import QObject, Property, Signal, Slot
 from PySide6.QtQml import QmlElement
 
 from flydigi.application import gpa6_draft
-from flydigi.codecs.gpa6 import actions, targets, layout, playback, wire
+from flydigi.codecs.gpa6 import actions, layout, playback, wire
 from flydigi.domain import controls
 from .mapping_editor import MappingEditor
-from .gpa6_target import TargetFields, TARGET_LABELS
+from .gpa6_target import TargetFields
 from .profile_common import curve_nodes, move_coordinate, resize_midpoints
 
 QML_IMPORT_NAME = "OpenFlydigi"
@@ -298,11 +298,7 @@ class Gpa6AnalogModel(QObject):
     def zoneNames(self):
         result = []
         for i, zone in enumerate(self._read()["zones"]):
-            target = zone["target"]
-            kind = target["type"]
-            label = (self._targets.buttonLabel(target["id"]) if kind == "btn_gamepad" else
-                     TARGET_LABELS.get(kind, kind) if kind in targets.CATALOG else
-                     "Unknown target " + target.get("hex", ""))
+            label = self._targets.targetLabel(zone["target"])
             direction = zone.get("dir")
             prefix = (DIRECTION_LABELS[layout.DIRECTIONS.index(direction)]
                       if direction in layout.DIRECTIONS else f"Unknown direction {direction}") if self.isStick else "Travel"

@@ -239,12 +239,11 @@ ColumnLayout {
             }
             onActivated: (index) => root.editor.target = index
         }
-        ColumnLayout {
+        Gpa6ActionFields {
             Layout.fillWidth: true
             Layout.margins: Kirigami.Units.largeSpacing
             visible: root.editor.zoneNames.length > 0 && root.editor.editable
-            Gpa6ActionField { Layout.fillWidth: true; editor: root.editor.targetFields; fieldIndex: 0 }
-            Gpa6ActionField { Layout.fillWidth: true; editor: root.editor.targetFields; fieldIndex: 1 }
+            editor: root.editor.targetFields
         }
         FormCard.FormButtonDelegate {
             objectName: "gpa6AddZone"

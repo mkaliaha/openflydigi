@@ -440,6 +440,52 @@ TestCase {
         verify(!findChild(page, "saveButton").enabled);
     }
 
+    function test_keyboard_capture_is_scoped_to_one_action() {
+        const page = createTemporaryObject(buttons, suite);
+        const editor = App.profile.gpa6Buttons;
+        const m1 = editor.sourceNames.indexOf("M1");
+        choose(page, "gpa6Source", m1);
+        findChild(page, "gpa6AddAction").clicked();
+        choose(page, "gpa6Target", editor.targetNames.indexOf("Keyboard key"));
+        waitForRendering(page, 100);
+        const capture = findChild(page, "gpa6CaptureKey");
+        const key = findChild(page, "gpa6ChooseKey");
+        mouseClick(capture);
+        keyClick(Qt.Key_Shift);
+        compare(editor.fields[0].value, 0);
+        compare(editor.fields[1].value, 2);
+        compare(editor.sourceLabels[m1], "M1 → Keyboard · Left Shift");
+        mouseClick(capture);
+        keyClick(Qt.Key_Tab);
+        compare(key.text, "Tab");
+        compare(editor.fields[1].value, 0);
+        mouseClick(capture);
+        keyClick(Qt.Key_A, Qt.ShiftModifier);
+        compare(editor.sourceLabels[m1], "M1 → Keyboard · Left Shift + A");
+        findChild(page, "forceWriteCheckBox").click();
+        mouseClick(findChild(page, "saveButton"));
+        tryCompare(App.profile, "writing", false, 5000);
+        compare(Fixture.gpa6SaveCount(), 1);
+        const stored = Fixture.gpa6Actions(0, "m1")[0].target;
+        compare(stored.key_id, 4);
+        compare(stored.modifier, 2);
+        App.reload();
+        tryCompare(App.profile.gpa6Controller, "busy", false, 5000);
+        choose(page, "gpa6Source", m1);
+        compare(key.text, "A");
+        verify(findChild(page, "gpa6Modifier1").checked);
+        compare(findChild(page, "gpa6Source").currentText, "M1 → Keyboard · Left Shift + A");
+        mouseClick(capture);
+        keyPress(Qt.Key_Control);
+        verify(capture.listening);
+        choose(page, "gpa6Source", 0);
+        keyRelease(Qt.Key_Control);
+        verify(!capture.listening);
+        choose(page, "gpa6Source", m1);
+        compare(editor.fields[1].value, 2);
+        verify(!App.profile.dirty);
+    }
+
     function test_buttons_action_parameters_and_press_timing() {
         let page = createTemporaryObject(buttons, suite);
         verify(page);

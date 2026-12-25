@@ -2783,14 +2783,17 @@ def test_gpa6_picker_selection(qt_app):
                     model.source = model.sourceNames.index("M1")
                     invoke("gpa6AddAction", count=2)
                     invoke("gpa6Target", "incrementCurrentIndex")
-                    selection("gpa6Action", 1, "2. While held → Keyboard key")
+                    invoke("gpa6CaptureKey")
+                    QTest.keyClick(window, Qt.Key.Key_A, Qt.KeyboardModifier.ShiftModifier)
+                    selection("gpa6Action", 1, "2. While held → Keyboard · Left Shift + A")
                     owner.write(lighting=False, save=False, revision=owner.revision)
                     wait_for_profile()
                     stored = xmul.MappingConfig(pad.ram(5))
                     actions = stored.activators("m1", layer=3)
                     check("Apply writes both actions only on Shift 3 in the selected slot",
                           pad.slot == 0 and not stored.activators("m1") and actions
-                          and [a["target"]["type"] for a in actions] == ["btn_gamepad", "btn_keyboard"])
+                          and [a["target"]["type"] for a in actions] == ["btn_gamepad", "btn_keyboard"]
+                          and actions[1]["target"] == dict(type="btn_keyboard", key_id=4, modifier=2))
                     break
                 else:
                     invoke("gpa6AddZone", count=2)
