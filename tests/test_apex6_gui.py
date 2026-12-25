@@ -4370,17 +4370,18 @@ class ButtonModelTests(unittest.TestCase):
     def test_keyboard_capture_uses_physical_keys_and_modifier_sides(self):
         from PySide6.QtCore import Qt
 
-        shortcut = gpa6_keyboard.shortcut
+        capture = gpa6_keyboard.capture_key
         for bit, scan in enumerate((37, 50, 64, 133, 105, 62, 108, 134)):
-            self.assertEqual(shortcut(0, scan, 0, 0), dict(usage=0, mask=1 << bit))
-        flags = (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier).value
-        self.assertEqual(shortcut(Qt.Key.Key_A, 38, flags, 0x20), dict(usage=4, mask=0x21))
-        self.assertEqual(shortcut(Qt.Key.Key_Q, 38, 0, 0), dict(usage=4, mask=0))
-        self.assertEqual(shortcut(Qt.Key.Key_Exclam, 10, 0, 2), dict(usage=30, mask=2))
-        self.assertEqual(shortcut(Qt.Key.Key_1, 0, Qt.KeyboardModifier.KeypadModifier.value, 0),
-                         dict(usage=89, mask=0))
-        self.assertEqual(shortcut(Qt.Key.Key_F24, 0, 0, 0), dict(usage=115, mask=0))
-        self.assertEqual(shortcut(Qt.Key.Key_unknown, 0, 0, 2), {})
+            self.assertEqual(capture(0, scan, False), dict(usage=0, mask=1 << bit))
+        # XKB can swap Alt and Ctrl or turn Caps Lock into another Ctrl.
+        self.assertEqual(capture(Qt.Key.Key_Control, 64, False), dict(usage=0, mask=4))
+        self.assertEqual(capture(Qt.Key.Key_Control, 66, False), dict(usage=57, mask=0))
+        self.assertEqual(capture(Qt.Key.Key_Q, 38, False), dict(usage=4, mask=0))
+        self.assertEqual(capture(Qt.Key.Key_Exclam, 10, False), dict(usage=30, mask=0))
+        self.assertEqual(capture(Qt.Key.Key_A, 123, False), {})  # unsupported physical key
+        self.assertEqual(capture(Qt.Key.Key_1, 0, True), dict(usage=89, mask=0))
+        self.assertEqual(capture(Qt.Key.Key_F24, 0, False), dict(usage=115, mask=0))
+        self.assertEqual(capture(Qt.Key.Key_unknown, 0, False), {})
 
     def test_protocol_110_options_follow_the_controller_even_with_a_legacy_slot(self):
         self.load(apex_profiles.read_config(FakeApex6(versions=(25, 110, 10))))

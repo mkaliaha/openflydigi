@@ -160,9 +160,9 @@ class TargetFields(QObject):
         target = self._keyboard_target()
         return keyboard.key_name(target["key_id"]) if target else ""
 
-    @Property("QStringList", constant=True)
-    def modifierNames(self):
-        return list(keyboard.MODIFIERS)
+    @Property("QVariantList", constant=True)
+    def modifierOptions(self):
+        return [dict(name=m.name, mask=m.mask) for m in keyboard.MODIFIERS]
 
     @Slot(str, result="QVariantList")
     def keyboardChoices(self, search):
@@ -176,9 +176,9 @@ class TargetFields(QObject):
         return sorted(matches, key=lambda item: (item["name"].casefold() != query,
                                                  not item["name"].casefold().startswith(query)))
 
-    @Slot(int, int, int, int, result="QVariantMap")
-    def shortcut(self, key, scan, flags, held):
-        return keyboard.shortcut(key, scan, flags, held)
+    @Slot(int, int, bool, result="QVariantMap")
+    def captureKey(self, key, scan, keypad):
+        return keyboard.capture_key(key, scan, keypad)
 
     @Slot(int, int)
     def setKeyboard(self, usage, mask):

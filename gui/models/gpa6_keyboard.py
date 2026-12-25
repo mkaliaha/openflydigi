@@ -4,6 +4,8 @@
 """Keyboard names and focused Qt key capture for GPA6 output editors."""
 from __future__ import annotations
 
+from typing import NamedTuple
+
 from PySide6.QtCore import Qt
 
 # USB HID Keyboard/Keypad page (0x07). Use physical positions so a
@@ -76,15 +78,27 @@ _QT_KEYS[Key.Key_Backtab, False] = 43
 _QT_KEYS[Key.Key_Enter, False] = 88
 _QT_KEYS[Key.Key_Return, True] = 88
 
-MODIFIERS = tuple(f"{side} {name}" for side in ("Left", "Right")
-                  for name in ("Ctrl", "Shift", "Alt", "Meta"))
-_MODIFIER_SCANS = {scan: 1 << bit for bit, scan in enumerate((37, 50, 64, 133, 105, 62, 108, 134))}
-_MODIFIER_KEYS: dict[int, int] = {
-    Key.Key_Control: 1, Key.Key_Shift: 2, Key.Key_Alt: 4, Key.Key_Meta: 8,
-    Key.Key_Super_L: 8, Key.Key_AltGr: 64, Key.Key_Super_R: 128,
-}
-_FLAGS = (Qt.KeyboardModifier.ControlModifier, Qt.KeyboardModifier.ShiftModifier,
-          Qt.KeyboardModifier.AltModifier, Qt.KeyboardModifier.MetaModifier)
+
+class Modifier(NamedTuple):
+    name: str
+    mask: int
+    scan: int
+    fallback: tuple[int, ...] = ()
+
+
+# Without a scan code, Qt's generic modifier keys cannot distinguish sides.
+MODIFIERS = (
+    Modifier("Left Ctrl",   0x01, 37, (Key.Key_Control,)),
+    Modifier("Left Shift",  0x02, 50, (Key.Key_Shift,)),
+    Modifier("Left Alt",    0x04, 64, (Key.Key_Alt,)),
+    Modifier("Left Meta",   0x08, 133, (Key.Key_Meta, Key.Key_Super_L)),
+    Modifier("Right Ctrl",  0x10, 105),
+    Modifier("Right Shift", 0x20, 62),
+    Modifier("Right Alt",   0x40, 108, (Key.Key_AltGr,)),
+    Modifier("Right Meta",  0x80, 134, (Key.Key_Super_R,)),
+)
+_MODIFIER_SCANS = {m.scan: m.mask for m in MODIFIERS}
+_MODIFIER_KEYS = {key: m.mask for m in MODIFIERS for key in m.fallback}
 
 
 def key_name(usage: int) -> str:
@@ -92,24 +106,26 @@ def key_name(usage: int) -> str:
 
 
 def combination(usage: int, mask: int) -> str:
-    parts = [name for bit, name in enumerate(MODIFIERS) if mask & (1 << bit)]
+    parts = [m.name for m in MODIFIERS if mask & m.mask]
     if usage or not parts:
         parts.append(key_name(usage))
     return " + ".join(parts)
 
 
-def shortcut(key: int, scan: int, flags: int, held: int) -> dict[str, int]:
-    """Build one chord until the first release. An empty result is unsupported."""
-    modifier = _MODIFIER_SCANS.get(scan, _MODIFIER_KEYS.get(key))
+def capture_key(key: int, scan: int, keypad: bool) -> dict[str, int]:
+    """Translate a single press or release. An empty result is unsupported."""
+    # A remapped key's Qt identity can differ from its physical position.
+    # Never combine the two or infer presses from the current modifier flags.
+    if scan:
+        modifier = _MODIFIER_SCANS.get(scan)
+        usage = _SCANS.get(scan)
+    else:
+        modifier = _MODIFIER_KEYS.get(key)
+        usage = _QT_KEYS.get((key, keypad))
     if modifier:
-        return dict(usage=0, mask=held | modifier)
-    keypad = bool(flags & Qt.KeyboardModifier.KeypadModifier.value)
-    usage = _SCANS.get(scan, _QT_KEYS.get((key, keypad)))
+        return dict(usage=0, mask=modifier)
+    if usage == 41:  # Escape remains assignable in the picker.
+        return dict(cancel=True)
     if usage is None:
         return {}
-    # Modifiers already down when capture started have no press event here.
-    # Default to left only when neither side was observed.
-    for bit, flag in enumerate(_FLAGS):
-        if flags & flag.value and not held & (0x11 << bit):
-            held |= 1 << bit
-    return dict(usage=usage, mask=held)
+    return dict(usage=usage, mask=0)

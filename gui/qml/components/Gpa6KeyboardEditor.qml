@@ -20,7 +20,7 @@ ColumnLayout {
     // A pending keystroke or search belongs only to the current action.
     function cancelInput() {
         capture.listening = false
-        capture.unsupported = false
+        capture.error = ""
         picker.close()
     }
     onVisibleChanged: if (!visible) cancelInput()
@@ -114,14 +114,16 @@ ColumnLayout {
             id: capture
             objectName: "gpa6CaptureKey"
             property bool listening: false
-            property bool unsupported: false
-            property var pending: null
+            property string error
+            property int pendingUsage
+            property int pendingMask
             text: listening ? "Cancel" : "Press to bind"
             icon.name: listening ? "dialog-cancel" : "input-keyboard"
             onClicked: {
                 forceActiveFocus()
-                unsupported = false
-                pending = null
+                error = ""
+                pendingUsage = 0
+                pendingMask = 0
                 listening = !listening
             }
             onActiveFocusChanged: if (!activeFocus) listening = false
@@ -133,44 +135,52 @@ ColumnLayout {
                 }
             }
             Keys.onShortcutOverride: event => event.accepted = listening
-            Keys.onPressed: event => {
+            Keys.onPressed: event => handleKey(event, true)
+            Keys.onReleased: event => handleKey(event, false)
+
+            function handleKey(event, pressed: bool) {
                 if (!listening)
                     return
                 event.accepted = true
                 if (event.isAutoRepeat)
                     return
-                if (event.key === Qt.Key_Escape) {
-                    listening = false
-                    return
-                }
-                if (pending?.usage)
-                    return
-                pending = root.editor.shortcut(event.key, event.nativeScanCode,
-                                               event.modifiers, pending?.mask ?? 0)
-                if (pending.usage === undefined) {
-                    unsupported = true
-                    listening = false
-                }
+                const keypad = Boolean(event.modifiers & Qt.KeypadModifier)
+                recordKey(root.editor.captureKey(event.key, event.nativeScanCode, keypad), pressed)
             }
-            Keys.onReleased: event => {
-                if (!listening)
+
+            function recordKey(key: var, pressed: bool) {
+                const { usage, mask, cancel } = key
+                if (!pressed) {
+                    // A key already down before capture cannot finish this shortcut.
+                    if ((usage && usage === pendingUsage) || (mask & pendingMask)) {
+                        listening = false
+                        root.editor.setKeyboard(pendingUsage, pendingMask)
+                    }
                     return
-                event.accepted = true
-                if (!event.isAutoRepeat && pending) {
+                }
+                if (cancel) {
                     listening = false
-                    root.editor.setKeyboard(pending.usage, pending.mask)
+                } else if (usage === undefined) {
+                    error = "Key not recognized. Choose a key from the list."
+                    listening = false
+                } else if (usage && pendingUsage && usage !== pendingUsage) {
+                    error = "Use one key at a time with any modifiers. The binding is unchanged."
+                    listening = false
+                } else {
+                    pendingUsage = usage || pendingUsage
+                    pendingMask |= mask
                 }
             }
         }
     }
 
     Controls.Label {
+        objectName: "gpa6CaptureMessage"
         Layout.fillWidth: true
         visible: text !== ""
         wrapMode: Text.WordWrap
         text: capture.listening ? "Press a key or shortcut. Esc cancels."
-              : capture.unsupported ? "Key not recognized. Choose a key from the list."
-              : root.advanced ? "" : root.usage.warning
+              : capture.error || (root.advanced ? "" : root.usage.warning)
     }
 
     GridLayout {
@@ -179,18 +189,18 @@ ColumnLayout {
         columnSpacing: Kirigami.Units.largeSpacing
         rowSpacing: 0
         Repeater {
-            model: root.editor.modifierNames
+            model: root.editor.modifierOptions
             delegate: Controls.CheckBox {
                 id: modifier
                 required property int index
-                required property string modelData
-                readonly property int bit: 1 << index
+                required property var modelData
+                readonly property int bit: modelData.mask
                 readonly property bool selected: (root.mask.value & bit) !== 0
                 objectName: "gpa6Modifier" + index
                 Layout.row: index % 4
                 Layout.column: Math.floor(index / 4)
                 Layout.fillWidth: true
-                text: modelData
+                text: modelData.name
                 enabled: (root.mask.value ^ bit) >= root.mask.minimum
                 Binding on checked { value: modifier.selected; restoreMode: Binding.RestoreNone }
                 onToggled: {

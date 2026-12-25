@@ -57,7 +57,8 @@ with open(_BUS, "w") as _fh:
 os.environ["FLYDIGI_MOCK_BUS"] = _BUS
 
 try:
-    from PySide6.QtCore import QMetaObject, QObject, QPointF, QSettings, Qt, QThread, QUrl
+    from PySide6.QtCore import QEvent, QMetaObject, QObject, QPointF, QSettings, Qt, QThread, QUrl
+    from PySide6.QtGui import QKeyEvent
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication, QSystemTrayIcon
     from PySide6.QtQuickControls2 import QQuickStyle
@@ -2783,6 +2784,31 @@ def test_gpa6_picker_selection(qt_app):
                     model.source = model.sourceNames.index("M1")
                     invoke("gpa6AddAction", count=2)
                     invoke("gpa6Target", "incrementCurrentIndex")
+
+                    def send_key(key, scan, modifiers=Qt.KeyboardModifier.NoModifier, *, release=False):
+                        kind = QEvent.Type.KeyRelease if release else QEvent.Type.KeyPress
+                        qt_app.sendEvent(window, QKeyEvent(kind, key, modifiers, scan, 0, 0))
+
+                    # XKB remaps physical Left Alt to Ctrl. Qt's modifier flag
+                    # on A must not add another modifier to the captured chord.
+                    ctrl = Qt.KeyboardModifier.ControlModifier
+                    invoke("gpa6CaptureKey")
+                    send_key(Qt.Key.Key_Control, 64)
+                    send_key(Qt.Key.Key_A, 38, ctrl)
+                    send_key(Qt.Key.Key_A, 38, ctrl, release=True)
+                    send_key(Qt.Key.Key_Control, 64, ctrl, release=True)
+                    selection("gpa6Action", 1, "2. While held → Keyboard · Left Alt + A")
+
+                    # Ctrl held before starting is outside the capture.
+                    send_key(Qt.Key.Key_Control, 37)
+                    invoke("gpa6CaptureKey")
+                    send_key(Qt.Key.Key_A, 38, ctrl)
+                    send_key(Qt.Key.Key_Control, 37, ctrl, release=True)
+                    check("Releasing a pre-held key does not finish capture",
+                          page.findChild(QObject, "gpa6CaptureKey").property("listening"))
+                    send_key(Qt.Key.Key_A, 38, release=True)
+                    selection("gpa6Action", 1, "2. While held → Keyboard · A")
+
                     invoke("gpa6CaptureKey")
                     QTest.keyClick(window, Qt.Key.Key_A, Qt.KeyboardModifier.ShiftModifier)
                     selection("gpa6Action", 1, "2. While held → Keyboard · Left Shift + A")

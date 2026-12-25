@@ -219,6 +219,53 @@ TestCase {
         }
     }
 
+    function test_keyboard_capture_rejects_ambiguous_shortcuts() {
+        const page = createTemporaryObject(macros, suite);
+        const dialog = openEditor(page, "gpa6MacroCreate");
+        const editor = App.profile.gpa6Macros;
+        choose(dialog, "gpa6MacroTarget", 1);
+        waitForRendering(page, 100);
+        const capture = findChild(dialog, "gpa6CaptureKey");
+        const message = findChild(dialog, "gpa6CaptureMessage");
+        mouseClick(capture);
+        keyClick(Qt.Key_B, Qt.ShiftModifier);
+        compare(editor.stepRows[0].target, "Keyboard · Left Shift + B");
+
+        mouseClick(capture);
+        keyPress(Qt.Key_A);
+        keyClick(Qt.Key_C);
+        keyRelease(Qt.Key_A);
+        verify(!capture.listening && message.visible && message.text.includes("one key"));
+        compare(editor.stepRows[0].target, "Keyboard · Left Shift + B");
+
+        mouseClick(capture);
+        keyPress(Qt.Key_A);
+        keyClick(Qt.Key_VolumeUp);
+        keyRelease(Qt.Key_A);
+        verify(!capture.listening && message.visible && message.text.includes("not recognized"));
+        compare(editor.stepRows[0].target, "Keyboard · Left Shift + B");
+
+        mouseClick(capture);
+        keyPress(Qt.Key_A);
+        keyPress(Qt.Key_Control);
+        keyPress(Qt.Key_Shift);
+        keyRelease(Qt.Key_A);
+        keyRelease(Qt.Key_Shift);
+        keyRelease(Qt.Key_Control);
+        verify(!capture.listening && !message.visible);
+        compare(editor.stepRows[0].target, "Keyboard · Left Ctrl + Left Shift + A");
+
+        mouseClick(capture);
+        keyPress(Qt.Key_Control);
+        keyPress(Qt.Key_Shift);
+        keyPress(Qt.Key_Alt);
+        keyRelease(Qt.Key_Shift);
+        keyRelease(Qt.Key_Control);
+        keyRelease(Qt.Key_Alt);
+        compare(editor.stepRows[0].target, "Keyboard · Left Ctrl + Left Shift + Left Alt");
+        finish(dialog, "gpa6MacroDiscard");
+    }
+
     function test_step_controls_layers_copy_and_discard() {
         let page = createTemporaryObject(macros, suite);
         verify(page);

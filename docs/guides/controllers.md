@@ -122,8 +122,11 @@ default. **No actions** means an empty override is still present. Choose
 
 To assign **Left Shift + A** to M1, select **M1** and add an action.
 Choose **Output → Keyboard key → Press to bind**, hold Left Shift, press A
-and release. You can also press and release a modifier by itself. **Esc**
-cancels capture. To bind Escape or a shortcut the desktop intercepts,
+and release. Capture uses physical keys pressed after you start. You can
+combine modifiers with one ordinary key or press modifiers alone. A second
+ordinary key or an unsupported key leaves the binding unchanged.
+
+**Esc** cancels capture. To bind Escape or a shortcut the desktop intercepts,
 click the key name, search the list and check the left or right modifiers.
 Key names follow US keyboard positions. Expand **Numeric values** to see
 or edit the stored usage ID and modifier mask.
