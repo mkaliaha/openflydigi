@@ -138,7 +138,7 @@ Kirigami.ScrollablePage {
                 objectName: "dsAdjustableTriggersToggle"
                 visible: App.dsmode.supportsAdjustable
                 text: "OpenFlydigi adjustable triggers (experimental)"
-                description: "Tune each effect separately. Turn off to use Flydigi’s Space Station renderer."
+                description: "Set each trigger’s delay and tune individual effects. Turn off to use Flydigi’s Space Station renderer."
                 value: App.dsmode.adjustableTriggers
                 enabled: visible && App.dsmode.canConfigure && !App.dsmode.busy
                 onMoved: wanted => App.dsmode.adjustableTriggers = wanted

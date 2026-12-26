@@ -52,8 +52,8 @@ output report, including blocks whose trigger flag is clear. It compares
 the translated mode and all five parameters independently for each side.
 An unsupported effect leaves that side's state unchanged.
 
-Changed effects use command 81 in preview mode. L2 is due immediately.
-Each R2 change is due 100 ms after USB receipt, including Off. Time spent
+Both renderers use command 81 in preview mode. Space Station schedules L2
+immediately and each R2 change 100 ms after USB receipt, including Off. Time spent
 in the controller socket counts toward that delay. For example,
 Off followed by Weapon 0.2 ms later schedules two writes 0.2 ms apart.
 The writer preserves order when deadlines coincide. USB transfer time
@@ -61,13 +61,19 @@ and host scheduling determine when writes actually complete. The delay
 applies only to feedback. The input loop keeps forwarding both axes.
 
 The [adjustable renderer](../../flydigi/runtime/adjustable_triggers.py)
-uses the same queue, deadlines and writer. It passes enabled blocks from
+uses the same queue and writer. Each trigger has an independent 0–100 ms
+delay from USB receipt, including Off. Both default to zero. The renderer
+passes enabled blocks from
 `ds5.parse_output` to the [Apex 5 translator](../../flydigi/ds5_trigger_apex5.py).
 For packed Weapon and companion Feedback, it waits up to 1 ms after Off
-for a matching refresh. With release after breakthrough enabled, the
+for a matching refresh. This check uses the original USB times and
+overlaps the configured delay. With release after breakthrough enabled, the
 writer checks travel when the program is due and on subsequent crossings.
 It keeps the motor in Normal past the withdrawal point, remembers the
-latest same-zone strength and rearms on return. See [measurements and limitations](../research/apex5-triggers.md#held-weapon-updates).
+latest same-zone strength and rearms on return. [Gallop and Machine](../research/apex5-triggers.md#vibration-cutoff)
+use the same travel checks to stop vibration beyond the requested end zone.
+The queue preserves a changed zone pair even if the K5 preset is identical.
+See [Weapon measurements and limitations](../research/apex5-triggers.md#held-weapon-updates).
 
 Both renderers accept HID motor levels when the first flag byte equals
 `01`, `02` or `03`. Space Station uses the left motor value cached on
@@ -380,9 +386,10 @@ Across all three models the virtual pad stays attached while the physical pad
 is away. The relay releases held inputs and looks for the same UUID. The
 [model table](#playback-by-model) gives trigger behavior on return.
 
-On Apex 5 the worker expires audio after 40 ms. The queue holds up to
-128 scheduled commands, enough for a full R2 delay window at one change
-per millisecond. On overload it retains the last release and final valid
+On Apex 5 the worker expires audio after 40 ms. The queue holds 128
+commands plus one per millisecond of the shorter trigger delay. This
+covers one change per side per millisecond throughout both delays.
+On overload it retains the last release and final valid
 state per side and the latest grip level. Disconnect discards queued
 transitions. The verified replacement handle receives only the final
 trigger state. A fatal feedback worker failure ends only the controller client.

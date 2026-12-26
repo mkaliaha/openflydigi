@@ -310,17 +310,17 @@ sudo tools/flydigi-ds5 --device uid:YOUR_UUID --hide-physical --motors
 ~~~
 
 Omit `--hide-physical` to keep the physical pad visible. The Apex 5 translates
-DualSense effects into native force-trigger commands. As in Space Station,
-left trigger feedback changes immediately and right trigger feedback changes
-after a 100 ms delay. The game still receives both trigger inputs without
-that delay. `--motors` converts
+DualSense effects into native force-trigger commands. The relay forwards
+both trigger inputs without adding a delay. `--motors` converts
 haptic audio to low- and high-frequency levels for its two rotary grip
 motors. Omit it to keep input, triggers and HID rumble without grip audio.
 
-The default renderer follows **Flydigi Space Station**. Turn on
-**OpenFlydigi adjustable triggers (experimental)** or add `--adjustable-triggers`
-to translate eleven effect types using the game's zones, strength and
-vibration rate. You can [change renderers during a game](#changing-feedback-during-a-game).
+The default **Flydigi Space Station** renderer sends L2 feedback immediately
+and delays R2 feedback by 100 ms. Turn on **OpenFlydigi adjustable triggers
+(experimental)** or add `--adjustable-triggers` for independent delays,
+both set to 0 ms by default. The adjustable renderer translates eleven
+effect types using the game's zones, strength and vibration rate. You can
+[change renderers during a game](#changing-feedback-during-a-game).
 
 The adjustable renderer filters rapid repeats of the same Weapon effect
 and matching aim feedback. It can temporarily release the motor after
@@ -336,7 +336,12 @@ with `--attach`.
 ### Fine-tune Apex 5 triggers
 
 Turn on **OpenFlydigi adjustable triggers (experimental)** on the DualSense
-page. Choose an effect by name or hex code and adjust one or more effects.
+page. Under **Feedback delay**, set L2 and R2 independently from 0 to 100 ms
+in 1 ms steps. Each delay applies to all game-requested changes on that side,
+including Off. To match the previous timing, set L2 to 0 and R2 to 100.
+Local release and re-engagement still follow trigger travel immediately.
+
+Choose an effect by name or hex code to tune it separately.
 
 - With a desktop client running, **Apply** saves tuning and restarts the
   selected controller client once with the new tuning, renderer and grip
@@ -347,8 +352,9 @@ page. Choose an effect by name or hex code and adjust one or more effects.
 - If you started a client in a terminal, save your tuning and restart that
   client to pick it up.
 
-**Reset effect** restores just the selected effect. **Reset all** restores
-all eleven. Both change the draft. **Reload saved** discards the draft.
+**Reset effect** restores just the selected effect and keeps both delays.
+**Reset all** restores all eleven effects and sets both delays to zero.
+Both change the draft. **Reload saved** discards the draft.
 Both sides and all Apex 5 controllers for this user share the saved file.
 Other running clients keep their current settings until their next launch.
 Tuning leaves stored controller profiles, reported input, Space Station
@@ -367,6 +373,11 @@ one effect. The firmware limits the available range. Several low strength
 values can feel identical, especially for Weapon. Strength changes the
 load before breakthrough. The initial kick follows a fixed motor sequence.
 
+For **Gallop (23)** and **Machine (27)**, vibration stops after the last
+zone requested by the game. Ease back five counts to resume. For example,
+an effect ending in zone 8 stops at 231 and resumes at 226. Zone 9 includes
+full travel. You may feel a single pulse as the motor switches to Normal.
+
 For **Weapon (25)** the game chooses the start and end zones and strength.
 With zones 2–3 the estimated break is 77. The adjustable renderer switches
 the motor to Normal 25 counts later at 102, then restores resistance
@@ -381,12 +392,16 @@ These settings do not control when a game accepts another shot.
 
 The desktop and CLI use `$XDG_CONFIG_HOME/flydigi/apex5-triggers.json`,
 normally `~/.config/flydigi/apex5-triggers.json`. A partial file is valid.
-This example moves the re-engagement point from 72 to 67 for zones 2–3
-and increases Feedback strength by 10%.
+Set `l2_delay_ms` and `r2_delay_ms` at the top level. An omitted delay
+defaults to zero, including in files saved before delay controls were added.
+This example delays R2 by 8 ms, moves the re-engagement point from 72 to 67
+for zones 2–3 and increases Feedback strength by 10%.
 
 ~~~json
 {
   "version": 1,
+  "l2_delay_ms": 0,
+  "r2_delay_ms": 8,
   "effects": {
     "25": {"rearm_gap": 10},
     "21": {"strength_percent": 110}
@@ -396,6 +411,7 @@ and increases Feedback strength by 10%.
 
 | JSON field | Range | Default |
 |---|---|---|
+| `l2_delay_ms`, `r2_delay_ms` (top level) | 0–100 ms | 0 |
 | `start_offset`, `end_offset` (break) | −255 to 255 | 0 |
 | `strength_percent` | 0–200 | 100 |
 | `frequency_percent` | 1–400 | 100 |

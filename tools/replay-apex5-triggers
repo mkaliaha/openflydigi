@@ -17,7 +17,7 @@ from firmware_acceptance.machine import FLASH, INPUT, SRAM, TX, Machine
 from firmware_acceptance.suite import offline
 from flydigi import ds5_usbip, relay
 from flydigi.domain.trigger_tuning import DEFAULTS, parse
-from flydigi.runtime.adjustable_triggers import AdjustableInbox
+from flydigi.runtime.adjustable_triggers import REFRESH_WINDOW, AdjustableInbox
 from flydigi.runtime.legacy_feedback import LegacyFeedback
 from tests.apex5_trigger_cases import ACTIVE, report
 
@@ -35,7 +35,8 @@ def previews(side, block, tuning=DEFAULTS):
     writer = LegacyFeedback(link, inbox)
     for n, value in enumerate((block, "05")):
         endpoint.transfer_out(3, report(value, value, flags=8 if side == 1 else 4))
-        now += .110
+        if n:
+            now += REFRESH_WINDOW  # A genuine Weapon Off may wait for a matching refresh.
         writer.step()
         assert len(sent) == n + 1 and sent[-1][3:7] == bytes((81, 10, 0, side))
     if tuning == DEFAULTS:
@@ -219,7 +220,6 @@ def adjustments(rig):
             writer = LegacyFeedback(link, queue)
             axis = 0
             queue.on_output(report("25 0c 00 02", "25 0c 00 02", flags=8 if side == 1 else 4))
-            now = .110
             writer.step()
             rig.hold(0, 130)
             reset = 77 - gap
@@ -237,8 +237,39 @@ def adjustments(rig):
         print(f"Weapon at {reset}/255 on both sides: first return drive {drive[-1]}")
 
 
+def vibration_cutoff(rig, fallback):
+    """Run the SDL comparison blocks with a synthetic reported axis and both sensors."""
+    for block in ("23 02 01 0b 02", "27 04 01 31 14 06"):
+        tuning = parse({"version": 1, "effects": {block[:2]: {"strength_percent": 10}}})
+        for side in (1, 2):
+            rig.start(side, fallback)
+            queue = AdjustableInbox(clock=lambda: 0., tuning=tuning)
+            link = relay.PadLink()
+            sent = []
+
+            def send(packet, wait):
+                sent.append((axis, packet[7]))
+                rig.send(bytes(packet))
+
+            link.ctrl = SimpleNamespace(send=send)
+            writer = LegacyFeedback(link, queue)
+            queue.on_output(report(block, block, flags=8 if side == 1 else 4))
+            for axis in (0, 128, 230, 231, 255, 227, 226, 128):
+                queue.positions(axis if side == 1 else 0, axis if side == 2 else 0)
+                writer.step()
+                drive = rig.hold(axis * 200 / 255, 500)
+                if axis == 231:
+                    assert drive == [80] * 100 + [0] * 400, (block, side)
+                elif axis in (255, 227):
+                    assert not any(drive), (block, side, axis)
+                elif axis:
+                    assert min(drive[-250:]) < 0 < max(drive[-250:]), (block, side, axis)
+            assert sent == [(0, 2), (231, 0), (226, 2)], sent
+        print(f"{block} fallback={fallback} both sides: settled after 100 calls, restored at 226")
+
+
 def late_weapon(rig, fallback):
-    """Return from Off while already beyond the break at the R2 deadline."""
+    """Return from Off while R2 is already beyond the break."""
     rig.start(2, fallback)
     now = 0.
     queue = AdjustableInbox(clock=lambda: now)
@@ -246,10 +277,11 @@ def late_weapon(rig, fallback):
     link.ctrl = SimpleNamespace(send=lambda packet, wait: rig.send(bytes(packet)))
     writer = LegacyFeedback(link, queue)
     queue.on_output(report(right="05", flags=4))
-    now = .110
     writer.step()
     rig.hold(0, 150)
+    queue.positions(0, 130)
     queue.on_output(report(right="25 0c 00 02", flags=4))
+    writer.step()
     for axis in (130, 255, 250, 246, 73, 255):
         now += .060
         queue.positions(0, axis)
@@ -288,6 +320,7 @@ def main():
     total = asymmetric = 0
     for fallback in (False, True):
         late_weapon(rig, fallback)
+        vibration_cutoff(rig, fallback)
         for stride in (1, 10):
             for block in ACTIVE:
                 try:

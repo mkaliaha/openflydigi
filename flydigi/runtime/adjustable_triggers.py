@@ -11,20 +11,22 @@ from typing import Callable
 from .. import ds5, ds5_trigger_apex5, effects, relay
 from ..domain.trigger_tuning import DEFAULTS, Tuning
 from ..storage import trigger_tuning
-from .legacy_feedback import Command, Inbox, LegacyFeedback, Trigger, writer
+from .legacy_feedback import MAX_EDGES, Command, Inbox, LegacyFeedback, Trigger, writer
 
 # A game's Off and restore can arrive in adjacent USB callbacks.
 REFRESH_WINDOW = 0.001
 
 
-def _same_break(a: Trigger, b: Trigger) -> bool:
-    """The strength may change without replacing the break or its travel policy."""
-    return (a.mode == b.mode == effects.MODE_RECOIL and a.source.type == b.source.type
-            and a.source.params[:2] == b.source.params[:2])
+def _travel_key(cmd: Trigger) -> tuple[int, bytes] | None:
+    """Keep the original endpoints even when K5 presets are byte-identical."""
+    if cmd.mode == effects.MODE_RECOIL or (
+            cmd.mode == effects.MODE_SNIPER and cmd.source.type in ds5_trigger_apex5.BANDED_VIBRATION):
+        return cmd.source.type, cmd.source.params[:2]
+    return None
 
 
-class BreakAssist:
-    """Track only presets handed to the writer, independently of future R2 deadlines."""
+class TravelAssist:
+    """Track presets handed to the writer independently of queued changes."""
 
     def __init__(self) -> None:
         self.active: dict[int, tuple[Trigger, tuple[int, int] | None]] = {}
@@ -44,23 +46,22 @@ class BreakAssist:
         return bool(self.moves)
 
     def continues(self, cmd: Trigger) -> bool:
-        return cmd.side in self.active and _same_break(self.active[cmd.side][0], cmd)
+        return cmd.side in self.active and _travel_key(self.active[cmd.side][0]) == _travel_key(cmd)
 
     def select(self, cmd: Trigger, tuning: Tuning, position: int) -> Trigger | None:
         """Select the program at its deadline, using the current travel."""
         side = cmd.side
         previous = self.active.get(side)
         continuing = self.continues(cmd)
-        bounds = (ds5_trigger_apex5.release_limits(cmd.source, tuning)
-                  if cmd.mode == effects.MODE_RECOIL else None)
+        bounds = ds5_trigger_apex5.release_limits(cmd.source, tuning) if cmd.mode else None
         self.active[side] = cmd, bounds
         if not continuing:
             self.moves.pop(side, None)
         was_withdrawn = side in self.withdrawn
         # A pull can cross the cutoff and come partway back in one read.
         # Respect that crossing even if a strength change is due now.
-        past_break = self.moves.get(side, False) or (continuing and was_withdrawn)
-        if bounds and (past_break or position >= bounds[1]):
+        past_cutoff = self.moves.get(side, False) or (continuing and was_withdrawn)
+        if bounds and (past_cutoff or position >= bounds[1]):
             self.withdrawn.add(side)
             if was_withdrawn or (previous and previous[0].mode == effects.MODE_NORMAL):
                 return None
@@ -68,7 +69,7 @@ class BreakAssist:
         self.withdrawn.discard(side)
         if was_withdrawn:
             return cmd if cmd.mode else None
-        # Bow and Weapon can have identical K5 bytes but different policies.
+        # Updating the travel limits alone must not restart a running preset.
         return None if previous and previous[0] == cmd else cmd
 
     def transitions(self, blocked: set[int]) -> list[Trigger]:
@@ -92,7 +93,7 @@ class BreakAssist:
 
 
 class AdjustableInbox(Inbox):
-    """Filter refreshes before scheduling and handle release after breakthrough.
+    """Filter refreshes before scheduling and handle travel-based release.
 
     The inherited lock protects the queue and positions. Only the
     feedback worker writes to the controller.
@@ -101,15 +102,21 @@ class AdjustableInbox(Inbox):
     def __init__(self, *, play_audio: bool = True, clock: Callable[[], float] = time.monotonic,
                  tuning: Tuning = DEFAULTS) -> None:
         super().__init__(play_audio=play_audio, clock=clock)
+        self._trigger_delays = (tuning.l2_delay_ms / 1000, tuning.r2_delay_ms / 1000)
+        # The base queue covers one 100 ms delay at 1 kHz. Reserve room
+        # for the other side while both sets of commands are waiting.
+        self._max_edges = MAX_EDGES + min(tuning.l2_delay_ms, tuning.r2_delay_ms)
         self._positions = (0, 0)
         self._tuning = tuning
-        self._assist = BreakAssist()
+        self._assist = TravelAssist()
         # A Weapon stays past its break on the return stroke until reset.
         self._held: dict[int, tuple[int, int]] = {}
         # At most one tentative Off and one replacement strength per side.
         # _effects still describes the last scheduled hardware presets.
         self._off: dict[int, tuple[float, Trigger]] = {}
-        self._deferred: dict[int, tuple[int, Trigger]] = {}
+        # A None reset means the axis already crossed it. Keep the strength
+        # cancellable until the writer runs, even if the player repulls.
+        self._deferred: dict[int, tuple[int | None, Trigger]] = {}
         self.refreshes = self.deferrals = self.rearms = 0
 
     def _triggers(self, data: bytes, now: float) -> None:
@@ -132,7 +139,7 @@ class AdjustableInbox(Inbox):
         # Weapon). Keep the source current for the next eligibility check.
         self._effects[side] = command
         self._track_weapon(command)
-        if previous != command or (command.mode == effects.MODE_RECOIL and not _same_break(previous, command)):
+        if previous != command or _travel_key(previous) != _travel_key(command):
             self._enqueue_trigger(now, command)
 
     def _limits(self, command: Trigger) -> tuple[int, int] | None:
@@ -157,8 +164,8 @@ class AdjustableInbox(Inbox):
             self._held.pop(side, None)
 
     def _can_refresh(self, side: int) -> bool:
-        # A refresh received near rest can land during the next pull after
-        # the R2 delay. Companion Feedback also resets both motors on K5.
+        # A redundant preview can kick a held trigger. Companion Feedback
+        # also resets both motors on K5.
         old = self._effects.get(side)
         if not old or not old.mode:
             return False
@@ -180,7 +187,7 @@ class AdjustableInbox(Inbox):
         repeat = deferred and deferred[1].source.key() == command.source.key()
         limits = self._limits(command)
         held_weapon = (limits is not None and self._held.get(side) == limits and old is not None
-                       and _same_break(old, command))
+                       and _travel_key(old) == _travel_key(command))
         if pending:
             # Cancelling Off also cancels its timer. Wake the writer if
             # the return stroke was waiting for this decision.
@@ -212,7 +219,7 @@ class AdjustableInbox(Inbox):
         self._schedule(now, command)
 
     def _rearm(self, side: int) -> Trigger | None:
-        """Restore the latest strength without overtaking an earlier R2 deadline."""
+        """Restore the latest strength without replaying an older queued value."""
         _, command = self._deferred.pop(side)
         self._effects[side] = command
         self.rearms += 1
@@ -228,10 +235,10 @@ class AdjustableInbox(Inbox):
         return None
 
     def _release_strength(self, side: int) -> None:
-        if side not in self._off and self._positions[side - 1] <= self._deferred[side][0]:
-            command = self._rearm(side)
-            if command:
-                self._enqueue(self.clock(), command)
+        reset, command = self._deferred[side]
+        if side not in self._off and (reset is None or self._positions[side - 1] <= reset):
+            self._deferred[side] = None, command
+            self.changed.set()
 
     def positions(self, left: int, right: int) -> None:
         """Publish input only. The feedback worker owns every hardware write."""
@@ -257,7 +264,7 @@ class AdjustableInbox(Inbox):
         self._deferred.clear()
         self._off.clear()
         self._held.clear()
-        self._assist = BreakAssist()
+        self._assist = TravelAssist()
         if not disconnected:
             for current in self._effects.values():
                 self._track_weapon(current)
@@ -268,8 +275,18 @@ class AdjustableInbox(Inbox):
     def _take_due(self, replay: bool, now: float) -> list[Command]:
         if self._off and not replay:
             self._flush_off(now)
+        # Resolve local returns before draining the USB queue so a strength
+        # can still replace its queued preset without changing the deadline.
+        commands: list[Command] = []
+        if self._deferred and not replay:
+            for side, (reset, _) in tuple(self._deferred.items()):
+                if reset is None and side not in self._off:
+                    replacement = self._rearm(side)
+                    if replacement:
+                        commands.append(replacement)
+        commands.extend(super()._take_due(replay, now))
         ready: list[Command] = []
-        for cmd in super()._take_due(replay, now):
+        for cmd in commands:
             if isinstance(cmd, Trigger):
                 selected = self._assist.select(cmd, self._tuning, self._positions[cmd.side - 1])
                 if selected:

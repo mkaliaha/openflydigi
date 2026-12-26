@@ -20,6 +20,30 @@ FormCard.FormCard {
             tuning.reload();
     }
 
+    component TuningSlider: SliderRow {
+        required property var modelData
+        objectName: "dsTuning_" + modelData.key
+        label: modelData.label
+        description: modelData.hint
+        from: modelData.minimum
+        to: modelData.maximum
+        value: card.draft[modelData.key] ?? 0
+        enabled: card.tuning.ready && (!modelData.requiresRelease || !!card.draft.release_after_break)
+        onMoved: wanted => card.tuning.edit(modelData.key, wanted)
+    }
+
+    FormCard.FormTextDelegate {
+        text: "Feedback delay"
+        description: "Applies to all effects. The game still receives trigger input immediately."
+    }
+
+    Repeater {
+        model: card.tuning.delayFields
+        delegate: TuningSlider {}
+    }
+
+    FormCard.FormDelegateSeparator {}
+
     FormComboBox {
         objectName: "dsTuningEffect"
         text: "Effect to fine-tune"
@@ -34,17 +58,7 @@ FormCard.FormCard {
 
     Repeater {
         model: card.tuning.fields
-        delegate: SliderRow {
-            required property var modelData
-            objectName: "dsTuning_" + modelData.key
-            label: modelData.label
-            description: modelData.hint
-            from: modelData.minimum
-            to: modelData.maximum
-            value: card.draft[modelData.key] ?? 0
-            enabled: card.tuning.ready && (!modelData.requiresRelease || !!card.draft.release_after_break)
-            onMoved: wanted => card.tuning.edit(modelData.key, wanted)
-        }
+        delegate: TuningSlider {}
     }
 
     ModelSwitch {

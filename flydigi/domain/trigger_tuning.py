@@ -1,12 +1,12 @@
 # SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
 # SPDX-License-Identifier: MIT
 
-"""Shared, per-effect tuning for the adjustable Apex 5 renderer."""
+"""Feedback timing and per-effect tuning for the adjustable Apex 5 renderer."""
 from __future__ import annotations
 
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Mapping, NamedTuple
+from typing import Iterator, Mapping, NamedTuple
 
 
 class Field(NamedTuple):
@@ -26,6 +26,12 @@ RELEASE = Field("release_after_break", "Release after breakthrough", 0, 1,
                 "Switch to Normal after passing the break. This can soften the kick.")
 MARGIN = Field("release_margin", "Release margin", 1, 255, "Counts past the break before switching to Normal.")
 GAP = Field("rearm_gap", "Re-engagement gap", 0, 255, "Counts below the break. Zero can kick on release.")
+
+DELAYS = (
+    Field("l2_delay_ms", "L2 delay (ms)", 0, 100, ""),
+    Field("r2_delay_ms", "R2 delay (ms)", 0, 100, ""),
+)
+DELAY_KEYS = frozenset(f.key for f in DELAYS)
 
 RESISTANCE = (START, STRENGTH)
 BREAK = (START, END, STRENGTH, RELEASE, MARGIN, GAP)
@@ -57,16 +63,44 @@ class Adjustment:
     rearm_gap: int = 5
 
 
-Tuning = Mapping[int, Adjustment]
-DEFAULTS: Tuning = MappingProxyType({kind: Adjustment(release_after_break=kind == 0x25) for kind in EFFECTS})
+@dataclass(frozen=True)
+class Tuning(Mapping[int, Adjustment]):
+    """Keep effect lookup independent of the two renderer-wide delays."""
+
+    effects: Mapping[int, Adjustment]
+    l2_delay_ms: int = 0
+    r2_delay_ms: int = 0
+
+    def __getitem__(self, kind: int) -> Adjustment:
+        return self.effects[kind]
+
+    def __iter__(self) -> Iterator[int]:
+        return iter(self.effects)
+
+    def __len__(self) -> int:
+        return len(self.effects)
+
+
+DEFAULTS = Tuning(MappingProxyType({kind: Adjustment(release_after_break=kind == 0x25) for kind in EFFECTS}))
+
+
+def _validate(field: Field, value: object, name: str) -> None:
+    if field == RELEASE:
+        if type(value) is not bool:
+            raise ValueError(f"{name} must be true or false")
+    elif type(value) is not int or not field.minimum <= value <= field.maximum:
+        raise ValueError(f"{name} must be an integer from {field.minimum} to {field.maximum}")
 
 
 def parse(data: object) -> Tuning:
     """Reject the entire edit on error. Omitted entries keep their defaults."""
-    if not isinstance(data, dict) or set(data) - {"version", "effects"}:
-        raise ValueError("Expected a trigger tuning object with version and effects")
+    if not isinstance(data, dict) or set(data) - {"version", "effects"} - DELAY_KEYS:
+        raise ValueError("Expected trigger tuning with version, effects and optional trigger delays")
     if type(data.get("version")) is not int or data["version"] != 1 or not isinstance(data.get("effects"), dict):
         raise ValueError("Expected trigger tuning version 1 and an effects object")
+    delays = {key: data.get(key, 0) for key in DELAY_KEYS}
+    for delay in DELAYS:
+        _validate(delay, delays[delay.key], delay.key)
     result = dict(DEFAULTS)
     for code, values in data["effects"].items():
         if code not in {f"{kind:02x}" for kind in EFFECTS} or not isinstance(values, dict):
@@ -77,16 +111,14 @@ def parse(data: object) -> Tuning:
             field = fields.get(key)
             if field is None:
                 raise ValueError(f"Unknown control {key!r} for effect {code}")
-            if field == RELEASE:
-                if type(value) is not bool:
-                    raise ValueError(f"{code}.{key} must be true or false")
-            elif type(value) is not int or not field.minimum <= value <= field.maximum:
-                raise ValueError(f"{code}.{key} must be an integer from {field.minimum} to {field.maximum}")
+            _validate(field, value, f"{code}.{key}")
         result[kind] = Adjustment(**{key: values.get(key, getattr(DEFAULTS[kind], key)) for key in fields})
-    return MappingProxyType(result)
+    return Tuning(MappingProxyType(result), **delays)
 
 
 def document(tuning: Tuning) -> dict:
-    return {"version": 1, "effects": {
+    # Keep zero-delay files readable by clients predating the timing controls.
+    delays = {f.key: getattr(tuning, f.key) for f in DELAYS if getattr(tuning, f.key) != 0}
+    return {"version": 1, **delays, "effects": {
         f"{kind:02x}": {f.key: getattr(tuning[kind], f.key) for f in fields}
         for kind, (_, fields) in EFFECTS.items()}}

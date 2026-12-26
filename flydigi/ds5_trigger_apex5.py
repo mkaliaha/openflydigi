@@ -19,6 +19,8 @@ from .domain.trigger_tuning import Adjustment, Tuning
 Preset = tuple[int, bytes]
 OFF: Preset = effects.MODE_NORMAL, bytes(5)
 REFERENCE_SPAN = 10_000
+BANDED_VIBRATION = (0x23, 0x27)  # Gallop and Machine
+VIBRATION_REARM_GAP = 5
 # Adjacent packed Weapon zones need a wider ramp to move the native reset
 # toward rest while keeping the break. Codes 1..76 all give the same gain.
 # The remaining codes reduce pre-break drive in the longer ramp. See the
@@ -168,7 +170,7 @@ def _preset(kind: int, p: bytes, span: int, tuning: Adjustment | None) -> Preset
         start, end = pair
         return _weapon(start / 10, end / 10, ((p[2] & 7) + 1) / 8, span,
                        adjacent=kind == 0x25 and end == start + 1, tuning=tuning)
-    if kind in (0x23, 0x27):
+    if kind in BANDED_VIBRATION:
         pair = ds5.trigger_zone_pair(p, 0, 9)
         if not pair:
             return OFF
@@ -212,7 +214,15 @@ def preset(kind: int, p: bytes, *, span: int = REFERENCE_SPAN, tuning: Tuning | 
 
 
 def release_limits(effect: ds5.TriggerEffect, tuning: Tuning) -> tuple[int, int] | None:
-    """Return restore and withdrawal thresholds for a valid mode 3 preset."""
+    """Return restore and withdrawal thresholds for a valid active preset."""
+    if effect.type in BANDED_VIBRATION:
+        # K5 handles the start. Keep the entire last requested zone active.
+        pair = ds5.trigger_zone_pair(effect.params, 0, 9)
+        if not pair or pair[1] == 9:
+            return None
+        cutoff = ds5.trigger_zone_start(pair[1] + 1)
+        return cutoff - VIBRATION_REARM_GAP, cutoff
+
     adjust = tuning.get(effect.type)
     if not adjust or not adjust.release_after_break:
         return None
