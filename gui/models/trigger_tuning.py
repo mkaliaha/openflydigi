@@ -56,9 +56,21 @@ class TriggerTuningModel(QObject):
         return [dict(field._asdict(), requiresRelease=field in (tuning.MARGIN, tuning.GAP))
                 for field in tuning.EFFECTS[self._kind][1] if field != tuning.RELEASE]
 
+    @Property("QVariantList", constant=True)
+    def delayFields(self):
+        return [dict(field._asdict(), requiresRelease=False) for field in tuning.DELAYS]
+
+    def _values(self, profile):
+        effect = tuning.document(profile)["effects"][f"{self._kind:02x}"]
+        return {**effect, **{key: getattr(profile, key) for key in tuning.DELAY_KEYS}}
+
     @Property("QVariantMap", notify=changed)
     def values(self):
-        return tuning.document(self._draft)["effects"][f"{self._kind:02x}"]
+        return self._values(self._draft)
+
+    @Property("QVariantMap", notify=selectionChanged)
+    def defaults(self):
+        return self._values(tuning.DEFAULTS)
 
     @Property(bool, notify=changed)
     def dirty(self):
@@ -81,7 +93,10 @@ class TriggerTuningModel(QObject):
         if not self.ready:
             return
         data = tuning.document(self._draft)
-        data["effects"][f"{self._kind:02x}"][key] = bool(value) if key == tuning.RELEASE.key else value
+        if key in tuning.DELAY_KEYS:
+            data[key] = value
+        else:
+            data["effects"][f"{self._kind:02x}"][key] = bool(value) if key == tuning.RELEASE.key else value
         try:
             self._draft = tuning.parse(data)
             self._error = ""
@@ -92,8 +107,12 @@ class TriggerTuningModel(QObject):
     @Slot(bool)
     def reset(self, all_effects):
         if self.ready:
-            self._draft = (tuning.DEFAULTS if all_effects else
-                           {**self._draft, self._kind: tuning.DEFAULTS[self._kind]})
+            if all_effects:
+                self._draft = tuning.DEFAULTS
+            else:
+                data = tuning.document(self._draft)
+                del data["effects"][f"{self._kind:02x}"]
+                self._draft = tuning.parse(data)
             self.changed.emit()
 
     @Slot()

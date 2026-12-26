@@ -141,6 +141,11 @@ class InputState:
 QUIET_TRIGGER_TYPES = frozenset((0x00, 0x05, 0xFC, 0xFD, 0xFE))
 
 
+def trigger_zone_start(zone: int) -> int:
+    """First axis count in a zone of travel * 10 // 256."""
+    return (zone * 256 + 9) // 10
+
+
 def trigger_zone_pair(params: bytes, lowest: int, highest: int) -> Optional[tuple[int, int]]:
     """Only two enabled zones, both inside this effect's allowed range."""
     mask = int.from_bytes(params[:2], "little")

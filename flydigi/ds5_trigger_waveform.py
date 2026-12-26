@@ -87,10 +87,6 @@ class _Machine:
         return _motor_level(level / 7) * math.sin(math.tau * self.frequency * t)
 
 
-def _zone_start(zone):
-    return (zone * 256 + 9) // 10
-
-
 def _decode(kind, p):
     if kind == 0x01 and len(p) >= 2:
         # Simple Feedback retains a small force even at zero on early pads.
@@ -115,7 +111,7 @@ def _decode(kind, p):
     if kind in (0x22, 0x25) and len(p) >= 3:
         zones = ds5.trigger_zone_pair(p, 2 if kind == 0x25 else 0, 8)
         if zones:
-            start, end = map(_zone_start, zones)
+            start, end = map(ds5.trigger_zone_start, zones)
             level = ((p[2] & 7) + 1) / 8
             if kind == 0x22:
                 snap = (((p[2] >> 3) & 7) + 1) / 8
@@ -149,11 +145,11 @@ def preset(command):
         if not any(effect.levels):
             return None
         first = next(i for i, level in enumerate(effect.levels) if level)
-        start = max(effect.start, _zone_start(first))
+        start = max(effect.start, ds5.trigger_zone_start(first))
         scale = 192 if command.type in (0x06, 0x26) else 255
         strength = round(scale * max(effect.levels))
     elif isinstance(effect, (_Gallop, _Machine)):
-        start = _zone_start(effect.start)
+        start = ds5.trigger_zone_start(effect.start)
         strength = 192 if isinstance(effect, _Gallop) else round(
             192 * (max(effect.first, effect.peak) if effect.period else effect.first) / 7)
     else:

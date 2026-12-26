@@ -83,12 +83,18 @@ bits and rejects mask bits above 9. Paired effects require exactly two bits.
 | 12 | Limited Weapon, start ≥16, end from start through start+100, strength 0–10 | Ignored | Same fit as 02 |
 | 21 | Feedback, ten levels 0–8 | Side-specific byte patterns | Mode 1, first enabled zone and mean level through zone 9 including holes |
 | 22 | Bow, pair 0–8, p2 low three bits draw and next three snap, each plus one | Ignored | Mode 3 matches draw approximately. Snap cannot be controlled independently |
-| 23 | Gallop, pair 0–9, first foot p2 bits 3–5 before second in bits 0–2, p3 cycles/s | Ignored | Mode 2, half amplitude and twice the rate capped at 255. Loses unequal spacing and end gate |
+| 23 | Gallop, pair 0–9, first foot p2 bits 3–5 before second in bits 0–2, p3 cycles/s | Ignored | Mode 2, half amplitude and twice the rate capped at 255. Even spacing with host cutoff |
 | 25 | Weapon, pair 2–8, strength (p2 & 7) + 1 | Fixed left rule and right exceptions, including gaps | Mode 3 with fitted interval. Six distinct gains on adjacent zones and eight elsewhere |
 | 26 | Vibration, ten levels, p8 rate | Side-specific rules, sometimes uses grip cache | Mode 2 with same reduction as 21 and supplied rate |
-| 27 | Machine, pair 0–9, two raw 0–7 amplitudes, p3 rate, p4 period in 100 ms units | Ignored | Mode 2 with mean amplitude, or high three-bit starting amplitude for zero period. Loses cycling and end gate |
+| 27 | Machine, pair 0–9, two raw 0–7 amplitudes, p3 rate, p4 period in 100 ms units | Ignored | Mode 2 with mean amplitude, or high three-bit starting amplitude for zero period. Host cutoff, no intensity cycling |
 | 00, 05 | Stop in place, withdraw | Ignores 00, sends Normal for 05 | Both map to mode 0. No distinct hold-in-place command |
 | FC–FE | Factory functions | Ignored | Release, never execute a factory operation |
+
+The table gives the translation before user adjustments. The SDL Gallop
+and Machine examples felt much stronger on the Apex 5 than on a wired
+DualSense at 100% strength. Both were closer at 10%, now the default for
+those two effects. This scales the example amplitude byte from 128 to 13.
+It is a subjective comparison. The ratio of physical forces is unknown.
 
 OpenFlydigi releases recognized malformed pairs and ranges, empty
 masks, silent amplitudes and zero rates. Unknown IDs and incomplete blocks
@@ -278,6 +284,25 @@ This argues for separate testing of simple effects.
   The firmware calls trigger processing from its main loop, which also
   handles input, communication and a SysTick delay.
 
+## Vibration cutoff
+
+The K5 mode 2 preset provides a start position only. For Gallop and Machine,
+the adjustable client uses the same inclusive zones as the Apex 6 renderer.
+It switches to Normal when `travel * 10 // 256` first exceeds the final
+zone and restores the latest preset five axis counts below that boundary.
+This gap reduces repeated switches near the boundary. An effect ending in
+zone 9 stays active through 255. The client checks the position when the
+effect becomes due and handles later crossings without another USB delay.
+
+In the SDL comparison, both zone 8 examples were still perceptible at full
+press on the original Apex 5 translation and imperceptible on the wired
+DualSense. The exact DualSense cutoff and return positions remain unmeasured.
+In [offline K5 replay](../../tools/replay-apex5-triggers) at the default 10% strength,
+both examples switched to Normal at 231. The motor timer showed +80 for
+100 control calls, then zero through the full hold. Vibration returned at
+226 on both sides with both calibration models. These results assume a
+linear reported axis. A control call has no guaranteed wall-clock duration.
+
 ## Held Weapon updates
 
 The OpenFlydigi runtime watches each existing evdev frame, including a release
@@ -297,15 +322,16 @@ The 72 setting was tried on R2 with zones 2–3 in Cyberpunk. Applying the
 same margins to other zones or L2 is an extrapolation. These are host
 decisions and leave the K5 sensor calibration and game input unchanged.
 
-When a Weapon program reaches its deadline already past the withdrawal
-point, OpenFlydigi keeps Normal until the same return crossing. If Normal
-is already installed, the writer skips even the Normal preview, which
-can itself drive the motor. In a wired Cyberpunk 2077 recording the
-DualSense reported 12 distinct transitions from Off to Weapon at or
-above 102. The first active sample was past the break in all 12.
+If the trigger is already past the withdrawal point when the writer
+processes a Weapon program, OpenFlydigi keeps Normal until the same
+return crossing. If Normal is already installed, the writer skips even
+the Normal preview, which can itself drive the motor. In a wired
+Cyberpunk 2077 recording the DualSense reported 12 distinct transitions
+from Off to Weapon at or above 102. The first active sample was past
+the break in all 12.
 Eleven followed a single inactive sample and one followed 111 inactive
 samples. This supports the state choice but does not establish motor
-timing. The 100 ms R2 delay comes from Space Station.
+timing.
 
 [Tuning](../guides/gaming.md#fine-tune-apex-5-triggers) adjusts geometry
 before the mode 3 fit. The host uses the adjusted nominal end for both
@@ -317,21 +343,24 @@ minimum coefficient is 45. Zero strength explicitly selects Normal.
 
 At any travel, OpenFlydigi waits up to 1 ms after Off (05) for an exact
 repeat of a packed Weapon block or its companion Feedback block. An
-identical pair can briefly reverse K5 drive during a partial hold. Near
-rest, the R2 delay can put those writes in the middle of the next pull.
+identical pair can briefly reverse K5 drive during a partial hold.
 Skipping the pair is a compromise. A physical DualSense sometimes
 resumed resistance when refreshed inside the band.
 
-The proxy forwards USB arrival timestamps. The client uses them for
-the refresh window and the R2 deadline. A second packet that reaches
+The adjustable renderer schedules each side from USB receipt plus its
+[feedback delay](../guides/gaming.md#fine-tune-apex-5-triggers), zero by
+default. The proxy's timestamps determine the refresh window independently
+of these delays. A second packet that reaches
 the queue after the writer has committed Off cannot cancel that write.
-The latest same-zone strength change during withdrawal is due on restore.
-If an earlier strength is still queued, the installed preset can rearm
-immediately and the latest strength takes the queued one's deadline.
-For example, consider strength 04 at 200 ms, withdrawal at 210 ms,
-strength 06 at 220 ms and return at 250 ms. The original preset rearms
-at 250 ms and 06 takes effect at 300 ms. Sending 04 at 300 ms after
-restoring 06 at 250 ms would leave the motor at the wrong strength.
+
+On return, the client remembers that the trigger crossed the reset point.
+The writer waits for any tentative Off on that side to resolve. A Stop
+or a replacement effect received before the writer runs cancels the
+local strength change, even if resistance already returned during a
+partial release. Otherwise the writer updates the last queued strength
+for that preset, keeping its deadline, or applies the new strength
+immediately if no preset is queued. The installed preset can still
+rearm while a delayed change is pending.
 If a complete release and repull pass the withdrawal point again before
 the writer wakes, it keeps the motor in Normal. Replaying the missed
 resistance after the pull could cause a late kick.
@@ -350,9 +379,11 @@ running. Genuine changes on the other side can still restart both K5 motors.
 
 [The shared cases](../../tests/apex5_trigger_cases.py) contain 24 synthetic
 programs. The ordinary endpoint test swaps every ordered pair between
-the two triggers during the R2 delay, including different encodings of
-the same preset. It checks all 576 combinations for timing, duplicate
-suppression, ignored blocks and final Off.
+the two triggers, including different encodings of the same preset.
+It checks all 576 combinations for immediate scheduling on both sides at
+the default settings, duplicate suppression, ignored blocks and final Off.
+Separate tests cover unequal delays, two 100 ms delays and a partial
+release while a strength change is pending.
 
 For motor checks use the [local firmware environment](../development/testing.md#local-firmware-acceptance).
 Only the pinned K5 image is needed. From the checkout run
@@ -423,8 +454,10 @@ on the decoded blocks without the queue or position updates.
 The offline targeted control changed only uniform Feedback
 tails and ordered nonzero Simple Weapon, leaving packed Weapon unchanged.
 The first prototype used linear packed strengths for Feedback and
-Vibration and no midpoint constraint for Weapon. All use
-preview command 81, translated-state deduplication, immediate L2 and a
-100 ms deadline for each changed R2 state, including Off. With OpenFlydigi, a change
+Vibration and no midpoint constraint for Weapon. The original comparisons
+used preview command 81, translated-state deduplication, immediate L2 and a
+100 ms delay for each changed R2 state, including Off. To reproduce that
+timing in the adjustable renderer, set L2 to 0 ms and R2 to 100 ms.
+With OpenFlydigi, a change
 between two formerly identical strengths can create an additional write.
 Check this before treating greater expressiveness as greater consistency.

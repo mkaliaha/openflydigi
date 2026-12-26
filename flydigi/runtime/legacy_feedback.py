@@ -79,6 +79,9 @@ class Levels:
 class Inbox:
     """Space Station trigger deadlines, HID rumble and the newest audio block."""
 
+    _trigger_delays = (0.0, RIGHT_DELAY)
+    _max_edges = MAX_EDGES
+
     def __init__(self, *, play_audio: bool = True, clock: Callable[[], float] = time.monotonic) -> None:
         self.clock = clock
         self.changed = threading.Event()
@@ -103,7 +106,7 @@ class Inbox:
         self._pending = retained
 
     def _enqueue(self, due: float, command: Command) -> None:
-        if len(self._pending) >= MAX_EDGES:
+        if len(self._pending) >= self._max_edges:
             self._trim()
             self._overflow_until = max(item[0] for item in self._pending)
         earlier = not self._pending or due < self._pending[0][0]
@@ -149,8 +152,8 @@ class Inbox:
             self._enqueue_trigger(now, command)
 
     def _enqueue_trigger(self, now: float, command: Trigger) -> None:
-        # Each right-side change has its own timer, including Off.
-        self._enqueue(now + RIGHT_DELAY if command.side == 2 else now, command)
+        # Each changed program, including Off, keeps its USB receipt time.
+        self._enqueue(now + self._trigger_delays[command.side - 1], command)
 
     def on_audio(self, pcm: bytes, received_at: float) -> None:
         with self._lock:
@@ -200,8 +203,8 @@ class Inbox:
             self._reset_queue(disconnected=False)
             return [self._effects[k] for k in sorted(self._effects)]
         if self._overflow_until is not None and self._pending[0][0] <= now:
-            # Draining immediate L2 commands must not end overload handling
-            # while the R2 part of the same burst is still waiting.
+            # Draining one side must not end overload handling while
+            # the other side of the same burst is still waiting.
             self._trim()
             if now >= self._overflow_until:
                 self._overflow_until = None
