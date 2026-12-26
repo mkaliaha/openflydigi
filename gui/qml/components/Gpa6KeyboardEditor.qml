@@ -117,6 +117,9 @@ ColumnLayout {
             property string error
             property int pendingUsage
             property int pendingMask
+            // A shortcut finishes on the first release, but the other keys can
+            // still repeat. Keep their events away from the button and dialog.
+            readonly property var heldKeys: new Set()
             text: listening ? "Cancel" : "Press to bind"
             icon.name: listening ? "dialog-cancel" : "input-keyboard"
             onClicked: {
@@ -126,23 +129,39 @@ ColumnLayout {
                 pendingMask = 0
                 listening = !listening
             }
-            onActiveFocusChanged: if (!activeFocus) listening = false
+            function loseFocus() {
+                listening = false
+                heldKeys.clear()
+            }
+            onActiveFocusChanged: if (!activeFocus) loseFocus()
             Connections {
                 target: root.Window.window
                 function onActiveChanged() {
                     if (!root.Window.active)
-                        capture.listening = false
+                        capture.loseFocus()
                 }
             }
-            Keys.onShortcutOverride: event => event.accepted = listening
+            Keys.onShortcutOverride: event => {
+                // Overrides lack scan codes, and releasing Shift can change the
+                // logical key. Block repeat shortcuts until the chord is up.
+                event.accepted = listening || (event.isAutoRepeat && heldKeys.size > 0)
+            }
             Keys.onPressed: event => handleKey(event, true)
             Keys.onReleased: event => handleKey(event, false)
 
             function handleKey(event, pressed: bool) {
-                if (!listening)
+                // Keep scan codes distinct from fallback Qt keys.
+                const id = event.nativeScanCode || -event.key
+                if (!listening && !heldKeys.has(id))
                     return
                 event.accepted = true
                 if (event.isAutoRepeat)
+                    return
+                if (pressed)
+                    heldKeys.add(id)
+                else
+                    heldKeys.delete(id)
+                if (!listening)
                     return
                 const keypad = Boolean(event.modifiers & Qt.KeypadModifier)
                 recordKey(root.editor.captureKey(event.key, event.nativeScanCode, keypad), pressed)

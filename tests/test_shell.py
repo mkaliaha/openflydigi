@@ -58,7 +58,7 @@ os.environ["FLYDIGI_MOCK_BUS"] = _BUS
 
 try:
     from PySide6.QtCore import QEvent, QMetaObject, QObject, QPointF, QSettings, Qt, QThread, QUrl
-    from PySide6.QtGui import QKeyEvent
+    from PySide6.QtGui import QKeyEvent, QKeySequence, QShortcut
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication, QSystemTrayIcon
     from PySide6.QtQuickControls2 import QQuickStyle
@@ -2723,6 +2723,83 @@ def test_vader5_refused_vibration_level(qt_app):
         app.shutdown()
 
 
+def send_key_event(window, key, scan, modifiers=Qt.KeyboardModifier.NoModifier, *, release=False, repeat=False):
+    """Include the physical key and repeat flag that QTest.keyClick omits."""
+    kind = QEvent.Type.KeyRelease if release else QEvent.Type.KeyPress
+    QApplication.sendEvent(window, QKeyEvent(kind, key, modifiers, scan, 0, 0, "", repeat))
+
+
+def test_gpa6_keyboard_capture_repeats(qt_app):
+    with isolated_pad_bus(dict(code="k6", device_type=150, firmware="9.0.8.6")):
+        app, engine, window = load_shell(qt_app)
+        window.show()
+        pump(qt_app, 18)
+        window.openSection(ALL_SECTIONS.index("Macros"))
+        pump(qt_app, 8)
+        page = window.property("openPage")
+        QMetaObject.invokeMethod(page.findChild(QObject, "gpa6MacroCreate"), "click")
+        pump(qt_app, 12)
+        editor = app.profile.gpa6Macros
+        editor.target = editor.targetNames.index("Keyboard key")
+        capture = page.findChild(QObject, "gpa6CaptureKey")
+        dialog = page.findChild(QObject, "gpa6MacroDialog")
+        send_key = partial(send_key_event, window)
+
+        def repeat_and_release(key, scan):
+            send_key(key, scan, release=True, repeat=True)
+            send_key(key, scan, repeat=True)
+            send_key(key, scan, release=True)
+
+        ctrl = Qt.KeyboardModifier.ControlModifier
+        for key, scan, name in ((Qt.Key.Key_Space, 65, "Space"), (Qt.Key.Key_Tab, 23, "Tab")):
+            QMetaObject.invokeMethod(capture, "click")
+            send_key(Qt.Key.Key_Control, 37)
+            send_key(key, scan, ctrl)
+            send_key(Qt.Key.Key_Control, 37, ctrl, release=True)
+            repeat_and_release(key, scan)
+            QTest.keyClick(window, Qt.Key.Key_A)
+            check(f"Held {name} cannot rearm capture or move focus after releasing Ctrl",
+                  capture.hasActiveFocus() and not capture.property("listening")
+                  and editor.stepRows[0]["target"] == f"Keyboard · Left Ctrl + {name}")
+
+        # A physical key can change its Qt identity when Shift is released.
+        activations = []
+        shortcut = QShortcut(QKeySequence("1"), window)
+        shortcut.activated.connect(lambda: activations.append("1"))
+        QMetaObject.invokeMethod(capture, "click")
+        send_key(Qt.Key.Key_Shift, 50)
+        send_key(Qt.Key.Key_Exclam, 10, Qt.KeyboardModifier.ShiftModifier)
+        send_key(Qt.Key.Key_Shift, 50, Qt.KeyboardModifier.ShiftModifier, release=True)
+        repeat_and_release(Qt.Key.Key_1, 10)
+        check("Held 1 cannot trigger a shortcut after releasing Shift",
+              not activations and editor.stepRows[0]["target"] == "Keyboard · Left Shift + 1")
+        send_key(Qt.Key.Key_1, 10)
+        send_key(Qt.Key.Key_1, 10, release=True)
+        check("A fresh 1 press triggers its shortcut", activations == ["1"])
+
+        previous = editor.stepRows[0]["target"]
+        QMetaObject.invokeMethod(capture, "click")
+        send_key(Qt.Key.Key_A, 38)
+        send_key(Qt.Key.Key_Space, 65)
+        send_key(Qt.Key.Key_A, 38, release=True)
+        repeat_and_release(Qt.Key.Key_Space, 65)
+        check("Held Space cannot rearm a rejected shortcut",
+              not capture.property("listening") and editor.stepRows[0]["target"] == previous)
+
+        send_key(Qt.Key.Key_Space, 65)
+        send_key(Qt.Key.Key_Space, 65, release=True)
+        check("A fresh Space press can start capture", capture.property("listening"))
+        send_key(Qt.Key.Key_Escape, 0)
+        repeat_and_release(Qt.Key.Key_Escape, 0)
+        pump(qt_app, 12)
+        check("Held Escape cancels capture without closing the macro",
+              not capture.property("listening") and dialog.property("visible"))
+        QTest.keyClick(window, Qt.Key.Key_Escape)
+        pump(qt_app, 12)
+        check("A fresh Escape press closes the macro", not dialog.property("visible"))
+        app.shutdown()
+
+
 def test_gpa6_picker_selection(qt_app):
     """The visible row and the record edited by the next click must agree."""
     for device in (dict(code="f5", dialect="gpa6"), dict(code="k6", device_type=150, firmware="9.0.8.6")):
@@ -2785,9 +2862,7 @@ def test_gpa6_picker_selection(qt_app):
                     invoke("gpa6AddAction", count=2)
                     invoke("gpa6Target", "incrementCurrentIndex")
 
-                    def send_key(key, scan, modifiers=Qt.KeyboardModifier.NoModifier, *, release=False):
-                        kind = QEvent.Type.KeyRelease if release else QEvent.Type.KeyPress
-                        qt_app.sendEvent(window, QKeyEvent(kind, key, modifiers, scan, 0, 0))
+                    send_key = partial(send_key_event, window)
 
                     # XKB remaps physical Left Alt to Ctrl. Qt's modifier flag
                     # on A must not add another modifier to the captured chord.
@@ -3932,7 +4007,8 @@ def main():
                      test_vader5_stepped_trigger,
                      test_vader5_target_controls, test_vader5_zone_playback_controls,
                      test_vader5_mouse_error_on_sticks, test_vader5_refused_vibration_level,
-                     test_gpa6_picker_selection, test_vader5_library_buttons,
+                     test_gpa6_keyboard_capture_repeats, test_gpa6_picker_selection,
+                     test_vader5_library_buttons,
                      test_apex6_library_playback_preview,
                      test_apex6_uncertain_save_disables_both_editors,
                      test_controller_switch_blocks_old_editors,
