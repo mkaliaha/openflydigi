@@ -142,26 +142,27 @@ class OperationTests(unittest.TestCase):
             self.assertEqual(uploaded.observed.mode, 9)
             commit.assert_called_once()
 
-    def test_switch_and_lighting_reject_a_swapped_handle_without_dispatch(self):
-        self.handle.uid = b"\xaa" * 13
-        with patch.object(self.handle, "_switch") as send:
+    def test_switch_and_lighting_reject_another_dock_at_the_same_path(self):
+        other = FakeDock(uid=b"\xaa" * 13, path=self.handle.path)
+        port = CD2(other, expected_uid=self.handle.uid.hex())
+        with patch.object(other, "_switch") as send:
             with self.assertRaises(device.DeviceNotFound):
-                dock.set_switch(self.port, cd2.SwitchChange("led_sync", False))
+                dock.set_switch(port, cd2.SwitchChange("led_sync", False))
             send.assert_not_called()
         with self.assertRaises(device.DeviceNotFound):
-            dock.upload(self.port, cd2.EFFECT_BY_MODE[1].preset)
-        self.assertIsNone(self.handle.advertised_packs)
+            dock.upload(port, cd2.EFFECT_BY_MODE[1].preset)
+        self.assertIsNone(other.advertised_packs)
 
-    def test_changed_uid_during_status_discards_the_whole_read(self):
-        def replace_dock(handle):
-            handle.uid = b"\xaa" * 13
+    def test_unplug_while_waiting_for_status_discards_the_read(self):
+        def unplug(handle):
+            handle.present = False
             return None
 
-        with patch.object(charger, "read_status", replace_dock):
-            with self.assertRaises(device.DeviceNotFound):
+        with patch.object(charger, "read_status", unplug):
+            with self.assertRaisesRegex(OSError, "disconnected"):
                 self.port.inspect()
 
-    def test_last_read_rechecks_identity_without_replaying_a_write(self):
+    def test_unplug_before_confirmation_does_not_repeat_a_write(self):
         for action in ("switch", "light"):
             with self.subTest(action=action):
                 handle = FakeDock()
@@ -169,13 +170,13 @@ class OperationTests(unittest.TestCase):
                 method = "_commit" if action == "light" else "_switch"
                 original = getattr(handle, method)
 
-                def replace_dock(*args):
+                def unplug(*args):
                     reply = original(*args)
-                    handle.uid = b"\xaa" * 13
+                    handle.present = False
                     return reply
 
-                with patch.object(handle, method, side_effect=replace_dock) as send:
-                    with self.assertRaises(device.DeviceNotFound):
+                with patch.object(handle, method, side_effect=unplug) as send:
+                    with self.assertRaisesRegex(OSError, "disconnected"):
                         if action == "switch":
                             dock.set_switch(port, cd2.SwitchChange("led_sync", False))
                         else:

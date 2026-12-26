@@ -29,7 +29,7 @@ The Apex 6 CLI and backup format do not support Vader 5 Pro.
 | [`tools/flydigi-mapping`](#legacy-profiles) | Legacy profiles, backup and restore, remapping, macros, gyro mapping, slot resets and Switch-bank copy |
 | `tools/flydigi-settings` | Read and write device settings |
 | `tools/flydigi-screen` | Inspect the Apex 5 screen, convert and preview images, and upload content to a wired Apex 5 or an explicitly selected Apex 6 |
-| `tools/flydigi-charger` | Read and configure the CD2 dock |
+| `tools/flydigi-charger` | Read and configure the CD2 dock. [Fetch, check and send stock animations](../guides/controllers.md#restore-cd2-stock-lighting). |
 | `tools/flydigid` / `tools/flydigi-auto` | Per-game detection, route policy, and automatic application |
 | `tools/flydigi-run` | Apex-specific Steam launch wrapper for vibration presets |
 | `tools/flydigi-forza` | [Apex 5 Forza Data Out](../guides/gaming.md#apex-5-per-game-routes) for adaptive triggers |
@@ -67,7 +67,7 @@ unconfirmed write, inspect the controller before issuing the command again.
 | Command | Result |
 |---|---|
 | `flydigi-settings` | An unconfirmed write returns 1. Invalid arguments return 2. Sleep accepts `never` or 0–60 minutes, with 0 disabling the timeout. |
-| `flydigi-screen` and `flydigi-charger` | Power, status bar and dock switches return 1 if readback fails to confirm the setting. |
+| `flydigi-screen` and `flydigi-charger` | Power, status bar, dock switches and dock lighting return 1 for unconfirmed readback. Dock lighting readback covers the header only. Interrupting a dock upload returns 130. Send the entire animation again to replace partial frames. |
 | `flydigi-mapping` | An unreadable slot in `list` or an unconfirmed Apply, Save, reset or Switch copy returns 1. Check both the source and destination of an interrupted copy. |
 | `flydigi-apex6` | Interrupting a configuration command returns 130. The controller may already have received Save. |
 | `flydigi-apex6` and `flydigi-vader5` | [`factory-reset`](../guides/controllers.md#gpa6-factory-reset) returns 0 after acknowledgement and stable readback of a changed configuration on profile 1. Cancellation or an unverified outcome returns 1. Never retry automatically. |

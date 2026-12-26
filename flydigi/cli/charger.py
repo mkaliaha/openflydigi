@@ -12,6 +12,9 @@
     tools/flydigi-charger light close              # lights off, dock still on
     tools/flydigi-charger lighting-sync on
     tools/flydigi-charger power-display off
+    tools/flydigi-charger fetch-stock 0            # print verified path
+    tools/flydigi-charger check FILE.dat          # offline
+    tools/flydigi-charger --device uid:UID send FILE.dat --restore-default
 
 **A mode is 24 kB of frames, not a mode byte.** The dock has no effect
 generator: it plays what it is given, so `light` computes every frame here and
@@ -19,17 +22,18 @@ uploads the lot, 487 packets for a fifty-frame effect and about five seconds.
 Writing the byte alone leaves it cycling whatever was in its frame memory --
 measured, and it looks like corruption rather than like nothing happening.
 
-`default` is deliberately missing. Space Station does not compute that one
-either: it uploads a file its installer ships, and this repository does not
-have it. See flydigi/charger.py.
+Use send with --restore-default for the dock's own verified stock mapping.
+Without the flag, send writes the chosen animation as Custom. Both replace
+the complete animation. Only the lighting header can be read back.
 """
 import argparse
 from dataclasses import replace
 import sys
 
-from .common import Effect, register, resolve, run
-from flydigi import charger, device, registry
+from .common import Effect, register, resolve, run, warn_download
+from flydigi import charger, device, dock_stock, registry
 from flydigi.domain import cd2
+from flydigi.domain.dock import DockTarget
 from flydigi.application import dock as operations
 from flydigi.drivers.dock import CD2
 
@@ -49,6 +53,7 @@ def show(port):
     state = port.inspect()
     print(f"dock          {port.dock.path}")
     print(f"  firmware    {state.firmware or 'not reported'}")
+    print(f"  model       {charger.name_for(state.device_type, state.usb_product)}")
     print(f"  device type {state.device_type}  chip {state.chip_type}")
     print(f"  uid         {state.uid}")
     print(f"  nickname    {state.nickname or '(none set)'}")
@@ -93,7 +98,7 @@ def listing(args):
         name = entry["nickname"] or model or entry["product"] or "unknown"
         if model is None:
             name += f"  -- charger type {entry['info']['device_type']}, not a CD2"
-        print(f"{entry['path']}  {entry['uid']}  "
+        print(f"{entry['path']}  {entry['uid']}  DeviceType {entry['device_type']}  "
               f"fw {entry['info']['firmware']}  {name}")
     return 0
 
@@ -133,8 +138,45 @@ def light(port, args):
             return 2
         config = replace(config, period=args.interval)
 
-    result = operations.upload(port, config)
-    print(f"{args.mode}: {result.frames} frames, {result.packets} packets")
+    return upload(port, config, args.mode)
+
+
+def fetch_stock(args):
+    print(dock_stock.fetch(args.device_type, before_download=warn_download))
+    return 0
+
+
+def describe(source):
+    cfg = source.lights
+    frames = len(cfg.frames) // (3 * cd2.LED_COUNT)
+    print(f"{charger.name_for(source.device_type)} (DeviceType {source.device_type})")
+    print(f"{frames} frames, {cfg.period * cd2.PERIOD_MS} ms per frame, brightness {cfg.brightness}%")
+
+
+def check(args):
+    describe(dock_stock.load(args.file))
+    print("Verified CD2 stock file and Default lighting payload.")
+    return 0
+
+
+def send(port, args):
+    review = operations.review_stock(args.source, port.target, restore_default=args.restore_default)
+    describe(review.source)
+    mode = "Default" if review.restore_default else "Custom"
+    target = review.target
+    print(f"Replacing lighting on {charger.name_for(target.device_type, target.usb_product)} "
+          f"(uid:{target.uid}, DeviceType {target.device_type}) as {mode}.", flush=True)
+    return upload(port, review, mode)
+
+
+def upload(port, request, mode):
+    try:
+        result = operations.upload(port, request)
+    except KeyboardInterrupt:
+        print("Lighting upload interrupted. The dock may hold a partial animation. "
+              "Upload the whole animation again.", file=sys.stderr)
+        return 130
+    print(f"{mode}: {result.frames} frames, {result.packets} packets")
     after = result.observed
     print(f"dock now reports mode "
           f"{cd2.MODE_NAMES.get(after.mode, after.mode)}, "
@@ -162,6 +204,18 @@ def command(argv, context):
     register(sub.add_parser("show", help="everything the dock will report"), inspect, Effect.INSPECT)
     register(sub.add_parser("list", help="every dock on the bus"), listing, Effect.INSPECT)
 
+    fetch = sub.add_parser("fetch-stock", help="reuse or download a verified CD2 mapping from Flydigi")
+    fetch.add_argument("device_type", type=int, choices=sorted(dock_stock.MAPPINGS))
+    register(fetch, fetch_stock, Effect.FILE)
+    verify = sub.add_parser("check", help="check a CD2 .dat file and its lighting payload offline")
+    verify.add_argument("file")
+    register(verify, check, Effect.OFFLINE)
+    upload = sub.add_parser("send", help="replace dock lighting with a verified CD2 animation as Custom")
+    upload.add_argument("file")
+    upload.add_argument("--restore-default", action="store_true",
+                        help="restore Default instead, requiring this dock's exact edition")
+    register(upload, send, Effect.WRITE)
+
     lit = sub.add_parser("light", help="set a lighting mode")
     lit.add_argument("mode", choices=sorted(MODES))
     lit.add_argument("--colour", "--color", action="append", metavar="RRGGBB",
@@ -178,20 +232,26 @@ def command(argv, context):
         register(switch, toggle, Effect.WRITE)
 
     args = ap.parse_args(argv)
+    if args.device is not None and args.uid is not None:
+        ap.error("select the dock with either --device or --uid")
     if not args.cmd:
         ap.print_help()
         return 2
 
     effect = resolve(ap, args)
     try:
-        if effect is Effect.INSPECT:
+        if effect in (Effect.INSPECT, Effect.FILE, Effect.OFFLINE):
             return args.handler(args)
-        dock, selected = registry.open_verified_legacy(selector(args), kind=registry.KIND_DOCK)
+        if args.cmd == "send":
+            args.source = dock_stock.load(args.file)
+        dock, selected = registry.open_verified_legacy(
+            selector(args), kind=registry.KIND_DOCK, require_unique=True)
         with dock:
-            return args.handler(CD2(dock, expected_uid=selected["uid"]), args)
+            target = DockTarget(selected["uid"], selected["device_type"], selected.get("usb_product"))
+            return args.handler(CD2(dock, expected_uid=target.uid, target=target), args)
     except ValueError as exc:
-        print(f"bad value: {exc}", file=sys.stderr)
-        return 2
+        print(exc, file=sys.stderr)
+        return 1 if effect in (Effect.FILE, Effect.OFFLINE) else 2
 
 
 def selector(args):
@@ -216,6 +276,6 @@ def toggle(port, args):
 
 
 def main(argv=None, context=None) -> int:
-    return run(argv, context, command,
+    return run(argv, context, command, interrupt=130,
                errors=(OSError, device.DeviceNotFound, device.DeviceBusy,
                        charger.ProtocolError, charger.WrongDock))

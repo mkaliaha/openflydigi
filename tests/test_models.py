@@ -3381,7 +3381,7 @@ def test_stock_download_needs_separate_restore():
     from unittest.mock import patch
     from flydigi import screen_stock
     from flydigi.codecs import panel
-    from gui.models import screen
+    from gui.models import stock
 
     def settle():
         for _ in range(500):
@@ -3397,7 +3397,7 @@ def test_stock_download_needs_separate_restore():
     frame = panel.frame_header() + bytes(panel.FRAME_LEN - 4)
     data = frame * 2
     image = screen_stock.StockImage(2, hashlib.sha256(data).hexdigest(), "test.bin")
-    with tempfile.TemporaryDirectory() as root, patch.object(screen, "ROOT", root), \
+    with tempfile.TemporaryDirectory() as root, patch.object(stock, "ROOT", root), \
             patch.object(screen_stock.games, "DATA_DIR", Path(root)), \
             patch.dict(screen_stock.IMAGES, {128: image, 150: image}):
         # Exercise the actual asynchronous QProcess boundary without a network.
@@ -3467,7 +3467,7 @@ def test_stock_download_needs_separate_restore():
         tool.write_text("import sys\nsys.exit('Download failed')\n")
         model.pickStock(150, True)
         model.pickStock(128, False)
-        check("a download keeps the selected edition", model.downloading and model._download_type == 150)
+        check("a download keeps the selected edition", model.downloading and model._download.sku == 150)
         settle()
         check("the download error reaches the page", "Download failed" in model.message and not model.canUpload)
         model.pickStock(150, True)
@@ -5216,6 +5216,46 @@ def test_dock_image_change_already_shows_the_new_picture():
               first_colour == ["#ff0000", "#00ff00"], str(first_colour))
 
 
+def test_dock_refresh_preserves_only_unapplied_picture_edits():
+    from unittest.mock import patch
+    from PySide6.QtGui import QImage
+    from flydigi.mock.dock import FakeDock
+    from gui.worker import DeviceWorker
+
+    dock = FakeDock()
+    model, worker = models.DockModel(), DeviceWorker()
+    model.selectionChanged.connect(worker.select_dock)
+    model.refreshRequested.connect(worker.load_dock)
+    model.lightingRequested.connect(worker.write_dock_lighting)
+    worker.dock_state.connect(model.readFinished)
+    worker.dock_finished.connect(model.writeFinished)
+    worker.dock_failed.connect(model.failed)
+    with tempfile.TemporaryDirectory() as folder, patch("flydigi.registry.open_dock", return_value=dock):
+        model.setSelector("uid:" + dock.uid.hex())
+        model.modeIndex = models.MODE_NAMES.index("Picture")
+        image = QImage(10, 10, QImage.Format_RGB888)
+        path = os.path.join(folder, "picture.png")
+        image.fill(0xff0000)
+        image.save(path)
+        model.openImage(path)
+        model.apply()
+        check("the first picture arrived", dock.frames == [[(255, 0, 0)] * 162], model.error)
+        image.fill(0x00ff00)
+        image.save(path)
+        model.openImage(path)
+        dock.led.mode = 2
+        model.reload()
+        check("a Default read does not discard an edited picture at the same path",
+              model.canApplyImage and not model.isDefault and model.frameColours == ["#00ff00"] * 162)
+        model.apply()
+        check("the second picture arrived as Custom",
+              dock.led.mode == 3 and dock.frames == [[(0, 255, 0)] * 162], model.error)
+        dock.led.mode = 2
+        model.reload()
+        check("a fresh header replaces an already submitted picture",
+              model.isDefault and not model.canApplyImage)
+
+
 def test_dock_desktop_and_cli_send_the_same_complete_transfer():
     from io import StringIO
     from unittest.mock import patch
@@ -5257,13 +5297,153 @@ def test_dock_desktop_and_cli_send_the_same_complete_transfer():
               model.lightingDirty and model.brightness == 33 and "unconfirmed" in model.error)
 
     context = Context(stdout=StringIO(), stderr=StringIO())
-    with patch.object(registry, "open_verified_legacy", return_value=(cli, {"uid": cli.uid.hex()})):
+    selected = {"uid": cli.uid.hex(), "device_type": cli.device_type}
+    with patch.object(registry, "open_verified_legacy", return_value=(cli, selected)):
         light = charger.main(["light", "wave-gradient", "--colour", "fb0953", "--colour", "a17817",
                               "--brightness", "88", "--direction", "down"], context)
         switch = charger.main(["lighting-sync", "off"], context)
     check("CLI and desktop agree on the uploaded bytes and switch state",
           light == switch == 0 and cli.led_blob and desktop.led_blob == cli.led_blob
           and desktop.settings == cli.settings, context.stderr.getvalue())
+
+
+def test_dock_stock_review_belongs_to_the_selected_edition():
+    from pathlib import Path
+    from unittest.mock import patch
+    from flydigi import dock_stock
+    from gui.models import stock
+    from tests.cd2_fixture import mapping, stub_fetch
+
+    model = models.DockModel()
+    uploads = []
+    model.lightingRequested.connect(lambda request, wanted: uploads.append((request, wanted)))
+
+    def select(edition):
+        uid = f"{edition + 1:02x}" * 13
+        model.setSelector("uid:" + uid)
+        model.stateReceived(dict(uid=uid, info=dict(device_type=edition, usb_product=0x6001),
+                                 lighting=dict(mode=2, brightness=50, period=2)))
+
+    def settle():
+        check("CD2 file worker finished", model._pool.waitForDone(3000))
+        spin(10)
+        check("CD2 result delivered", not model.loadingStock)
+
+    standard, data, _ = mapping(0, brightness=100)
+    with tempfile.TemporaryDirectory() as folder, patch.object(dock_stock.games, "DATA_DIR", Path(folder)), \
+            patch.dict(dock_stock.MAPPINGS, {0: standard}), patch.object(stock, "ROOT", folder):
+        cached = dock_stock.path_for(0)
+        calls = stub_fetch(Path(folder), 0, data, cached, delay=20)
+        path = Path(folder, "local.dat")
+        path.write_bytes(data)
+        select(0)
+        check("zero is a real edition", model.stockEditions[0]["current"] and model.hasStockEdition)
+        model.apply()
+        check("a Default header alone cannot be applied", not uploads and not model.canApplyImage)
+        model.openImage(str(path))
+        model.apply()
+        check("Apply waits for verification", not uploads)
+        settle()
+        check("the file loads directly as LED frames", model.isDefault and model.canApplyImage
+              and model.sourceFrameCount == 0 and model.frameCount == 3
+              and model.frameColours == ["#000100"] + ["#000000"] * 161)
+        model.previewFrame = 1
+        check("an empty colour stays black", model.frameColours == ["#000000"] * 162)
+        model.apply()
+        request, review = uploads[-1]
+        model.intervalMs = 60
+        model.writeFinished(request, True, model.session.observed)
+        check("a late Apply keeps newer timing", review.restore_default and not model.isDefault
+              and model.lightingDirty and model.intervalMs == 60 and model.hasStock)
+        select(11)
+        check("selecting a different dock retires the preview", not model.hasStock and not model.hasImage
+              and not model.hasStockEdition and not any(row["current"] for row in model.stockEditions)
+              and "11" in model.model)
+        model.openImage(str(path))
+        settle()
+        model.apply()
+        request, review = uploads[-1]
+        check("an unlisted CD2 can use an explicit Custom choice",
+              not review.restore_default and review.target.device_type == 11 and review.lights.mode == 3)
+        model.writeFinished(request, False, None)
+        model.modeIndex = models.MODE_NAMES.index("Picture")
+        check("reselecting Picture preserves the foreign stock preview",
+              model.hasStock and model.canApplyImage and model.brightness == 100)
+        model.modeIndex = models.MODE_NAMES.index("Rainbow")
+        check("switching to an effect keeps brightness without keeping stock frames",
+              model.brightness == 100 and not model.hasImage and not model.hasStock and model.usesDirection)
+        path.write_bytes(data[:-1])
+        model.openImage(str(path))
+        settle()
+        model.apply()
+        check("a failed file leaves no previous artwork to apply",
+              len(uploads) == 2 and model.imageMessage and not model.canApplyImage)
+        model.pickStock(0, False)
+        settle()
+        check("a vanished cache entry never triggers a download", not calls.exists() and not model.canApplyImage)
+
+        # A stale fetch cannot block a different dock's local decoding.
+        model.pickStock(0, True)
+        for _ in range(300):
+            if calls.exists():
+                break
+            spin(10)
+        check("the confirmed download started for type zero", calls.exists() and model.loadingStock)
+        stopped = []
+        model._download._process.finished.connect(lambda *_: stopped.append(True))
+        model.setSelector("")
+        select(11)
+        path.write_bytes(data)
+        model.openImage(str(path))
+        settle()
+        for _ in range(100):
+            if stopped:
+                break
+            spin(10)
+        check("cancelling the old download frees the new selection",
+              model.hasStock and not model.isDefault and not cached.exists()
+              and stopped)
+        # Revoke the queued file result even after returning to the same UID.
+        model.openImage(str(path))
+        model.setSelector("")
+        select(11)
+        settle()
+        check("a late result cannot populate a reselected UID",
+              not model.hasStock and not model.hasImage and not model.imageMessage)
+        stub_fetch(Path(folder), 0, data, cached)
+        cached.write_bytes(data)
+        model.pickStock(0, False)
+        model.modeIndex = models.MODE_NAMES.index("Rainbow")
+        settle()
+        check("choosing an effect discards the queued mapping",
+              model.usesDirection and not model.hasStock and len(uploads) == 2)
+
+        def wait_for_recheck():
+            cached.unlink(missing_ok=True)
+            model.refreshStockCache()
+            previous = model.session.read
+            model.pickStock(0, True)
+            for _ in range(300):
+                if model.session.read is not previous or not model.loadingStock:
+                    break
+                spin(10)
+            model.apply()
+            check("a download waits for a new read before preview or Apply",
+                  model.session.read is not previous and model.session.read is not None and model.loadingStock and not model.hasImage
+                  and len(uploads) == 2)
+            return model.session.read
+
+        model.failed(wait_for_recheck(), "unplugged")
+        check("a failed dock recheck discards the download",
+              not model.loadingStock and not model.hasImage and model.imageMessage)
+        old_read = wait_for_recheck()
+        select(0)
+        model.readFinished(old_read, dict(uid="0c" * 13, info=dict(device_type=11, usb_product=0x6001),
+                                          lighting=dict(mode=2, brightness=50, period=2)))
+        model.apply()
+        check("a different dock cannot inherit a pending preview",
+              model.hasStockEdition and not model.loadingStock and not model.canApplyImage
+              and not model.hasStock and len(uploads) == 2)
 
 
 def test_dock_lost_switch_ack_triggers_one_read_without_replaying_the_write():
@@ -5351,7 +5531,7 @@ def test_dock_errors_never_disconnect_a_pad():
     with patch("flydigi.registry.open_dock", return_value=dock), \
          patch("flydigi.charger.set_switch") as setter:
         model.ledSync = True
-        check("a replaced dock cannot receive a queued write",
+        check("a failed initial read cannot authorize a write",
               not setter.called and not model.ledSync and "UID changed" in model.error)
 
     worker.dock_state.connect(model.readFinished)
@@ -5360,6 +5540,11 @@ def test_dock_errors_never_disconnect_a_pad():
     model.lightingRequested.connect(worker.write_dock_lighting)
     with patch("flydigi.registry.open_dock", return_value=dock):
         model.setSelector("uid:" + dock.uid.hex())
+        replacement = FakeDock(uid=bytes.fromhex("aa" * 13), path=dock.path)
+        with patch("flydigi.registry.open_dock", return_value=replacement):
+            model.ledSync = False
+            check("a replaced dock cannot receive a queued write",
+                  replacement.settings[18] and model.ledSync and "UID changed" in model.error)
         model.ledSync = False
         model.brightness = 71
         model.apply()
@@ -5454,7 +5639,9 @@ def main():
                  test_dock_image_change_already_shows_the_new_picture,
                  test_dock_lost_switch_ack_triggers_one_read_without_replaying_the_write,
                  test_dock_switch_coalesces_until_the_first_reply,
+                 test_dock_refresh_preserves_only_unapplied_picture_edits,
                  test_dock_desktop_and_cli_send_the_same_complete_transfer,
+                 test_dock_stock_review_belongs_to_the_selected_edition,
                  test_worker_reconnects_only_for_passive_reads,
                  test_settings_coalesce_and_only_the_matching_request_can_settle_an_edit,
                  test_fetch_ownership_lasts_until_thread_exit,

@@ -14,6 +14,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from flydigi import downloads, screen_stock as stock
+from flydigi.storage import files
 from flydigi.cli import screen
 from flydigi.cli.common import Context
 from flydigi.codecs import panel
@@ -117,7 +118,7 @@ class StockTests(unittest.TestCase):
             get.return_value = prefix
             self.assertEqual(stock.fetch(129).read_bytes(), self.data)
             stock.path_for(129).unlink()
-            with patch.object(stock.files, "write_atomic") as write:
+            with patch.object(files, "write_atomic") as write:
                 stock.IMAGES[129] = stock.StockImage(1, self.digest, 3)
                 with self.assertRaisesRegex(ValueError, "stock image"):
                     stock.fetch(129)

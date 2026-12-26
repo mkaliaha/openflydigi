@@ -545,6 +545,37 @@ class Fixture(QObject):
         files.write_atomic(screen_stock.path_for(150), data)
 
     @Slot()
+    def seedDockStock(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        from flydigi import dock_stock
+        from gui.models import stock
+        from flydigi.mock.dock import FakeDock
+        from tests.cd2_fixture import mapping, stub_fetch
+
+        root = self._stock.enter_context(tempfile.TemporaryDirectory())
+        asset, data, self._expected_dock = mapping(3)
+        standard, cached, _ = mapping(0)
+        self._stock.enter_context(patch.object(dock_stock.games, "DATA_DIR", Path(root)))
+        self._stock.enter_context(patch.dict(dock_stock.MAPPINGS, {0: standard, 3: asset}))
+        self._stock.enter_context(patch.object(stock, "ROOT", root))
+        self._downloads = stub_fetch(Path(root), 3, data, dock_stock.path_for(3))
+        files.write_atomic(dock_stock.path_for(0), cached)
+        self._dock = FakeDock(device_type=3)
+        self._dock.led.mode = 2
+        self._stock.enter_context(patch.object(registry, "open_dock", return_value=self._dock))
+        self._app.dock.setSelector("uid:" + self._dock.uid.hex())
+
+    @Slot(result=int)
+    def dockDownloads(self):
+        return self._downloads.stat().st_size if self._downloads.exists() else 0
+
+    @Slot(result=bool)
+    def dockRestored(self):
+        return self._dock.led_blob == self._expected_dock
+
+    @Slot()
     def clearStockImage(self):
         self._stock.close()
 

@@ -117,6 +117,15 @@ On Vader 7.2.2.8 and Apex 6 firmware 9.0.8.6, use `auto_advance=False` and
 advances the tasks automatically. Mock profiles use synthetic data.
 Use `tools/replay-vader5` for actual loader and button output checks.
 
+## CD2 stock lighting
+
+`python3 tests/test_dock_stock.py` uses synthetic mappings, a stub download
+and simulated docks. `tests/qml/tst_dock.qml` exercises confirmation, preview
+and Apply through the desktop worker. To also compare the eleven original
+web files, keep them outside the checkout with their [pinned filenames](../../flydigi/codecs/cd2_stock.py)
+and run `OFD_CD2_STOCK_DIR=/path/to/files python3 tests/test_dock_stock.py`.
+This optional comparison requires no network or connected device.
+
 ## Local firmware acceptance
 
 Run [the acceptance tool](../../tools/accept-firmware) on the candidate

@@ -337,19 +337,10 @@ GENERATORS = {
 def generate(config: LedConfig) -> LedConfig:
     """Fill `config.frames` for its mode. Returns the config.
 
-    `cd2.MODE_DEFAULT` is the one mode that cannot be computed: Space Station does
-    not generate it either, it reads the frames out of a `.dat` file its
-    installer ships under `Configs/Charger/cd2/default/`. Nothing in this
-    repository has that file and `tools/fetch-configs` does not fetch it, so
-    the mode is rejected rather than silently producing something else.
-
-    `cd2.MODE_CUSTOM` keeps whatever frames the caller supplied.
+    Default needs a verified CD2 mapping. Custom keeps the supplied frames.
     """
     if config.mode == cd2.MODE_DEFAULT:
-        raise LightingError(
-            "the 'default' mode's frames come from a file Space Station "
-            "installs, not from a calculation, and this repository does not "
-            "have it")
+        raise LightingError("the 'default' mode needs a verified Space Station mapping file")
     if config.mode == cd2.MODE_CUSTOM:
         return config
     generator = GENERATORS.get(config.mode)
@@ -401,24 +392,30 @@ def image_config(frames: Iterable[Frame], period: int = 1, brightness: int = 100
                      use_colour_count=0)
 
 
-def prepare(request: DockLights) -> bytes:
-    """Build a complete, validated LED transfer from a preset or sampled frames."""
-    effect = cd2.EFFECT_BY_MODE.get(request.mode)
-    if type(request.mode) is not int or effect is None:
-        raise LightingError("Unknown or unavailable dock effect")
+def validate_fields(request: DockLights) -> None:
+    """Check common fields before the low-level serializer masks them to bytes."""
     if type(request.brightness) is not int or not cd2.BRIGHTNESS_MIN <= request.brightness <= cd2.BRIGHTNESS_MAX:
         raise LightingError("Expected dock brightness 1..100")
     if type(request.period) is not int or not 1 <= request.period <= 255:
         raise LightingError("Expected a non-zero dock interval byte")
-    if type(request.direction) is not int or request.direction not in (
-            cd2.DIRECTIONS.values() if effect.directional else (cd2.DIR_NONE,)):
-        raise LightingError(f"Invalid direction for {effect.name}")
+    if type(request.direction) is not int or not 0 <= request.direction <= 255:
+        raise LightingError("Expected a dock direction byte")
     if not isinstance(request.colours, tuple) or not isinstance(request.frames, bytes):
         raise LightingError("Dock palette and frames must be immutable")
     for colour in request.colours:
         if (not isinstance(colour, tuple) or len(colour) != 3
                 or any(type(c) is not int or not 0 <= c <= 255 for c in colour)):
             raise LightingError("Expected RGB bytes in the dock palette")
+
+
+def prepare(request: DockLights) -> bytes:
+    """Build a complete, validated LED transfer from a preset or sampled frames."""
+    effect = cd2.EFFECT_BY_MODE.get(request.mode)
+    if type(request.mode) is not int or effect is None:
+        raise LightingError("Unknown or unavailable dock effect")
+    validate_fields(request)
+    if request.direction not in (cd2.DIRECTIONS.values() if effect.directional else (cd2.DIR_NONE,)):
+        raise LightingError(f"Invalid direction for {effect.name}")
     if request.mode == cd2.MODE_CUSTOM:
         count = len(request.frames) // (3 * cd2.LED_COUNT)
         if not 1 <= count <= cd2.SAFE_FRAMES or request.colours:

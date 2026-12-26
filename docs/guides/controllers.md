@@ -564,11 +564,11 @@ tools/flydigi-charger list
 
 With several docks connected, run `tools/flydigi-charger list` and select
 one with `tools/flydigi-charger --device uid:YOUR_UID show`. Use the same
-selector when changing lighting or a switch.
+selector when changing lighting or a switch. Writes require a unique target.
 
 Each effect uploads a complete animation. Leave the dock connected until
 the transfer finishes. The app and CLI read back the lighting header and
-check the selected dock's UID. The dock cannot return the stored frames.
+check the selected dock's UID and edition. The dock cannot return the stored frames.
 If a transfer stops partway through, select the dock again and upload the
 whole effect to replace any partial animation.
 
@@ -586,3 +586,45 @@ After you turn off **Sleep while docked**, an **Apex 6 Pro** may return
 to its own lighting effect. Toggle **Power display** off and back on for
 the charging animation, or **Lighting sync** for other effects. The tested
 Apex 5 resumed syncing automatically.
+
+### Restore CD2 stock lighting
+
+**Applying an animation overwrites the dock's only set of frames.** You cannot
+back them up. The four switches keep their settings.
+
+1. Open **Dock → Lighting → Pick stock animation…**. The first entry marked
+   **This dock** matches the dock's DeviceType, including 0 for the standard dock.
+   A dock with an unlisted type has no matching entry. Every choice on it is Custom.
+2. Select a cached entry or confirm **Download from Flydigi** for the listed
+   file size. For a local Space Station mapping, choose **Picture** in the
+   effect list and open the `.dat` with **Choose picture…**. Both paths check
+   the file's size and SHA-256. A name alone cannot identify the artwork.
+3. Review the 162-LED preview, edition, brightness and frame time. An unchanged
+   match shows **Default**. Picking another edition or changing the frame time
+   shows **Custom**. Setting the original frame time again restores Default
+   eligibility for a matching file.
+4. Select **Apply lighting** to write. A Default header on its own cannot
+   supply a preview or enable Apply. If the write fails, check the selected
+   dock and deliberately send a complete animation again.
+
+For the CLI, use the type from `list`. This example is for the standard dock.
+Replace `YOUR_UID` with the dock UID. Only the last command changes lighting.
+
+~~~bash
+tools/flydigi-charger list
+file=$(tools/flydigi-charger fetch-stock 0)
+tools/flydigi-charger check "$file"
+tools/flydigi-charger --device uid:YOUR_UID send "$file" --restore-default
+~~~
+
+`fetch-stock` accepts types 0 through 10 and prints the verified path. It
+reuses files under `$XDG_DATA_HOME/openflydigi/dock/cd2/` (normally
+`~/.local/share/openflydigi/dock/cd2/`). Only a download needs curl.
+`check` verifies the original file and decoded Default payload offline.
+Neither command opens a dock. `send --restore-default` refuses a mismatch.
+Omit `--restore-default` to explicitly send the file as Custom, even for
+the same edition. Neither send variant downloads anything.
+
+[Stock files and transfer details](../research/devices.md#cd2-stock-mappings)
+describe the Space Station references. Physical playback and persistence
+of these restores still need verification.

@@ -1099,12 +1099,12 @@ reply     [0] 0x5A   [1] 0xA5   [2] cmd  [3] len  [4..] payload
 the two data-pack commands use 64.
 
 The reply position was checked against the five reads below and predicted the byte the dock sent in
-each. The command-97 ack is the one exception seen, placing it at `[3 + len]`. Flydigi validate no
-reply checksum anywhere — `.Crc(` appears only on outgoing buffers, and nothing in `Flydigi.Basic`
+each. The command-97 ack is the one exception seen, placing it at `[3 + len]`. The Windows SDK
+does not validate reply checksums. `.Crc(` appears only on outgoing buffers, and nothing in `Flydigi.Basic`
 or `Flydigi.Hid` sums received bytes. What matches a reply to its command is `IsAck`, overridden
-fourteen times as `data[2] == CommandId()` and called from `HidCommunicationProtocol:71`;
-`ParseAckData` does no matching, it only parses fields. So a caller should match on the command
-byte and confirm writes by reading back.
+fourteen times as `data[2] == CommandId()` and called from `HidCommunicationProtocol:71`.
+Web Space Station accepts either checksum position. OpenFlydigi checks both
+positions for lighting acknowledgements and reads back the resulting header.
 
 Measured: a **short output report is accepted**. 32-, 64- and 65-byte writes of the same heartbeat
 drew identical replies.
@@ -1145,9 +1145,13 @@ read    mode, brightness, period, direction, colourCount, palette…
 `97` starts it — payload `0x0A, startIdx>>8, startIdx, nPkts>>8, nPkts`, `len` 7 — and `98` carries
 the data in 50-byte packs: `len = packLen + 7`, then `nPkts>>8, nPkts, idx>>8, idx, packLen`, data
 from `[10]`, checksum at `[packLen + 10]`. The final pack is sent short, not padded. Every pack
-waits for its own ack; there is no inter-packet delay anywhere in Flydigi's stack.
+waits for its own acknowledgement. Command 97 expects a zero status.
+For an indexed command 98 reply, Web Space Station
+checks the two-byte packet count and index (both big-endian) and a zero status.
+The writer checks these fields and also accepts a short zero status. Physical
+reply formats across editions remain unverified.
 
-Flydigi advertise `len // 50 + 1` packs while sending `ceil(len / 50)`. The two differ exactly when
+The Windows SDK advertises `len // 50 + 1` packs while sending `ceil(len / 50)`. The two differ exactly when
 the blob divides by 50, and there they promise the dock a pack that never arrives — a 4-frame custom
 animation is 1950 bytes, 39 packs against an advertised 40. `flydigi/charger.py` sends the true
 count.
@@ -1171,8 +1175,9 @@ rainbow), 24,309 with one colour (pulse) and 24,312 with two (wave-gradient, dia
 packets in every case, about five seconds.
 
 The eight computable effects, their frame counts and the lattice the two geometric ones use are in
-[docs/research/devices.md](docs/research/devices.md). `Default` is not computable by
-anyone: Space Station uploads a file its installer ships.
+[docs/research/devices.md](docs/research/devices.md). [Default (mode 2)](docs/research/devices.md#cd2-stock-mappings)
+uses the verified mapping for the dock's own edition. Choosing another edition
+uses Custom (mode 3) with the same RGB frames, zero direction and no palette.
 
 ---
 

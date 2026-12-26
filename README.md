@@ -34,7 +34,7 @@ channels through its linear grip motors.
 | [Flydigi Apex 6](docs/guides/apex6.md) | Experimental, software-tested | Shares the Pro's configuration tools. xHaptics sends waveforms to the triggers. The base model's triggers and ordinary rotary grip rumble still need [physical testing](PROGRESS.md#apex-6-game-audio-synthesis). |
 | [Flydigi Vader 5 Pro](docs/guides/controllers.md#vader-5-pro) | Experimental, legacy 7.1.x.x | Receiver reads verified on 7.1.4.4. To include separate macro recordings, use the desktop or [`flydigi-mapping backup --packed`](docs/reference/commands.md#legacy-profiles). |
 | [Flydigi Vader 5 Pro](docs/reference/vader5-cli.md) | Experimental, GPA6 7.2.2.8 | Four slots, editing, portable profiles and recovery tested in [firmware emulation](docs/research/vader5.md). See the wireless warning below. |
-| [Flydigi CD2 charging dock](docs/guides/controllers.md#cd2-charging-dock) | Hardware-tested | Configure dock settings and eight lighting effects, or sample images and GIFs onto 162 LEDs. Nickname writes are unverified. |
+| [Flydigi CD2 charging dock](docs/guides/controllers.md#cd2-charging-dock) | Standard dock hardware-tested | Configure four switches and eight effects, sample pictures and GIFs onto 162 LEDs, or [restore stock lighting](docs/guides/controllers.md#restore-cd2-stock-lighting). Stock uploads have offline coverage only. Nickname writes are unverified. |
 
 > [!WARNING]
 > **Vader 5 Pro on GPA6 7.2.2.8** can have unstable 2.4 GHz input with
@@ -163,6 +163,8 @@ of the factory profile data. The following paths are local and ignored:
   normally go to `$XDG_DATA_HOME/openflydigi/` (default `~/.local/share/openflydigi/`).
 - [Stock screen animations](docs/guides/screen.md#restore-the-apex-5-stock-animation)
   downloaded from Flydigi on request go to `$XDG_DATA_HOME/openflydigi/screen/`.
+- [Stock CD2 lighting](docs/guides/controllers.md#restore-cd2-stock-lighting)
+  downloads go to `$XDG_DATA_HOME/openflydigi/dock/cd2/` on request.
 - `mods/` for optional mod archives downloaded into the checkout.
 - `decompiled/`, `bundle/`, `asar/`, `bin/SpaceStationService.exe`,
   `installer-listing.txt`, and `work/`, produced during local protocol research.
@@ -182,7 +184,7 @@ vary by jurisdiction; check what applies where you are.
 
 To download game catalogs, presets or configs from Flydigi, use the desktop
 download controls or `tools/fetch-configs`. All online downloads, including
-stock screen animations, use the host's `curl` command. Cached files and
+stock screen and dock animations, use the host's `curl` command. Cached files and
 local imports work offline without curl.
 
 The software is provided as-is, without warranty. Writing configuration or

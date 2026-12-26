@@ -23,9 +23,9 @@ Replies carry no report-id byte, so they start at the magic:
 `[2 + length]`, over `[2, 2 + length)`. Verified against every read this module
 makes: heartbeat, uid, nickname, LED config, and the unsolicited status report.
 The command-97 ack is the one exception seen, putting it at `[3 + length]`.
-Flydigi never check a reply checksum anywhere -- `ParseAckData` matches on the
-command byte alone -- so neither does this module, and a write is confirmed by
-reading it back.
+The Windows SDK matches the command byte. For lighting writes we also
+check each acknowledgement against the Web Space Station framing rules
+and confirm the header by reading it back.
 
 **162 LEDs in a wedge**, 16 rows of 14, 15, 16, 15, 14, 13 ... down to 3.
 
@@ -152,8 +152,7 @@ class Dock(device.Controller):
 def reply_for(data, cmd_id):
     """True when `data` is this dock answering `cmd_id`.
 
-    Flydigi's test exactly: the magic, then the command byte. Nothing checks a
-    reply's checksum, and neither does this -- see the module docstring.
+    Match the magic and command byte. Lighting writes check the body separately.
     """
     return (len(data) > 3 and data[0] == device.MAGIC1
             and data[1] == device.MAGIC2 and data[2] == cmd_id)
@@ -341,6 +340,24 @@ def read_led_config(dock, wait=0.5):
                               use_colour_count=count)
 
 
+def _acknowledges_led(reply, command, head=None):
+    """Check status and, when present, the packet count and index.
+
+    Web Space Station accepts two checksum positions. Command 97 has
+    actually been seen using the later one. Keep support for short zero
+    status replies until command 98 is captured across firmware versions.
+    """
+    if not reply_for(reply, command):
+        return False
+    for end in (2 + reply[3], 3 + reply[3]):
+        if end >= len(reply) or reply[end] != sum(reply[2:end]) & 0xFF:
+            continue
+        payload = reply[4:end]
+        if payload == b"\x00" or (head is not None and payload == head[:4] + b"\x00"):
+            return True
+    return False
+
+
 def write_led_config(dock, blob, wait=1.0, progress=None, *, before_start=None):
     """Upload a whole LED config: one start packet, then the data in packs.
 
@@ -359,7 +376,7 @@ def write_led_config(dock, blob, wait=1.0, progress=None, *, before_start=None):
     by a config write, so a short write shows as corruption rather than as
     nothing happening.
 
-    One deliberate divergence from Flydigi. They advertise
+    One deliberate divergence from the Windows SDK. They advertise
     `len(blob) // 50 + 1` packs while sending `ceil(len(blob) / 50)`, which
     agree except when the blob divides by 50 exactly -- and there they promise
     the dock one more pack than they send. This sends the true count. Their
@@ -376,20 +393,22 @@ def write_led_config(dock, blob, wait=1.0, progress=None, *, before_start=None):
         start = bytes((10, 0, 0, (total >> 8) & 0xFF, total & 0xFF))
         if before_start is not None:
             before_start()
-        if not any(reply_for(r, CMD_WRITE_LED_START)
+        if not any(_acknowledges_led(r, CMD_WRITE_LED_START)
                    for r in dock.command(CMD_WRITE_LED_START, start, wait=wait)):
             raise ProtocolError("the dock did not acknowledge the LED write")
 
         for index, pack in enumerate(packs):
             head = bytes(((total >> 8) & 0xFF, total & 0xFF,
                           (index >> 8) & 0xFF, index & 0xFF, len(pack)))
-            replies = dock.command(CMD_WRITE_LED_PACK, head + pack,
-                                   wait=wait, size=PACK_PACKET_LEN)
-            if not any(reply_for(r, CMD_WRITE_LED_PACK) for r in replies):
+            try:
+                replies = dock.command(CMD_WRITE_LED_PACK, head + pack,
+                                       wait=wait, size=PACK_PACKET_LEN)
+                if not any(_acknowledges_led(r, CMD_WRITE_LED_PACK, head) for r in replies):
+                    raise ProtocolError("missing or mismatched acknowledgement")
+            except (OSError, ProtocolError) as exc:
                 raise ProtocolError(
-                    f"the dock stopped acknowledging at pack {index} of "
-                    f"{total} -- its frame memory now holds a partial "
-                    f"animation, so write a whole config before trusting it")
+                    f"Failed at pack {index} of {total} ({exc}). The dock may hold a partial "
+                    "animation. Reconnect and upload the whole animation again.") from exc
             if progress is not None:
                 progress((index + 1) / total)
     return total

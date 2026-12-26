@@ -4,16 +4,12 @@
 
 """Panel editing and upload presentation for both Apex families."""
 
-import os
-import sys
-
-from PySide6.QtCore import Property, QObject, QProcess, QUrl, Signal, Slot
+from PySide6.QtCore import Property, QObject, QUrl, Signal, Slot
 from PySide6.QtQml import QmlElement
 
 from flydigi import screen_stock
 from flydigi.codecs import panel
 from flydigi.domain.models import SKU_NAMES
-from flydigi.host.environment import ROOT
 from flydigi.storage.files import read
 from flydigi.application.screens import (APEX6_STOCK_MS as FACTORY_PREVIEW_MS,
                                          LEGACY_MAX_FRAMES as MAX_FRAMES,
@@ -21,6 +17,7 @@ from flydigi.application.screens import (APEX6_STOCK_MS as FACTORY_PREVIEW_MS,
                                          editor_interval, panel_status)
 
 from .imaging import FIT_FILL, ZOOM_MAX, ZOOM_MIN, decode_image
+from .stock import StockDownload, edition_rows
 from .screen_encoding import Encoded, ScreenEncoder
 from .screen_draft import DEFAULT_INTERVAL_MS, STAGE_HEIGHT, STAGE_WIDTH, ScreenDraft
 
@@ -45,8 +42,9 @@ class ScreenModel(QObject):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._has_panel = False
-        self._device_type = self._download_type = None
-        self._download = None
+        self._device_type = None
+        self._download = StockDownload("flydigi-screen", self)
+        self._download.finished.connect(self._download_finished)
         self._cached = {}
         self.draft = ScreenDraft()
         self.destroyed.connect(self.draft.close)
@@ -134,7 +132,7 @@ class ScreenModel(QObject):
 
     @Property(bool, notify=changed)
     def downloading(self):
-        return self._download is not None
+        return self._download.sku is not None
 
     @Slot()
     def refreshStockCache(self):
@@ -146,11 +144,8 @@ class ScreenModel(QObject):
 
     @Property(list, notify=stockEditionsChanged)
     def stockEditions(self):
-        return [
-            dict(sku=sku, name=SKU_NAMES[sku], current=sku == self._device_type,
-                 downloaded=sku in self._cached, size=f"{image.download_size / (1 << 20):.1f} MiB")
-            for sku, image in sorted(screen_stock.IMAGES.items(), key=lambda item: item[0] != self._device_type)
-        ]
+        sizes = {sku: image.download_size for sku, image in screen_stock.IMAGES.items()}
+        return edition_rows(self._device_type, self._cached, SKU_NAMES, sizes, "MiB")
 
     @Slot(int, bool)
     def pickStock(self, sku, allow_download):
@@ -162,44 +157,21 @@ class ScreenModel(QObject):
                 self.refreshStockCache()
             return
         self.clear()
-        process = QProcess(self)
-        self._download = process
-        self._download_type = sku
-        process.finished.connect(self._download_finished)
-        process.errorOccurred.connect(self._download_error)
-        process.start(sys.executable, [os.path.join(ROOT, "tools", "flydigi-screen"),
-                                       "fetch-stock", str(sku)])
+        self._download.start(sku)
         self._notify()
 
-    def _download_error(self, error):
-        if error == QProcess.FailedToStart:
-            self._download_finished(1, QProcess.CrashExit)
-
-    def _download_finished(self, code, status):
-        process = self.sender()
-        process.deleteLater()
-        if process is not self._download:
-            return
-        self._download = None
-        if code or status != QProcess.NormalExit:
-            error = bytes(process.readAllStandardError()).decode(errors="replace").strip()
-            self._file_error("Stock download failed. " + (error.splitlines()[-1] if error else process.errorString()))
+    def _download_finished(self, sku, error):
+        if error:
+            self._file_error(error)
             return
         self.refreshStockCache()
-        self._open_stock(self._download_type)
+        self._open_stock(sku)
 
     def _open_stock(self, sku):
         path = self._cached.get(sku)
         if path is None:
             return self._file_error("Stock image is missing or failed SHA-256 verification.")
         return self._open_binary(str(path), downloaded_for=sku)
-
-    def _cancel_download(self, *, wait=False):
-        process, self._download = self._download, None
-        if process is not None:
-            process.kill()
-            if wait:
-                process.waitForFinished(1000)
 
     def _open_binary(self, path, *, downloaded_for=None):
         spec = self.draft.panel
@@ -228,7 +200,7 @@ class ScreenModel(QObject):
         self._notify()
 
     def wait(self, msecs=5000):
-        self._cancel_download(wait=True)
+        self._download.cancel(wait=True)
         self.encoder.wait(msecs)
 
     @Property(bool, notify=changed)
@@ -244,7 +216,7 @@ class ScreenModel(QObject):
 
     @Slot()
     def clear(self):
-        self._cancel_download()
+        self._download.cancel()
         self.encoder.discard()
         self.draft.replace()
         self._message = ""
@@ -583,9 +555,9 @@ class ScreenModel(QObject):
 
     def clearStatus(self):
         """Discard the previous pad's read-back, retaining the prepared image."""
-        self._cancel_download()
+        self._download.cancel()
         self._connection = ""
-        self._device_type = self._download_type = None
+        self._device_type = None
         self.stockEditionsChanged.emit()
         self._has_panel = False
         self._always_on = self._status_bar = self._supported = self._loaded = False
@@ -602,7 +574,7 @@ class ScreenModel(QObject):
         if (connection, spec, reported, device_type) != (
                 self._connection, self.draft.panel, self._has_panel, self._device_type):
             if self._device_type != device_type:
-                self._cancel_download()
+                self._download.cancel()
                 self._device_type = device_type
                 self.stockEditionsChanged.emit()
             self._has_panel = reported

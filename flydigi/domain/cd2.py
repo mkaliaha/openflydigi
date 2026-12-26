@@ -52,6 +52,7 @@ ROW_LENGTHS = (14, 15, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3)
 MAX_FRAMES = 255   # Wire limit, one byte.
 SAFE_FRAMES = 200  # Largest animation offered by Space Station.
 PACK_BYTES = 50
+PERIOD_MS = 20
 BRIGHTNESS_MIN = 1
 BRIGHTNESS_MAX = 100
 
@@ -104,7 +105,7 @@ class Effect:
 
 # Display order follows Space Station. Solid has a wire ID but no default
 # palette there. With no supplied colour its generator uses #212225. The
-# default animation (2) requires a proprietary asset, so it is read-only.
+# default animation (2) requires a verified mapping, never a generator.
 EFFECTS = (
     Effect(MODE_CLOSE, "close", "Off", 3, 1),
     Effect(MODE_SOLID, "solid", "Solid", 1, 1, 1),

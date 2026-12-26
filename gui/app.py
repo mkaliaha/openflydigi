@@ -199,6 +199,7 @@ class App(QObject):
         self._profile.closeFiles()
         self._setup.wait()
         self.relays.shutdown()
+        self._dock.shutdown()
         self._screen.wait(None)
         self.catalog.shutdown()
         self._stop_queue()

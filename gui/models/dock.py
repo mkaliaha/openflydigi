@@ -20,25 +20,28 @@ and the result played back on the wedge before any of it goes to the dock.
 `flydigi/codecs/dock_picture.py` owns the sampler and the geometry; Qt does the decoding,
 because a zero-dependency backend has no business reading a GIF.
 
-One of Flydigi's ten modes is still missing, and stays missing: `default` needs
-a file their installer ships and this repository does not have.
+Stock mappings already contain 162 RGB triples per frame. Keep the reviewed
+bytes and destination together, outside the picture sampler and preset editor.
 """
-from dataclasses import replace
+from dataclasses import dataclass, replace
 import math
 import os
+from pathlib import Path
 
 from PySide6.QtCore import (Property, QAbstractListModel, QModelIndex, QObject,
-                            Qt, QUrl, Signal, Slot)
+                            Qt, QThreadPool, QUrl, Signal, Slot)
 from PySide6.QtQml import QmlElement
 
-from flydigi import charger
+from flydigi import charger, dock_stock
+from flydigi.application import dock as operations
 from flydigi.codecs import cd2 as lighting, dock_picture
 from flydigi.domain import cd2
-from flydigi.domain.dock import DockLights, DockSelection, DockSession
+from flydigi.domain.dock import DockLights, DockSelection, DockSession, DockTarget
 
 from .dock_image import (IMAGE_FIT_MODES, INTERVAL_MAX_MS, INTERVAL_MIN_MS, PERIOD_MS,
                          STAGE_HEIGHT, STAGE_WIDTH, DockImage, to_hex)
 from .imaging import ZOOM_MAX, ZOOM_MIN
+from .stock import StockDownload, edition_rows
 
 # See gui/models/device.py for what these two names do.
 QML_IMPORT_NAME = "OpenFlydigi"
@@ -152,6 +155,14 @@ class DockColoursModel(QAbstractListModel):
 INITIAL_LIGHTS = cd2.EFFECT_BY_MODE[cd2.MODE_PULSE].preset
 
 
+@dataclass(frozen=True, eq=False)
+class StockLoad:
+    target: DockTarget
+    path: Path
+    sku: int | None
+    download: bool
+
+
 @QmlElement
 class DockModel(QObject):
     """What the Dock page binds to, for whichever dock is selected."""
@@ -182,6 +193,8 @@ class DockModel(QObject):
     switchRequested = Signal(object)
     lightingRequested = Signal(object, object)
     status = Signal(str)
+    stockEditionsChanged = Signal()
+    _stockLoaded = Signal(object, object, str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -194,7 +207,19 @@ class DockModel(QObject):
         self._dock_battery = -1
         self._progress = 0.0
         self._error = ""
+        self._stock = None
+        self._cached = {}
+        self._loading = None
+        self._awaiting_stock = None
+        self._download = StockDownload("flydigi-charger", self)
+        self._download.finished.connect(self._download_finished)
+        self._pool = QThreadPool(self)
+        self._pool.setMaxThreadCount(1)
+        pool = self._pool
+        self.destroyed.connect(lambda: pool.waitForDone())
+        self._stockLoaded.connect(self._stock_finished, Qt.QueuedConnection)
         self.picture = DockImage()
+        self._submitted_picture = self._confirmed_picture = None
         self.destroyed.connect(self.picture.close)
         self._swatches = DockColoursModel(self)
         # Everything below this line is derived state, and the four calls at the
@@ -261,6 +286,9 @@ class DockModel(QObject):
         self._source_size = (first.width(), first.height()) if first else (0, 0)
         self._frame_count = (self.picture.trim[1] - self.picture.trim[0] + 1
                              if self.picture.images else 0)
+        if self._stock is not None:
+            self._image_name = charger.name_for(self._stock.source.device_type)
+            self._frame_count = len(self._stock.source.lights.frames) // (3 * cd2.LED_COUNT)
         self._packets = self._count_packets()
         self._estimate = self._describe_upload()
         self.imageChanged.emit()
@@ -291,7 +319,14 @@ class DockModel(QObject):
         selector = str(selector or "")
         if selector == self.session.selector:
             return
+        self._reset_selection(selector)
+        self.reload()
+
+    def _reset_selection(self, selector):
+        self._discard_stock()
         self.session = DockSession(DockSelection(selector), INITIAL_LIGHTS)
+        self._submitted_picture = self._confirmed_picture = None
+        self.picture.clear()
         self.selectionChanged.emit(self.session.selection)
         self._present = False
         self._progress = 0.0
@@ -300,8 +335,8 @@ class DockModel(QObject):
         self._docked, self._dock_battery = None, -1
         self.busyChanged.emit()
         self._restated()
-        self._relit()
-        self.reload()
+        self._new_picture()
+        self.stockEditionsChanged.emit()
 
     @Property(str, notify=changed)
     def selector(self):
@@ -322,7 +357,12 @@ class DockModel(QObject):
         if request is not self.session.read:
             return
         self.session.read = None
-        self.stateReceived(state, request=request)
+        target = self.stateReceived(state, request=request)
+        if self._awaiting_stock is not None:
+            if target == self._awaiting_stock.target:
+                self._finish_stock(self._awaiting_stock, "")
+            else:
+                self._finish_stock(None, "The selected dock changed. Pick the animation again.")
 
     def stateReceived(self, state, *, request=None):
         """One whole read: heartbeat, uid, nickname and the LED header."""
@@ -330,22 +370,50 @@ class DockModel(QObject):
             # A reply for a dock that is no longer on screen. Dropped rather
             # than shown: the read was started before the picker moved.
             return
+        info = dict(state.get("info") or {})
+        uid = state.get("uid") or ""
+        target = None
+        if uid and self.session.selector == "uid:" + uid and "device_type" in info:
+            try:
+                target = DockTarget(uid, info["device_type"], info.get("usb_product"))
+            except ValueError:
+                pass  # Partial diagnostic states cannot authorize a stock upload.
+        if self.session.target is not None and target != self.session.target:
+            self._reset_selection(self.session.selector)
+        target_changed = target != self.session.target
+        self.session.target = target
         self._present = True
         if request is None or not request.recovering:
             self._error = ""
-        self._info = dict(state.get("info") or {})
+        self._info = info
         self.session.switches_read({key: bool(self._info.get(key)) for key in SWITCH_LABELS})
-        self._uid = state.get("uid") or ""
+        self._uid = uid
         self._nickname = state.get("nickname") or ""
         lighting = state.get("lighting") or {}
         if lighting:
             fallback = self.session.observed or INITIAL_LIGHTS
-            self.session.lighting_read(DockLights(
+            fresh = DockLights(
                 int(lighting.get("mode", fallback.mode)),
                 int(lighting.get("brightness", fallback.brightness)),
                 int(lighting.get("period", fallback.period)),
                 int(lighting.get("direction", fallback.direction)),
-                tuple(tuple(c) for c in lighting.get("colours", fallback.colours))))
+                tuple(tuple(c) for c in lighting.get("colours", fallback.colours)))
+            # Local pictures live outside the header draft. A switch recovery
+            # read must preserve edits even if the old header still matches.
+            picture = self.picture.edit_key
+            editing_picture = (self.session.draft.mode == cd2.MODE_CUSTOM and picture is not None
+                               and picture != self._confirmed_picture)
+            self.session.lighting_read(fresh, keep_draft=self.loadingStock or editing_picture)
+            # A refresh may replace a previously confirmed header. Never
+            # associate that new header with the old preview or file.
+            if self._stock is not None and not self.session.dirty and (
+                    self.session.draft != replace(self._stock.lights, frames=b"")):
+                self._stock = None
+                self.picture.clear()
+                self._new_picture()
+            elif self.isDefault and self.picture.images:
+                self.picture.clear()
+                self._new_picture()
         status = state.get("status")
         if status is None:
             self._docked, self._dock_battery = None, -1
@@ -354,12 +422,17 @@ class DockModel(QObject):
             self._dock_battery = int(status.get("battery", -1))
         self._restated()
         self._relit()
+        if target_changed:
+            self.stockEditionsChanged.emit()
+        return target
 
     @Slot(object, str)
     def failed(self, request, message):
         if self.session.current(request):
             if request is self.session.read:
                 self.session.read = None
+                if self._awaiting_stock is not None:
+                    self._finish_stock(None, "Could not verify the selected dock. Pick the animation again.")
             self._error = str(message or "")
             self._restated()
 
@@ -378,6 +451,9 @@ class DockModel(QObject):
     def writeFinished(self, request, ok, observed):
         if not self.session.finish_upload(request, ok, observed):
             return
+        if ok:
+            self._confirmed_picture = self._submitted_picture
+        self._submitted_picture = None
         self._progress = 0.0
         self.busyChanged.emit()
         if observed is not None:
@@ -519,6 +595,8 @@ class DockModel(QObject):
         mode = MODES[index][1]
         if mode == self.session.draft.mode:
             return
+        if self.hasStock or self.loadingStock or self.isDefault:
+            self.clearImage()
         preset = cd2.EFFECT_BY_MODE[mode].preset
         self.session.draft = replace(preset, brightness=self.session.draft.brightness,
                                      colours=preset.colours or self.session.draft.colours)
@@ -576,7 +654,11 @@ class DockModel(QObject):
         it, and a slider that silently did nothing would be worse than no
         slider.
         """
-        return self.session.draft.mode == cd2.MODE_CUSTOM
+        return self.session.draft.mode in (cd2.MODE_CUSTOM, cd2.MODE_DEFAULT)
+
+    @Property(bool, notify=lightingChanged)
+    def isDefault(self):
+        return self.session.draft.mode == cd2.MODE_DEFAULT
 
     @Property(int, notify=lightingChanged)
     def coloursUsed(self):
@@ -665,6 +747,109 @@ class DockModel(QObject):
     def progress(self):
         return self._progress
 
+    # -- CD2 mappings ------------------------------------------------------
+
+    @Slot()
+    def refreshStockCache(self):
+        cached = dock_stock.cached_files()
+        if cached != self._cached:
+            self._cached = cached
+            self.stockEditionsChanged.emit()
+
+    @Property(list, notify=stockEditionsChanged)
+    def stockEditions(self):
+        current = self.session.target.device_type if self.session.target else None
+        sizes = {sku: asset.size for sku, asset in dock_stock.MAPPINGS.items()}
+        return edition_rows(current, self._cached, charger.DOCK_TYPES, sizes, "KiB")
+
+    @Property(bool, notify=stockEditionsChanged)
+    def hasStockEdition(self):
+        return self.session.target is not None and self.session.target.device_type in dock_stock.MAPPINGS
+
+    @Property(bool, notify=imageChanged)
+    def loadingStock(self):
+        return self._loading is not None
+
+    @Property(bool, notify=imageChanged)
+    def hasStock(self):
+        return self._stock is not None
+
+    @Slot(int, bool)
+    def pickStock(self, sku, allow_download):
+        if sku in dock_stock.MAPPINGS:
+            self._load_stock(dock_stock.path_for(sku), sku=sku,
+                             download=allow_download and sku not in self._cached)
+
+    def _load_stock(self, path, *, sku=None, download=False):
+        target = self.session.target
+        if target is None or self.busy or self.loadingStock:
+            return False
+        self._discard_stock()
+        self.picture.clear()
+        self.session.draft = self._picture_preset()
+        token = self._loading = StockLoad(target, Path(path), sku, download)
+        self.picture.image_message = ("Downloading from Flydigi…" if download
+                                      else "Verifying stock animation…")
+        self._new_picture()
+        if token is self._loading:
+            if download:
+                self._download.start(sku)
+            else:
+                self._decode_stock(token)
+        return True
+
+    def _download_finished(self, sku, error):
+        token = self._loading
+        if token is None or token.sku != sku:
+            return
+        if error:
+            self._finish_stock(None, error)
+            return
+        self._decode_stock(token)
+
+    def _decode_stock(self, token):
+        completed = self._stockLoaded
+
+        def load():
+            try:
+                source = dock_stock.load(token.path, downloaded_for=token.sku)
+                review = operations.review_stock(source, token.target)
+            except Exception as exc:
+                completed.emit(token, None, str(exc) or type(exc).__name__)
+            else:
+                completed.emit(token, review, "")
+
+        self._pool.start(load)
+
+    @Slot(object, object, str)
+    def _stock_finished(self, token, review, error):
+        # Even a return to the same UID has revoked the original token.
+        if token is not self._loading:
+            return
+        if token.download and review is not None:
+            # Downloads can outlive a physical connection. Wait for a new
+            # verified read before enabling the preview on the original dock.
+            self._awaiting_stock = review
+            self.picture.image_message = "Checking the connected dock…"
+            self._repictured()
+            if token is self._loading:
+                self.reload()
+            return
+        self._finish_stock(review, error)
+
+    def _finish_stock(self, review, error):
+        self._loading = self._awaiting_stock = None
+        self.picture.image_message = error
+        if review is not None and review.target == self.session.target:
+            self._stage_stock(review)
+        self.refreshStockCache()
+        self._new_picture()
+
+    def _stage_stock(self, review):
+        self._stock = review
+        self.session.draft = review.lights
+        self.picture.interval = review.period * PERIOD_MS
+
     # -- a picture ---------------------------------------------------------
     #
     # The source image sits on a 640x320 stage with the 334x304 crop window cut
@@ -686,14 +871,34 @@ class DockModel(QObject):
         path = url.toLocalFile() if isinstance(url, QUrl) else str(url)
         if not path:
             return False
+        if path.lower().endswith(".dat"):
+            return self._load_stock(path)
+        self._discard_stock()
         loaded = self.picture.open(path)
         self._new_picture()
         return loaded
 
     @Slot()
     def clearImage(self):
+        self._discard_stock()
         self.picture.clear()
         self._new_picture()
+
+    def _picture_preset(self):
+        return replace(cd2.EFFECT_BY_MODE[cd2.MODE_CUSTOM].preset, brightness=self.brightness)
+
+    def _discard_stock(self):
+        if self._stock is not None or self.isDefault:
+            self.session.draft = self._picture_preset()
+        self._stock = self._loading = self._awaiting_stock = None
+        self._download.cancel()
+        self._pool.clear()
+
+    def shutdown(self):
+        self._loading = self._awaiting_stock = None
+        self._download.cancel(wait=True)
+        self._pool.clear()
+        self._pool.waitForDone()
 
     def _new_picture(self):
         self._repictured()
@@ -705,7 +910,7 @@ class DockModel(QObject):
 
     @Property(bool, notify=imageChanged)
     def hasImage(self):
-        return bool(self.picture.images)
+        return self.hasStock or bool(self.picture.images)
 
     @Property(str, notify=imageChanged)
     def imageName(self):
@@ -904,7 +1109,13 @@ class DockModel(QObject):
     def intervalMs(self, value):
         value = max(INTERVAL_MIN_MS, min(INTERVAL_MAX_MS, int(value)))
         if value != self.picture.interval:
-            self.picture.interval = value
+            if self._stock is not None:
+                period = lighting.js_round(value / PERIOD_MS)
+                self._stage_stock(operations.review_stock(
+                    self._stock.source, self._stock.target, period=period))
+                self._relit()
+            else:
+                self.picture.interval = value
             self._repictured()
 
     @Property(int, constant=True)
@@ -947,6 +1158,8 @@ class DockModel(QObject):
         the frames it walks are the same handful over and over. Handed out by
         reference, and read-only in the same way the samples are.
         """
+        if self._stock is not None:
+            return self.picture.stock_colours(self._stock.source.lights.frames)
         return self.picture.colours()
 
     @Property(list, constant=True)
@@ -983,7 +1196,8 @@ class DockModel(QObject):
         """Packets, counted the way `charger.write_led_config` counts them."""
         if not self._frame_count:
             return 0
-        blob = 6 + self._frame_count * cd2.LED_COUNT * 3
+        palette = len(self._stock.lights.colours) if self._stock else 0
+        blob = 6 + 3 * palette + self._frame_count * cd2.LED_COUNT * 3
         return math.ceil(blob / cd2.PACK_BYTES)
 
     @Property(str, notify=imageChanged)
@@ -1010,7 +1224,7 @@ class DockModel(QObject):
 
     @Property(bool, notify=imageChanged)
     def canApplyImage(self):
-        return bool(self.picture.images) and self._frame_count > 0
+        return self.hasImage and self._frame_count > 0
 
     @Slot()
     def apply(self):
@@ -1027,10 +1241,16 @@ class DockModel(QObject):
         value Qt cannot marshal makes a cross-thread call vanish with no error
         at all.
         """
-        if self.busy or not self.session.selector:
+        if self.busy or self.loadingStock or not self.session.selector:
             return
         draft = self.session.draft
-        if draft.mode == cd2.MODE_CUSTOM:
+        if self._stock is not None:
+            if self._stock.target != self.session.target:
+                return
+            wanted = self._stock
+        elif draft.mode == cd2.MODE_DEFAULT:
+            return  # Command 20 alone has no frames.
+        elif draft.mode == cd2.MODE_CUSTOM:
             if not self.canApplyImage:
                 return
             period = (1 if self.frameCount == 1
@@ -1039,7 +1259,10 @@ class DockModel(QObject):
         else:
             wanted = replace(draft, colours=draft.colours[:self.coloursUsed])
         request = self.session.start_upload()
+        self._submitted_picture = self.picture.edit_key if draft.mode == cd2.MODE_CUSTOM else None
         self._progress = 0.0
+        self._error = ""
+        self._restated()
         self.busyChanged.emit()
         if request is self.session.upload:
             self.lightingRequested.emit(request, wanted)

@@ -64,7 +64,7 @@ FormCard.AbstractFormDelegate {
             objectName: "dockApplyButton"
             text: "Apply lighting"
             icon.name: "dialog-ok-apply"
-            enabled: !App.dock.busy
+            enabled: !App.dock.busy && !App.dock.loadingStock
                      && (!App.dock.isPicture || App.dock.canApplyImage)
             onClicked: App.dock.apply()
         }
