@@ -305,22 +305,23 @@ their previous effect. A stop and reapplication between ticks can merge.
 
 **Independent presets.** The relay disables trigger streaming at setup.
 It sends a [runtime command](../protocol/waveforms.md#independent-trigger-presets)
-only when a side’s translated preset changes or needs a retry. The controller
+only when a side’s translated preset changes. The controller
 handles activation and release locally. A single preset has one threshold
 and strength, so it cannot reproduce gaps between zones or a changing envelope.
 The relay sets a minimum threshold of 32/255 to leave room for release hysteresis.
 
 The relay sends at most one preset change per 8 ms output tick. When both
-sides need an update, the skipped side gets the next eligible exchange if
+sides need an update, the skipped side gets the next eligible tick if
 still due, using its latest preset. On a fresh tie a one-shot goes before
 a loop because the controller must see a crossing after arming. Otherwise
-LT goes first. The relay waits up to 16 ms for the reply, then allows 8 ms
-before the next exchange. This wait can also delay grip output.
-A missing reply schedules one retry after 125 ms.
-A newer request on that side supersedes the retry. A second timeout or
-explicit refusal of a preset is logged as unconfirmed. A failed clear is
-retried once, then the relay attempts cleanup and reopens the feedback session
-if the retry fails. Acknowledgements carry no side or effect identifier.
+LT goes first. After each write the relay allows at least 8 ms before the
+next preset change.
+
+The relay writes each arm, update or clear once without waiting for a reply.
+The [wireless receiver can suppress identical success replies](../research/apex6.md#command-timing-and-live-results)
+even when the two commands target different sides. The input thread switches
+that side to raw travel after the arm write and back to evdev after the clear
+write. A failed HID write still triggers session cleanup and reconnection.
 
 For each armed side the relay uses bytes 15 and 16 (LT and RT) of a valid
 unwrapped `0xef` report while bit `0x08` of byte 30 is clear and the sample
