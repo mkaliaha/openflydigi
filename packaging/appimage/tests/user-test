@@ -51,7 +51,7 @@ for command in flydigi-ds5 flydigi-ds5-usbip; do
     wait "$proxy"
     grep -F 'virtual DualSense attached on vhci port' relay.log
     grep -F 'no controller matching' relay.log
-    grep -E "^$selector .*controller-pid=[0-9]+$" <<< "$sessions"
+    grep -E "^$selector .*controller-pid=[1-9][0-9]* triggers=Flydigi Space Station$" <<< "$sessions"
 done
 # Everything below must work between image launches.
 helper="$HOME/.local/lib/openflydigi/current"
