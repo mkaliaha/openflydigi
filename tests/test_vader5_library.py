@@ -122,7 +122,7 @@ class LibraryTests(unittest.TestCase):
     def test_identity_gates_and_nonrestorable_records(self):
         profile = self.library.get(self.library.add(self.source))
         for key, value in (("firmware", [0x7228, 1, 0, 0, 0, 0, 0]), ("format_versions", [25, 110, 10]),
-                           ("mock", False), ("features_raw", 0xf7), ("device_type", 144)):
+                           ("mock", False), ("features_raw", 0xf7), ("device_type", 151)):
             changed = profile.copy()
             changed.source[key] = value
             with self.subTest(key=key), self.assertRaises(ValueError):

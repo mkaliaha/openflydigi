@@ -110,9 +110,10 @@ tools/flydigi-apex6 --device uid:YOUR_UUID library restore ENTRY_ID --from-slot 
 tools/flydigi-apex6 library remove ENTRY_ID
 ~~~
 
-A portable profile can move between all Apex 6 editions (149, 150, 152
-and 153). The IMU, lighting and trigger capabilities must match. When
-grip technology differs, the destination keeps its own grip motor records.
+A portable profile can move between any Apex 6 and Apex 6 Pro editions,
+including ones without a catalog name. The IMU, lighting and trigger
+capabilities must match. When grip technology differs, the destination
+keeps its own grip motor records.
 Formats must match, with one verified forward migration from `22/19/10`
 to `25/110/10`. The tool rejects diagnostic snapshots, legacy binary
 backups and vendor browser exports.

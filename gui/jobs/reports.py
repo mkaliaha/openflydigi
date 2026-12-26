@@ -361,7 +361,7 @@ class DockState:
             "uid": state.uid,
             "nickname": state.nickname,
             "info": dict(state.switches, device_type=state.device_type, firmware=state.firmware,
-                         chip_type=state.chip_type),
+                         chip_type=state.chip_type, usb_product=state.usb_product),
             "lighting": dict(mode=lights.mode, period=lights.period, direction=lights.direction,
                              brightness=lights.brightness, colours=lights.colours),
             "status": None if state.docked is None else dict(docked=state.docked, battery=state.battery),

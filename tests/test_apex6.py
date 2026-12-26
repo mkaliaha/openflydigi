@@ -27,6 +27,7 @@ from flydigi.cli.common import Context
 from tests.apex6_cli import invoke
 from flydigi import device, gpa6, identity, mock, registry, waveform, xhaptics, xhaptics_racing
 from flydigi.codecs.gpa6 import profile as gpa6_profile
+from flydigi.domain.models import APEX6_PRO_SKUS
 from flydigi.drivers import legacy_profiles
 from flydigi.mock.apex6 import FakeApex6, build_pad
 
@@ -146,7 +147,7 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(gpa6.report_layout(descriptor), gpa6.ReportLayout(3, 32, (4,)))
 
     def test_skus_and_runtime_features(self):
-        for sku in (149, 150, 152, 153):
+        for sku in gpa6.SKUS:
             for flags in (0, 0x7f, 0x80, 0xff):
                 pad = FakeApex6(sku, features=flags)
                 self.assertEqual(identity.require(pad, "k6")["code"], "k6")
@@ -211,7 +212,7 @@ class ProtocolTests(unittest.TestCase):
 
     def test_apex_motor_refusals_are_specific_to_runtime_and_firmware(self):
         cases = [(150, 0x7010, False, False)]
-        for sku in (149, 150, 152, 153):
+        for sku in gpa6.SKUS:
             cases.extend([(sku, 0x9041, True, False), (sku, 0x9068, True, True), (sku, 0x9086, True, True)])
         for sku, firmware, refuses_grip, refuses_trigger in cases:
             with self.subTest(sku=sku, firmware=firmware):
@@ -221,7 +222,7 @@ class ProtocolTests(unittest.TestCase):
                 binding = bytes((0, 64, 6))
                 p.configure_trigger(2, 2, binding)
                 before = bytes(pad.maps[0])
-                p.grip_stream(True, triggers=True, linear_grips=sku != 149)
+                p.grip_stream(True, triggers=True, linear_grips=sku in APEX6_PRO_SKUS)
                 for side in (0, 1):
                     if refuses_trigger:
                         with self.assertRaisesRegex(gpa6.CommandRejected, "error 1"):
@@ -229,7 +230,7 @@ class ProtocolTests(unittest.TestCase):
                         self.assertEqual(pad.trigger_runtime[side], (3, b"\x00\x40"))
                     else:
                         p.mode(side, 2, binding)
-                    if sku == 149:
+                    if sku not in APEX6_PRO_SKUS:
                         continue
                     if refuses_grip:
                         with self.assertRaisesRegex(gpa6.CommandRejected, "error 1"):
@@ -1415,9 +1416,13 @@ class LifecycleTests(unittest.TestCase):
 
 
 class IntegrationTests(unittest.TestCase):
-    def test_pro_edition_discovery_preserves_reported_capabilities(self):
+    def test_edition_discovery_preserves_reported_capabilities(self):
         for sku, model in ((150, "Apex 6 Pro"), (152, "Apex 6 Pro Phantom Blade Zero"),
-                           (153, "Apex 6 Pro Zenless Zone Zero")):
+                           (153, "Apex 6 Pro Zenless Zone Zero"),
+                           (154, "Apex 6 Honkai: Star Rail Phainon"),
+                           (155, "Apex 6 Arknights: Endfield Camille"),
+                           (156, "Apex 6 Arknights: Endfield Arcane"),
+                           (157, "Apex 6 Pro EVA Ayanami Rei")):
             with self.subTest(sku=sku):
                 spec = dict(code="k6", device_type=sku, firmware="9.0.8.6", features=0x1f, versions=[22, 19, 10])
                 pad = build_pad("mock:pad0", 0, spec)
@@ -1433,6 +1438,16 @@ class IntegrationTests(unittest.TestCase):
                 with self.assertRaises(identity.WrongDevice):
                     xhaptics.FusionSession(pad, experimental=True, stream_grips=True).start()
                 self.assertFalse(any(cmd == 0x53 for cmd, _ in pad.history))
+
+    def test_unlisted_edition_routes_fusion_by_reported_grips(self):
+        for flags in (0x1f, 0x9f):
+            pad = FakeApex6(201, usb_product=0x2502, features=flags)
+            with xhaptics.FusionSession(pad, experimental=True, expected_uid=pad.uid,
+                                        stream_triggers=True, stream_grips=bool(flags & 128)) as session:
+                self.assertEqual(session.info["device_type"], 201)
+                self.assertEqual(session.info["haptic_grip"], bool(flags & 128))
+                self.assertEqual(any(cmd == 0x53 and payload[1] == 0x12 for cmd, payload in pad.history),
+                                 bool(flags & 128))
 
     def test_mock_json_apex_firmware_defaults_and_overrides(self):
         devices = [

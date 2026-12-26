@@ -140,9 +140,13 @@ share a file. Each special edition has its own.
 | 149, 150 | [Apex 6 and standard Pro](https://space_station.flydigi.com/assets/default_screen_image_149-CKZaevgU.bin) | 137 | 3,507,748 | `f755eb27942f028ac1d4b52d300005282f253768278718cc1be3e563d7178b3e` |
 | 152 | [Pro Phantom Blade Zero (PBZ)](https://space_station.flydigi.com/assets/default_screen_image_152-DseUPZv5.bin) | 11 | 281,644 | `39a2b31768ae3af88c339e8283aa27ffb9cd1d27f6d5ce785c8acdff106a49f6` |
 | 153 | [Pro Zenless Zone Zero (ZZZ)](https://space_station.flydigi.com/assets/default_screen_image_153-jnkQHoFE.bin) | 109 | 2,790,836 | `ef514d3cea9a220e9baae5a1eb3296870964aa057172d87890102baecdb59034` |
+| 154 | [Apex 6 Honkai: Star Rail Phainon](https://space_station.flydigi.com/assets/default_screen_image_154-BVsaLdGx.bin) | 10 | 256,040 | `5e114a79962ffc3e4f74d7b8cc44a64e396e6fdf229c1d9735849e335fe96672` |
+| 155 | [Apex 6 Arknights: Endfield Camille](https://space_station.flydigi.com/assets/default_screen_image_155-zRic__4l.bin) | 125 | 3,200,500 | `49092029774166e0be69fb25b4cc06952a51f144f764350ee7f146466bb0d577` |
+| 156 | [Apex 6 Arknights: Endfield Arcane](https://space_station.flydigi.com/assets/default_screen_image_156-BKVX7q--.bin) | 117 | 2,995,668 | `8527db03cf4759e6da09d14045fdc186e943c61ce79ebbed1f111714a66d9f74` |
+| 157 | [Apex 6 Pro EVA Ayanami Rei](https://space_station.flydigi.com/assets/default_screen_image_157-CBcUEOIh.bin) | 46 | 1,177,784 | `3e811f6da0fa6518496f762029de09dd1bb73322e9decbf767f9e203415b9a46` |
 
-The files contain only frames. On December 16, 2026 the web client supplied
-**40 ms per frame** for all three stock restores. The
+The files contain only frames. On December 26, 2026 the web client supplied
+**40 ms per frame** for every listed stock restore. The
 [upload request](https://space_station.flydigi.com/assets/index-DLutIhwW.js)
 carries one `frameInterval` for the whole animation. The November 7 capture
 and the standard Pro hardware test above used 100 ms per frame.
@@ -153,6 +157,6 @@ The CLI defaults to 100 ms. The [Apex 5 restore path](../../PROTOCOL.md#apex-5-s
 passes a different value to the updater even though the standard models
 share the same file.
 
-`tools/flydigi-screen check` decoded and re-encoded every frame of all three
-downloads byte for byte. Upload and display on both special editions still
+`tools/flydigi-screen check` decoded and re-encoded every frame of the listed
+downloads byte for byte. Upload and display on the special editions still
 need physical testing.

@@ -99,9 +99,9 @@ class Gpa6FamilyTests(unittest.TestCase):
         request = BatchWrite(original, original, save=True, edit_globals=False)
         for layout in (None, "1.9", "1.11"):
             revision = replace(rules.VADER_7228, edit_layout=layout)
-            table = {**rules.VADER_BUILDS, (130, 0x7228): revision}
+            table = {**rules.VADER_BUILDS, 0x7228: revision}
             with self.subTest(layout=layout), patch.object(rules, "VADER_BUILDS", table):
-                self.assertIsNone(builds.vader_for(130, 0x7228, 0x27))
+                self.assertIsNone(builds.vader_for("f5", 0x7228, 0x27))
                 with self.assertRaises(ValueError):
                     plan_active(vader5.Gpa6Vader5.driver, request)
         self.assertFalse(self.mutations())

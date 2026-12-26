@@ -174,7 +174,7 @@ class FakePad:
     def __init__(self, slots=4, path="/dev/hidraw-fake", device_type=128,
                  mac=DEFAULT_MAC, uid=None, nickname=None, battery=4,
                  charging=False, wired=True, firmware=_MODEL_DEFAULT,
-                 proto=None):
+                 proto=None, usb_product=None):
         self.path = path
         # -- what this pad *is*, as opposed to what is stored on it ----------
         self.device_type = device_type
@@ -189,7 +189,8 @@ class FakePad:
         self.battery = battery
         self.charging = charging
         self.wired = wired
-        model = identity.code_for(device_type)
+        self.usb_product = usb_product
+        model = identity.code_for(device_type, usb_product)
         if firmware is _MODEL_DEFAULT:
             firmware = "7.1.5.4" if model == "f5" else DEFAULT_FIRMWARE
         self.firmware = firmware
@@ -269,7 +270,7 @@ class FakePad:
         # On the two measured images the transfer start index defaults to
         # zero and is shared across domains, even after a completed write.
         self._shared_packets = set()
-        if (device_type, firmware) in LEGACY_SHARED_PACKET_BUILDS:
+        if (model, firmware) in LEGACY_SHARED_PACKET_BUILDS:
             self._shared_packets.update((layout.CMD_WRITE_PACK, lighting.CMD_WRITE_PACK))
             if model == "f5":
                 self._shared_packets.add(layout.CMD_WRITE_MACROS_PACK)
@@ -992,7 +993,8 @@ def build_pad(path, index, entry):
     uid = entry.get("uid") or f"{index & 0xFF:02x}{DEFAULT_UID[2:]}"
     pad = FakePad(
         path=path,
-        device_type=device_type_for(entry.get("code")),
+        device_type=int(entry["device_type"]) if "device_type" in entry else device_type_for(entry.get("code")),
+        usb_product=entry.get("usb_product"),
         mac=entry.get("mac") or DEFAULT_MAC,
         uid=uid,
         nickname=entry.get("nickname"),

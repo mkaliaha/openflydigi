@@ -2,17 +2,18 @@
 
 [Desktop profiles](#desktop-profiles-and-settings) · [Backup and restore](#apex-6-command-line) · [Game haptics](#game-haptics) · [Screen uploads](#apex-6-screen-uploads)
 
-**Experimental support.** The standard Apex 6 Pro, Phantom Blade Zero (PBZ)
-and Zenless Zone Zero (ZZZ) editions use the same controls and firmware
-rules. The app shows the edition name and keeps its DeviceType in backups.
-Each edition has its own [stock LCD animation](#apex-6-screen-uploads).
+**Experimental support.** Apex 6 and Pro editions share configuration tools.
+The app reads motor capabilities from the controller. An unlisted edition
+on the Apex 6 USB interface appears as Apex 6 with its DeviceType. It
+can use compatible portable profiles and custom images before its
+[stock LCD animation](#apex-6-screen-uploads) becomes available.
 
 [Hardware checks](../../PROGRESS.md#apex-6-validation) cover the standard
 Pro on USB and receiver with firmware 9.0.6.8 and on the receiver with
-9.0.8.6. Both special editions passed simulation tests.
+9.0.8.6. The special editions passed simulation tests.
 [Wired PBZ testing on 9.0.4.1](https://github.com/mkaliaha/openflydigi/issues/2)
-confirmed grip playback but reported errors when stopping it. Base Apex 6
-playback and ZZZ hardware tests are pending.
+confirmed grip playback but reported errors when stopping it. Physical tests of the other
+special editions and base Apex 6 playback are pending.
 
 The app requires a known HID layout and a supported motor map for profile
 editing. Only models that report linear grips support
@@ -158,9 +159,8 @@ tools/flydigi-apex6 --device uid:YOUR_UUID show
 tools/flydigi-apex6 --device uid:YOUR_UUID backup original.json --full
 ~~~
 
-Check `device_type` in `info` for **152** on Phantom Blade Zero or **153**
-on Zenless Zone Zero. When [reporting results](https://github.com/mkaliaha/openflydigi/issues)
-for either edition, include the firmware shown by `list`, the `features_raw`
+When [reporting results](https://github.com/mkaliaha/openflydigi/issues),
+include the firmware shown by `list`, the `device_type`, `features_raw`
 and `format_versions` values from `info`, and whether `show` reads the
 profile. Keep the UUID, MAC address and backup private.
 
@@ -209,17 +209,21 @@ adjust its crop and timing, then choose **Send to the pad**.
 **An upload replaces the stored animation.** The controller cannot export it,
 and even a full backup excludes it. Keep your original file.
 
-To restore the factory animation, leave **Stock animation** on your
-edition and choose **Download from Flydigi**. Entries marked **Downloaded**
-offer **Open downloaded image** and work offline. You can also use **Choose
-picture…** to open a local `.bin`. A matching factory image previews at **40 ms per
+Click **Pick stock animation…** and select the edition marked **This
+controller**. Verified local files open immediately. If the entry shows a
+download size, confirm **Download from Flydigi**. You can also use **Choose
+picture…** to open a local `.bin`. Factory animations preview at **40 ms per
 frame**. Check the preview and click **Restore stock image** to write it.
 
 | Controller | Stock LCD animation |
 |---|---|
 | Apex 6 (149) and standard Apex 6 Pro (150) | [Standard animation, 137 frames](https://space_station.flydigi.com/assets/default_screen_image_149-CKZaevgU.bin) |
-| Apex 6 Pro Phantom Blade Zero (152) | [PBZ animation, 11 frames](https://space_station.flydigi.com/assets/default_screen_image_152-DseUPZv5.bin) |
+| Apex 6 Pro Phantom Blade Zero (152) | [PBZ still, 11 identical frames](https://space_station.flydigi.com/assets/default_screen_image_152-DseUPZv5.bin) |
 | Apex 6 Pro Zenless Zone Zero (153) | [ZZZ animation, 109 frames](https://space_station.flydigi.com/assets/default_screen_image_153-jnkQHoFE.bin) |
+| Apex 6 Honkai: Star Rail Phainon (154) | [Phainon still, 10 identical frames](https://space_station.flydigi.com/assets/default_screen_image_154-BVsaLdGx.bin) |
+| Apex 6 Arknights: Endfield Camille (155) | [Camille animation, 125 frames](https://space_station.flydigi.com/assets/default_screen_image_155-zRic__4l.bin) |
+| Apex 6 Arknights: Endfield Arcane (156) | [Arcane animation, 117 frames](https://space_station.flydigi.com/assets/default_screen_image_156-BKVX7q--.bin) |
+| Apex 6 Pro EVA Ayanami Rei (157) | [EVA animation, 46 frames](https://space_station.flydigi.com/assets/default_screen_image_157-CBcUEOIh.bin) |
 
 The editor recognizes factory files by size and SHA-256. You can
 [use another edition’s artwork](screen.md#use-another-editions-animation)
@@ -275,8 +279,8 @@ On the standard Apex 6 Pro with firmware 9.0.6.8, a still image, a two-frame
 animation and the stock animation all displayed correctly and preserved the
 original configuration. That stock test used 100 ms per frame. The 137-frame
 upload took about four minutes, followed by synchronization and restart.
-The PBZ and ZZZ files passed offline checks. Playback at 40 ms and restores
-on both special editions still need hardware testing.
+All listed files passed offline checks. Playback at 40 ms and restores
+on the special editions still need hardware testing.
 
 The app does not edit LCD animation or status-bar flags or Apex 6 nicknames.
 Legacy Apex 5 commands refuse Apex 6 controllers. See [Apex 6 findings](../research/apex6.md)

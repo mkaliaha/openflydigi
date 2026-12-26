@@ -9,8 +9,8 @@ controller models and firmware generations can share a family, product ID
 and even a receiver name. Always identify the handle used for an operation.
 See docs/research/devices.md for the model table and historical protocols.
 
-A **command-1 read** gives the model and main firmware. `DeviceType` is a
-number per SKU, and Flydigi's own `FlydigiControllerFactory` dispatches on it.
+A command-1 read gives the edition and main firmware. The USB
+product and protocol can identify the family of an unlisted edition.
 Vader 5 Pro also needs a firmware check because the same model can speak
 two different protocols.
 
@@ -23,6 +23,7 @@ from . import motion
 from .domain.builds import firmware_name
 from .domain.models import (
     CAPABILITIES, DEVICE_TYPES, PRODUCT_NAMES, SKU_NAMES, SUPPORTED, UID_LEN, can, code_for, firmware_error,
+    family_for, model_name,
 )
 from .codecs.legacy.framing import build, checksum
 
@@ -54,17 +55,12 @@ def require_capability(ctrl, capability, wait=0.6):
     return found
 
 
-def model_name(device_type):
-    """Use the edition name where known, keeping the family code for capabilities."""
-    return SKU_NAMES.get(device_type) or PRODUCT_NAMES.get(code_for(device_type))
-
-
-def name_for(device_type):
+def name_for(device_type, usb_product=None):
     """A product name for an error message. Never raises."""
-    code = code_for(device_type)
+    code = code_for(device_type, usb_product)
     if code is None:
         return f"an unrecognised Flydigi device (DeviceType {device_type})"
-    name = model_name(device_type) or code
+    name = SKU_NAMES.get(device_type) or PRODUCT_NAMES.get(code) or code
     return f"{name} ({code}, DeviceType {device_type})"
 
 
@@ -83,7 +79,7 @@ def identify(ctrl, wait=0.6):
                 # A 2401 receiver can keep its name across the GPA6 change.
                 ctrl.select_gpa6()
                 info = gpa6.Protocol(ctrl).info(timeout=wait)
-                if code_for(info["device_type"]) != "f5":
+                if family_for(info) != "f5":
                     raise WrongDevice("Unexpected GPA6 device on the Vader receiver")
                 dialect = "gpa6"
     except gpa6.ProtocolError as exc:
@@ -100,8 +96,8 @@ def identify(ctrl, wait=0.6):
         firmware = info.get("main_firmware")
     return {
         "device_type": device_type,
-        "code": code_for(device_type),
-        "name": name_for(device_type),
+        "code": family_for(info),
+        "name": name_for(device_type, info.get("usb_product")),
         "firmware": firmware,
         "dialect": dialect,
         "info": info,
@@ -119,6 +115,9 @@ def require(ctrl, *codes, wait=0.6):
     """
     wanted = codes or SUPPORTED
     identity = identify(ctrl, wait=wait)
+    if ((identity["code"] == "k5" and identity["dialect"] != "legacy")
+            or (identity["code"] == "k6" and identity["dialect"] != "gpa6")):
+        raise WrongDevice("Controller identity and protocol do not match")
     error = firmware_error(identity)
     if error:
         raise WrongDevice(error)
@@ -141,7 +140,7 @@ def require_apex6_info(ctrl):
         raise  # the relay retries a sleeping or temporarily busy device
     except gpa6.ProtocolError as exc:
         raise WrongDevice(str(exc)) from exc
-    if code_for(info["device_type"]) != "k6":
+    if family_for(info) != "k6":
         raise WrongDevice("selected controller is not an Apex 6")
     return info
 

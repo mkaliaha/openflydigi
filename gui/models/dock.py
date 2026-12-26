@@ -230,7 +230,7 @@ class DockModel(QObject):
 
     def _restated(self):
         """The dock answered, or one of its switches moved."""
-        self._model_name = charger.name_for(self._info.get("device_type")) or ""
+        self._model_name = charger.name_for(self._info.get("device_type"), self._info.get("usb_product")) or ""
         self._docked_state = self._describe_docked()
         self.changed.emit()
 

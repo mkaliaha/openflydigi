@@ -61,7 +61,9 @@ class Profile(ProfileConfig):
 
     def project(self, current: Config) -> Config:
         """Project validated profile data. The shared planner checks reversibility."""
-        for key in ("device_type", "features_raw", "firmware", "format_versions", "mock"):
+        validate_source(self.source)
+        validate_source(current.source)
+        for key in ("features_raw", "firmware", "format_versions", "mock"):
             if self.source[key] != current.source[key]:
                 raise ValueError(f"Vader profile {key} differs from the selected controller")
         # Never copy global settings, the slot prefix, grip records or opaque

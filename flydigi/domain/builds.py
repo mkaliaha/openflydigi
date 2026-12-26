@@ -20,7 +20,7 @@ class VaderBuild:
 # An XMUL loader or playback prediction alone never grants device access.
 # The driver still checks command 1, the full UUID and command 7 under claim.
 VADER_CONFIG = MappingProxyType({
-    (130, 0x7228): VaderBuild(0x27, (22, 110, 10), "docs/research/vader5.md"),
+    0x7228: VaderBuild(0x27, (22, 110, 10), "docs/research/vader5.md"),
 })
 
 
@@ -28,16 +28,16 @@ def firmware_name(value: int) -> str:
     return ".".join(str((value >> shift) & 15) for shift in (12, 8, 4, 0))
 
 
-def vader_for(sku: int | None, firmware: str | int | None, flags: int | None) -> VaderBuild | None:
+def vader_for(code: str | None, firmware: str | int | None, flags: int | None) -> VaderBuild | None:
     """Match dotted discovery evidence or the original 16-bit firmware word."""
-    if type(sku) is not int or type(flags) is not int:
+    if code != "f5" or type(flags) is not int:
         return None
-    for (device, version), build in VADER_CONFIG.items():
-        if device != sku or flags != build.features or not build.evidence:
+    for version, build in VADER_CONFIG.items():
+        if flags != build.features or not build.evidence:
             continue
         if firmware != (version if type(firmware) is int else firmware_name(version)):
             continue
-        mapping = rules.VADER_BUILDS.get((device, version))
+        mapping = rules.VADER_BUILDS.get(version)
         # Retaining an old factory layout is only reversible if the exact
         # writable layout is also known and supported by this editor.
         if (mapping is not None and mapping.loader is rules.Loader.VADER and mapping.evidence

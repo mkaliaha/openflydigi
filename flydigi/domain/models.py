@@ -4,7 +4,14 @@
 """Product vocabulary and model capabilities independent of the transport."""
 from __future__ import annotations
 
+from typing import Any, Mapping
+
 UID_LEN = 13
+APEX5_PRODUCT = 0x2501
+APEX6_PRODUCT = 0x2502
+VADER5_PRODUCT = 0x2401
+CD2_PRODUCT = 0x6001
+PAD_PRODUCTS = {APEX5_PRODUCT: "k5", APEX6_PRODUCT: "k6", VADER5_PRODUCT: "f5"}
 
 # Editions share firmware rules. Keep the reported DeviceType for identity and backups.
 APEX5_SKUS = {
@@ -19,15 +26,25 @@ APEX6_PRO_SKUS = {
     150: "Apex 6 Pro",
     152: "Apex 6 Pro Phantom Blade Zero",
     153: "Apex 6 Pro Zenless Zone Zero",
+    157: "Apex 6 Pro EVA Ayanami Rei",
 }
-APEX6_SKUS = {149: "Apex 6", **APEX6_PRO_SKUS}
-SKU_NAMES = {**APEX5_SKUS, **APEX6_SKUS}
+APEX6_SKUS = {
+    149: "Apex 6",
+    154: "Apex 6 Honkai: Star Rail Phainon",
+    155: "Apex 6 Arknights: Endfield Camille",
+    156: "Apex 6 Arknights: Endfield Arcane",
+    **APEX6_PRO_SKUS,
+}
+VADER5_SKUS = {
+    130: "Vader 5 Pro",
+    144: "Vader 5 Pro Dragon Ball Z",
+    145: "Vader 5 Pro Elysia Elite",
+}
+SKU_NAMES = {**APEX5_SKUS, **APEX6_SKUS, **VADER5_SKUS}
 
 # Firmware replay verified a shared transfer index and safe interleaved
 # UID and bank reads on these builds. See docs/protocol/profiles.md.
-LEGACY_SHARED_PACKET_BUILDS = frozenset(
-    {(sku, "7.0.4.5") for sku in APEX5_SKUS} | {(130, "7.1.5.4")}
-)
+LEGACY_SHARED_PACKET_BUILDS = frozenset({("k5", "7.0.4.5"), ("f5", "7.1.5.4")})
 
 # DeviceType -> DeviceCode, from `FlydigiControllerUtil.GetDeviceCodeById`. One
 # entry per SKU rather than per model, which is why a single code owns several
@@ -50,12 +67,12 @@ DEVICE_TYPES = {
     28: "f3",
     80: "f3p", 81: "f3p", 88: "f3p",
     85: "f4", 91: "f4",
-    130: "f5", 144: "f5", 145: "f5",
+    **dict.fromkeys(VADER5_SKUS, "f5"),
     25: "fp1", 30: "fp1", 31: "fp1",                        # by name
     82: "fp2", 83: "fp2", 89: "fp2", 90: "fp2", 94: "fp2",  # by name
     95: "fp3",
     97: "fp3",                                              # by name
-    132: "fp4", 146: "fp4", 147: "fp4", 148: "fp4",
+    132: "fp4", 146: "fp4", 147: "fp4", 148: "fp4", 151: "fp4",
 }
 
 # As Flydigi's own locales name them, so a refusal reads the way the box does.
@@ -156,21 +173,60 @@ def can(code: str, capability: str) -> bool:
     return bool(CAPABILITIES.get(code, {}).get(capability))
 
 
-def code_for(device_type: int) -> str | None:
-    """Flydigi's `DeviceCode` for a `DeviceType`, or None if it is not in the table.
+def code_for(device_type: int, usb_product: int | None = None) -> str | None:
+    """Resolve an edition using a verified Flydigi controller interface when available.
 
-    None is not an error on its own -- Flydigi ship SKUs faster than this table
-    is updated, and a number missing from it is an unknown model rather than a
-    broken read.
+    Bare DeviceTypes still need an explicit entry. A known conflicting model
+    or a blank identity must never inherit the USB interface's capabilities.
     """
-    return DEVICE_TYPES.get(int(device_type))
+    if type(device_type) is not int or not 0 < device_type < 255:
+        return None
+    known = DEVICE_TYPES.get(device_type)
+    if usb_product is None:
+        return known
+    if type(usb_product) is not int:
+        return None
+    family = PAD_PRODUCTS.get(usb_product)
+    if known and known != family:
+        return None
+    return family
 
 
-# Only these CD2 variants (standard and special editions) pass the heartbeat gate.
+def model_name(device_type: int, usb_product: int | None = None) -> str | None:
+    """Show the raw edition number until a retail name is available."""
+    code = code_for(device_type, usb_product)
+    if code is None:
+        return None
+    if device_type not in DEVICE_TYPES:
+        return f"{PRODUCT_NAMES[code]} (DeviceType {device_type})"
+    return SKU_NAMES.get(device_type) or PRODUCT_NAMES.get(code)
+
+
+def family_for(info: Mapping[str, Any]) -> str | None:
+    """Resolve GPA6 live info or a profile's original family for offline decoding."""
+    return code_for(info["device_type"], info.get("usb_product"))
+
+
+# Dock DeviceTypes are a separate namespace. Zero is the standard CD2.
 DOCK_TYPES = {
     0: "Controller Charging Dock 2 Pro",
     1: "Controller Charging Dock 2 Pro EVA .ver",
     2: "Honkai: Star Rail Castorice Controller Charging Dock",
     3: "Genshin Impact Skirk - Void Star Game Controller Charging Dock",
     4: "Elysia Elite Gaming Controller Charging Dock",
+    5: "Controller Charging Dock 2 Pro Phantom Blade Zero",
+    6: "Honkai: Star Rail Phainon Controller Charging Dock",
+    7: "Zenless Zone Zero Haptics Elite Controller Charging Dock",
+    8: "Charging Dock 2 Pro Arknights: Endfield Arcane",
+    9: "Charging Dock 2 Pro Arknights: Endfield Camille",
+    10: "Charging Dock 2 Pro EVA Ayanami Rei",
 }
+
+
+def is_cd2(device_type: int | None, usb_product: int | None = None) -> bool:
+    """A validated heartbeat needs either a known edition or the CD2 USB product."""
+    if type(device_type) is not int or not 0 <= device_type < 255:
+        return False
+    if usb_product is None:
+        return device_type in DOCK_TYPES
+    return type(usb_product) is int and usb_product == CD2_PRODUCT

@@ -9,7 +9,7 @@ from enum import Enum
 from types import MappingProxyType
 from typing import Any, Mapping
 
-from ...domain.models import APEX6_SKUS
+from ...domain.models import family_for
 from .wire import FEATURES
 
 
@@ -78,18 +78,17 @@ APEX_9086 = BuildRules(Loader.APEX, "tests/test_apex6_playback.py", 300,
 VADER_7228 = BuildRules(Loader.VADER, "docs/research/vader5.md", 300, TriggerSamples.SCALED,
                         verify_mapping_crc=True, verify_global_crc=True, verify_staged=True,
                         edit_layout="1.10", factory_mapping=(110, "1.8"))
-# One mapping engine per Apex firmware. DeviceType still identifies the
+# One mapping engine per family and firmware. DeviceType still identifies the
 # controller in backups. Grip capabilities come from the live feature bits.
 APEX_BUILDS = MappingProxyType({0x9068: APEX_9068, 0x9086: APEX_9086})
-VADER_BUILDS = MappingProxyType({(130, 0x7228): VADER_7228})
+VADER_BUILDS = MappingProxyType({0x7228: VADER_7228})
 
 
 def from_info(info: Mapping[str, Any]) -> BuildRules:
     """Resolve the family before selecting the loader and playback rules."""
-    sku, firmware = info["device_type"], info["firmware"][0]
-    if sku in APEX6_SKUS:
+    code, firmware = family_for(info), info["firmware"][0]
+    if code == "k6":
         return APEX_BUILDS.get(firmware, APEX)
-    try:
-        return VADER_BUILDS[sku, firmware]
-    except KeyError:
-        raise ValueError("No qualified GPA6 mapping rules for this controller firmware.") from None
+    if code == "f5" and firmware in VADER_BUILDS:
+        return VADER_BUILDS[firmware]
+    raise ValueError("No qualified GPA6 mapping rules for this controller firmware.")

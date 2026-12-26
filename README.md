@@ -33,7 +33,7 @@ channels through its linear grip motors.
 | [Flydigi Apex 6 Pro](docs/guides/apex6.md) | Experimental, tested over USB and receiver | Profile editing, macros, response curves, gyro, lighting, vibration, wired screen uploads and [USB DualSense emulation](docs/guides/gaming.md#apex-6-and-apex-6-pro-virtual-dualsense). [xHaptics](docs/guides/gaming.md#apex-6-xhaptics) played game audio and rumble in Onimusha and Horizon 6 UDP telemetry through the triggers and linear grips. |
 | [Flydigi Apex 6](docs/guides/apex6.md) | Experimental, software-tested | Shares the Pro's configuration tools. xHaptics sends waveforms to the triggers. The base model's triggers and ordinary rotary grip rumble still need [physical testing](PROGRESS.md#apex-6-game-audio-synthesis). |
 | [Flydigi Vader 5 Pro](docs/guides/controllers.md#vader-5-pro) | Experimental, legacy 7.1.x.x | Receiver reads verified on 7.1.4.4. To include separate macro recordings, use the desktop or [`flydigi-mapping backup --packed`](docs/reference/commands.md#legacy-profiles). |
-| [Flydigi Vader 5 Pro](docs/reference/vader5-cli.md) | Experimental, GPA6 7.2.2.8 (DeviceType 130) | Four slots, editing, portable profiles and recovery tested in [firmware emulation](docs/research/vader5.md). See the wireless warning below. |
+| [Flydigi Vader 5 Pro](docs/reference/vader5-cli.md) | Experimental, GPA6 7.2.2.8 | Four slots, editing, portable profiles and recovery tested in [firmware emulation](docs/research/vader5.md). See the wireless warning below. |
 | [Flydigi CD2 charging dock](docs/guides/controllers.md#cd2-charging-dock) | Hardware-tested | Configure dock settings and eight lighting effects, or sample images and GIFs onto 162 LEDs. Nickname writes are unverified. |
 
 > [!WARNING]
@@ -42,6 +42,13 @@ channels through its linear grip motors.
 > A held button can briefly register as released and pressed again.
 > Try a USB cable. The [wired test in #13](https://github.com/mkaliaha/openflydigi/issues/13#issuecomment-7683096150)
 > showed no malformed reports of this kind.
+
+New editions of Apex 5, Apex 6, Vader 5 Pro and the CD2 dock can use the
+[family driver](docs/research/devices.md#discovery-and-write-guards) before
+their retail names are listed. OpenFlydigi checks USB identity and protocol,
+then shows the family and reported DeviceType. Compatible profiles transfer
+between editions of the same controller. Apex [factory screen downloads](docs/guides/screen.md#restore-the-apex-5-stock-animation)
+require a verified file for the selected edition.
 
 Other Flydigi devices may appear in the device list. Standard configuration
 commands refuse unsupported models. Some developer tools can send raw commands

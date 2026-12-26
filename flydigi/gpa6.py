@@ -202,7 +202,10 @@ class Protocol:
         raise ReplyTimeout(f"no GPA6 reply to 0x{command:02x}")
 
     def info(self, *, timeout=0.6):
-        return _decode_info(self.ask(1, 25, timeout=timeout))
+        info = _decode_info(self.ask(1, 25, timeout=timeout))
+        if getattr(self.ctrl, "usb_product", None) is not None:
+            info["usb_product"] = self.ctrl.usb_product
+        return info
 
     def uid(self):
         return self.ask(4, 16).hex()

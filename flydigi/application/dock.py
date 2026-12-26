@@ -23,6 +23,7 @@ class Observation:
     lights: DockLights
     docked: bool | None
     battery: int | None
+    usb_product: int | None = None
 
 
 @dataclass(frozen=True)

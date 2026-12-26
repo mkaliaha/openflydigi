@@ -59,6 +59,7 @@ TestCase {
     }
 
     function cleanup() {
+        Fixture.clearStockImage();
         // A read still in flight would land during the next case and be blamed
         // on whatever was running then. Same trap as the lighting suite.
         let seen = Fixture.screenStatusReads;
@@ -119,31 +120,42 @@ TestCase {
     }
 
     function test_apex5_stock_timing_is_separate_from_preview() {
-        const editions = findChild(page, "screenStockEdition");
-        verify(editions.visible && editions.enabled);
-        compare(editions.model.length, 10);
-        const download = findChild(page, "screenDownloadStock");
-        const warning = findChild(page, "screenDownloadWarning");
-        verify(warning.visible);
-        compare(warning.text, App.downloadWarning);
-        verify(download.visible && download.enabled);
-        compare(download.text, "Download from Flydigi");
-        verify(download.description.includes("Apex 5"));
-        editions.activated(1);
-        verify(download.description.includes("Custom"));
-        editions.activated(7);
-        verify(Fixture.loadStockImage());
-        compare(editions.currentIndex, 7);
-        compare(download.text, "Open downloaded image");
-        verify(!warning.visible);
-        for (let i = 0; i < editions.model.length; ++i)
-            compare(editions.model[i].includes("Downloaded"), [0, 6, 7].includes(i));
-        editions.activated(1);
-        compare(download.text, "Download from Flydigi");
-        verify(warning.visible);
-        editions.activated(0);
-        compare(download.text, "Open downloaded image");
+        Fixture.seedStockImage();
+        const pick = findChild(page, "screenPickStockButton");
+        const picker = findChild(page, "screenStockPicker");
+        const prompt = findChild(page, "screenDownloadPrompt");
+        verify(pick.visible && pick.enabled);
+        verify(!picker.visible);
+        mouseClick(pick);
+        tryCompare(picker, "visible", true);
+        const row = sku => findChild(picker.contentItem, "screenStockEdition" + sku);
+        tryVerify(() => !!row(128));
+        for (const [sku, name] of [[154, "Phainon"], [155, "Camille"], [156, "Arcane"], [157, "Ayanami Rei"]])
+            verify(row(sku).text.includes(name));
+        verify(row(128).modelData.current);
+        verify(!row(129).modelData.current);
+        for (const sku of [128, 149, 150])
+            verify(row(sku).modelData.downloaded);
+        verify(!row(129).modelData.downloaded);
+        tryVerify(() => picker.contentItem.height >= row(129).height * 2);
+        waitForRendering(row(129));
+        mouseClick(row(129));
+        tryCompare(prompt, "visible", true);
+        verify(prompt.subtitle.includes(row(129).text));
+        verify(prompt.subtitle.includes("MiB"));
+        verify(prompt.subtitle.includes(App.downloadWarning));
+        verify(!App.screen.downloading);
+        prompt.reject();
+        tryCompare(prompt, "visible", false);
+        verify(picker.visible);
+        compare(App.screen.frameCount, 0);
+        mouseClick(row(128));
+        tryCompare(picker, "visible", false);
+        verify(!App.screen.downloading);
         tryCompare(App.screen, "frameCount", 2);
+        compare(findChild(page, "screenPictureTitle").title, row(128).text);
+        verify(!findChild(page, "screenPreviewTimer").running);
+        compare(findChild(page, "screenSummary").text, "Still picture · 2 identical frames");
         verify(findChild(page, "screenStockTiming").visible);
         verify(!findChild(page, "screenInterval").visible);
         compare(findChild(page, "screenStockTiming").text, "Factory timing");
@@ -159,9 +171,11 @@ TestCase {
         verify(findChild(page, "screenInterval").label.includes("25 FPS"));
         verify(App.screen.open(Fixture.testImage(4)));
         tryCompare(App.screen, "frameCount", 4);
+        compare(findChild(page, "screenPictureTitle").title, "Picture");
         verify(!findChild(page, "screenStockTiming").visible);
         verify(findChild(page, "screenInterval").visible);
         verify(findChild(page, "screenInterval").label.includes("8.33 FPS"));
+        verify(findChild(page, "screenPreviewTimer").running);
         compare(findChild(page, "screenPreviewTimer").interval, 120);
         compare(uploadSpy.count, 0);
     }
@@ -175,12 +189,9 @@ TestCase {
         compare(findChild(page, "screenProgress").value, 0.25);
         compare(page.previewFrame, 2);
         compare(findChild(page, "screenPreview").source.toString(), App.screen.previewFrames[2]);
-        App.screen.stockIndex = 1;
-        compare(page.previewFrame, 2);
         tryCompare(page, "previewFrame", 3);
         App.screen.uploadFinished(true);
         compare(page.previewFrame, 3);
-        App.screen.stockIndex = 0;
         App.screen.clear();
         compare(page.previewFrame, 0);
     }

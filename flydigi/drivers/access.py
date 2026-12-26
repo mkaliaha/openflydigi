@@ -29,7 +29,7 @@ def observation(entry: dict) -> Observation:
     report = entry.get("report_layout")
     return Observation(
         kind=entry["kind"], path=entry["path"], uid=entry.get("uid"),
-        code=entry.get("code"), device_type=entry.get("device_type"),
+        code=entry.get("code"), device_type=entry.get("device_type"), usb_product=info.get("usb_product"),
         dialect=entry.get("dialect", "legacy"), firmware=entry.get("firmware"),
         connection=entry.get("connect_type"), features=flags,
         versions=None if versions is None else tuple(versions),
@@ -65,7 +65,7 @@ def verified_legacy_target(ctrl: Any, found: dict, operation: Operation) -> Reso
     """Bind the result of verify_legacy without another exchange under the claim."""
     return resolve_target(Observation(
         "pad", ctrl.path, uid=found["uid"], code=found["code"],
-        device_type=found["device_type"], firmware=found["firmware"],
+        device_type=found["device_type"], firmware=found["firmware"], usb_product=found["info"].get("usb_product"),
         connection=found["info"].get("connect_type"), report_layout=layout(ctrl),
     ), operation)
 
@@ -110,6 +110,7 @@ def identify_pad(ctrl: Any, *codes: str, expected_uid: str | None) -> ResolvedTa
     obs = Observation(
         "pad", ctrl.path, uid=uid, code=found["code"], device_type=found["device_type"],
         dialect=dialect, firmware=found["firmware"], connection=info.get("connect_type"),
+        usb_product=info.get("usb_product"),
         features=info.get("features_raw"), report_layout=layout(ctrl),
     )
     return resolve_target(obs, Operation.INSPECT)

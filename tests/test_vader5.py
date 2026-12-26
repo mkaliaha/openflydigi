@@ -10,6 +10,7 @@ from io import BytesIO
 import json
 import os
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tempfile
@@ -37,7 +38,8 @@ class FirmwareTests(unittest.TestCase):
         return registry.probe_pad(pad, registry.blank(pad.path, registry.KIND_PAD), deep=True)
 
     def test_only_legacy_vaders_on_the_supported_branch_are_drivable(self):
-        for device_type in (130, 144, 145):
+        for device_type, name in ((130, "Vader 5 Pro"), (144, "Vader 5 Pro Dragon Ball Z"),
+                                  (145, "Vader 5 Pro Elysia Elite")):
             for version in ("7.1.4.4", "7.1.5.4"):
                 with self.subTest(device_type=device_type, version=version):
                     pad = FakePad(device_type=device_type, firmware=version)
@@ -48,7 +50,7 @@ class FirmwareTests(unittest.TestCase):
                     pad = FakePad(device_type=device_type, firmware=version)
                     with patch.object(pad, "send", wraps=pad.send) as send:
                         entry = self.probe(pad)
-                        self.assertEqual(entry["model"], "Vader 5 Pro")
+                        self.assertEqual(entry["model"], name)
                         self.assertFalse(entry["supported"])
                         self.assertIn(version or "unknown", entry["error"])
                         self.assertIsNone(entry["uid"])
@@ -127,7 +129,7 @@ class SnapshotTests(unittest.TestCase):
         self.assertNotIn(0xa3, [cmd for cmd, _ in self.pad.history])
 
     def test_unknown_identity_formats_or_uid_never_open_ram(self):
-        for field, value in (("device_type", 144), ("device_type", 145),
+        for field, value in (("device_type", 201), ("device_type", 151),
                              ("main_firmware", 0x7229), ("features", 0x37),
                              ("versions", (22, 19, 10)), ("versions", (25, 110, 10)),
                              ("versions", (22, 110, 11)), ("uid", "0" * 32), ("uid", "1" * 32)):
@@ -612,6 +614,35 @@ class ReceiverTests(unittest.TestCase):
             body = {identity.CMD_READ_UID: UID, identity.CMD_READ_NICKNAME: b"Desk"}.get(cmd, b"")
             self.pending.append((bytes((0x5a, 0xa5, cmd, 1, 0)) + body).ljust(32, b"\0"))
         return len(frame)
+
+    def test_unlisted_edition_on_2401_needs_matching_protocol_and_firmware(self):
+        def answer(fd, frame):
+            if len(frame) == 33:
+                self.pending.extend(pad.send(frame))
+            elif legacy_reply and frame[3] == 1:
+                reply = bytearray(INFO)
+                reply[5] = 201
+                reply[31] = sum(reply[2:31]) & 255
+                self.pending.append(bytes(reply))
+            return len(frame)
+
+        for legacy_reply in (True, False):
+            pad = FakeVader5(device_type=201)
+            with self.subTest(legacy=legacy_reply), patch.object(device.os, "write", side_effect=answer), \
+                    patch.object(device.fcntl, "ioctl", return_value=struct.pack("=IHH", 3, device.VID, 0x2401)), \
+                    device.Controller(self.path) as ctrl:
+                found = identity.identify(ctrl, wait=0.01)
+                self.assertEqual(found["code"], "f5")
+                self.assertEqual(found["device_type"], 201)
+                self.assertEqual(found["dialect"], "legacy" if legacy_reply else "gpa6")
+                self.assertIn("Vader 5 Pro", found["name"])
+                if legacy_reply:
+                    self.assertEqual(identity.require(ctrl)["firmware"], "7.1.4.4")
+                else:
+                    self.assertEqual(gpa6_capture.qualify(ctrl, Driver.VADER5).uid, pad.uid)
+                    pad.main_firmware = 0x7229
+                    with self.assertRaises(identity.WrongDevice):
+                        gpa6_capture.qualify(ctrl, Driver.VADER5)
 
     def test_device_registry_and_reopened_receiver(self):
         for deep in (False, False, True):

@@ -26,6 +26,7 @@ from flydigi.drivers.apex_profiles import Apex6
 from flydigi.drivers import bus
 from flydigi.drivers.gpa6_capture import ReadOnly
 from flydigi.drivers.gpa6_pad import _OneShot
+from flydigi.domain.models import VADER5_SKUS
 from flydigi.drivers.vader5 import Gpa6Vader5
 from flydigi.runtime import gpa6_reset
 from flydigi.storage.catalog import Catalog
@@ -48,13 +49,14 @@ class ResetTests(unittest.TestCase):
 
     def prepare(self, sku, **changes):
         mock.reset()
-        spec = (dict(code="f5", dialect="gpa6", firmware="7.2.2.8") if sku == 130 else
+        vader = sku in VADER5_SKUS or changes.get("usb_product") == 0x2401
+        spec = (dict(code="f5", dialect="gpa6", firmware="7.2.2.8") if vader else
                 dict(code="k6", firmware="9.0.8.6", versions=[25, 110, 10]))
         spec.update(device_type=sku, **changes)
         self.bus.write_text(json.dumps({"hide_real": True, "devices": [spec]}))
         self.ctrl = mock.instance("mock:pad0")
         self.ctrl.history = deque()
-        self.cli, driver = (vader5, Gpa6Vader5) if sku == 130 else (apex6, Apex6)
+        self.cli, driver = (vader5, Gpa6Vader5) if vader else (apex6, Apex6)
         self.pad = driver(self.ctrl, self.ctrl.uid)
         self.clock.sleep.reset_mock(side_effect=True)
         self.dispatched = Event()
@@ -92,9 +94,9 @@ class ResetTests(unittest.TestCase):
             self.assertFalse(list(self.root.rglob("recovery/*.json")))
 
     def test_each_edition_backs_up_the_active_slot_only_and_reloads_defaults(self):
-        for sku in (149, 150, 152, 153, 130):
+        for sku in (*gpa6.SKUS, *VADER5_SKUS, 201, 202):
             with self.subTest(sku=sku):
-                ctrl = self.prepare(sku)
+                ctrl = self.prepare(sku, usb_product={201: 0x2502, 202: 0x2401}.get(sku))
                 defaults = self.pad.read().freeze()
                 ctrl.change_profile(3)
                 ctrl.global_data[5] = 31

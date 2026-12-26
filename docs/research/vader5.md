@@ -47,8 +47,16 @@ Windows xHaptics companion.
 These are point-in-time POST responses. For software, send JSON
 `{"version":"4.2.3.1"}`. For firmware, send
 `{"device_code":"f5","device_id":130,"app_version":"5.0.3.10","main_chip":"7.1.5.4"}`
-with the indicated versions. This does not establish the first GPA6 release
-or support for DeviceTypes 144 and 145.
+with the indicated versions.
+
+On December 26, 2026 the catalog returned the same main firmware URL for
+Vader 5 Pro (130), Dragon Ball Z (144) and Elysia Elite (145) within each
+branch. PC 4.2.3.1 and web 5.0.3.12 offered 7.1.5.4 from 7.1.4.1.
+Web 5.0.3.12 offered [7.2.2.8](#reproduce) from 7.2.2.7. A repeat query
+from 7.1.5.4 returned no main update on either web client version.
+The first GPA6 release remains unknown. The [web client](https://space_station.flydigi.com/assets/vendor-gpa6-contract-zgp8mXE5.js)
+maps USB product `2401` to `f5`. OpenFlydigi also checks the actual
+protocol, firmware and GPA6 format and feature flags before configuration.
 
 ## What the web client does
 
@@ -450,7 +458,7 @@ the new mapping activates.
 ## Guarded configuration
 
 Use **Devices → Configure…** or [flydigi-vader5](../reference/vader5-cli.md)
-on DeviceType 130 with main 7.2.2.8, features `0x27` and command 7 formats
+on a Vader 5 Pro with main 7.2.2.8, features `0x27` and command 7 formats
 22/110/10. Selection reads only the active slot. Both the full backup
 and the automatic recovery copy include any pending RAM changes and
 the global settings shared by all profiles.
@@ -470,13 +478,14 @@ the global settings shared by all profiles.
   full padded UUID, mock flag, slot, device type, firmware tuple, feature mask,
   format versions and capture timestamp. A SHA-256 over the canonical JSON
   detects accidental changes. Restore requires matching source fields except
-  the timestamp. A diagnostic snapshot remains useful for an unsupported
+  the timestamp and optional USB product used to identify an unlisted
+  edition. A diagnostic snapshot remains useful for an unsupported
   profile and cannot be used for restore.
 - The [portable library format](../reference/vader5-cli.md#switch-slots-and-copy-a-profile)
   is `openflydigi.gpa6.profile.v2` with scope `vader-profile`.
   It includes the source metadata, a name and blocks 4, 5 and 6. A copy
   preserves the destination globals, slot and all motor bytes outside the
-  two trigger records. The target must match firmware, device type,
+  two trigger records. The target must match family, firmware,
   formats, feature mask and mock status. The reader also accepts
   `openflydigi.vader5.backup.v1` and `openflydigi.vader5.profile.v1`.
 - A mapping edit converts 1.8 or 1.9 to 1.10. Other edits and restore keep
@@ -575,7 +584,7 @@ input routing, rumble smoothness and onboard recording remain unverified.
    gyro and vibration after reconnect. Verify recovery from a known backup.
    Investigate whether a standalone recording gesture exists.
 3. Establish the first protocol switch version and check DeviceTypes 144
-   and 145 before extending support.
+   and 145 on physical controllers.
 
 ## Reproduce
 

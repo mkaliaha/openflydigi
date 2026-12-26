@@ -69,10 +69,19 @@ returned identical responses for DeviceTypes 150, 152 and 153. With app
 5.0.0 and main firmware 9.0.4.1, all three offered the same main (9.0.8.6),
 receiver (0.5.0.9), RF (1.0.6.3) and SI (0.1.1.3) images.
 
+On December 26, 2026, [web Space Station V5.0.3.12](https://space_station.flydigi.com/assets/index-DLutIhwW.js)
+listed Phainon (154), Endfield Camille (155), [Endfield Arcane (156)](https://github.com/mkaliaha/openflydigi/issues/43)
+and Pro EVA Ayanami Rei (157) as `k6`. The 4.2.3.1 desktop SDK's
+`K6SkuClassifier` groups 154–156 with 149. The [web HID filters](https://space_station.flydigi.com/assets/vendor-gpa6-core-BPfCX4IE.js)
+and [product mapping](https://space_station.flydigi.com/assets/vendor-gpa6-contract-zgp8mXE5.js)
+select `k6` for `37d7:2502` on usage page `ffa0`. Using the same app
+and main versions as above, the catalog offered the same 9.0.8.6 main
+image URL for 149, 150 and 154–157. These checks used no controller UUID.
+
 The driver applies the same mapping rules to all Apex 6 editions on
 matching firmware and preserves the reported DeviceType in backups. The 9.0.8.6
 [firmware replay](../../tools/firmware_acceptance/apex.py) uses simulated
-Pro board flags for all three. A [wired PBZ on 9.0.4.1](https://github.com/mkaliaha/openflydigi/issues/2)
+base flags for 149 and 154–156 and Pro flags for 150, 152, 153 and 157. A [wired PBZ on 9.0.4.1](https://github.com/mkaliaha/openflydigi/issues/2)
 reported feature byte `0x9f` and format versions `22/19/10`. The equivalent
 [ZZZ hardware readings](https://github.com/mkaliaha/openflydigi/issues/21)
 are pending. PBZ and ZZZ each have a distinct

@@ -63,7 +63,7 @@ def fusion_options(args, parser, root):
 
 def _playback_details(info):
     """Keep the model and outputs visible while the player holds the device."""
-    return dict(model=gpa6.SKUS.get(info["device_type"]),
+    return dict(model=identity.model_name(info["device_type"], info.get("usb_product")),
                 features={k: info[k] for k in ("trigger_haptic", "haptic_grip")})
 
 
@@ -159,7 +159,8 @@ def _stream(job: Invocation, *, duration, source=None, channels=2) -> int:
     session = None
     try:
         protocol = gpa6.Protocol(ctrl)
-        print(f"{identity.name_for(protocol.info()['device_type'])}: experimental grip output; "
+        info = protocol.info()
+        print(f"{identity.name_for(info['device_type'], info.get('usb_product'))}: experimental grip output; "
               f"UUID {uid}" + (" [MOCK]" if bus.is_mock(ctrl.path) else ""), file=sys.stderr)
         session = waveform.GripSession(ctrl, experimental=args.experimental, expected_uid=uid, channels=channels)
         session.start()

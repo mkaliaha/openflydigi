@@ -2,8 +2,8 @@
 
 **Experimental.** The configuration commands have [firmware emulation](../research/vader5.md)
 coverage. Physical configuration and persistence on Linux still need testing.
-Use `flydigi-vader5` for DeviceType 130 with controller firmware 7.2.2.8
-and formats 22/110/10. For 7.1.x.x use the
+Use `flydigi-vader5` for Vader 5 Pro editions with firmware 7.2.2.8,
+feature flags `0x27` and formats 22/110/10. For 7.1.x.x use the
 [legacy Vader tools](../guides/controllers.md#vader-5-pro). See the
 [wireless input warning](../research/vader5.md#wireless-input) for RF 1.0.4.8.
 
@@ -122,7 +122,8 @@ requires a fresh review.
 ## Profile library
 
 Use `library backup` to capture a named portable profile and `library restore`
-to apply it to the active slot. Even a full backup contributes only profile
+to apply it to the active slot. Portable profiles can move between editions
+with matching firmware, formats and features. Even a full backup contributes only profile
 bytes when imported into the library. Global settings stay with the
 destination. Run individual examples as needed, replacing `ENTRY_ID` with
 an ID from `library list`.

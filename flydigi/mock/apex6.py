@@ -22,7 +22,7 @@ import zlib
 
 from ..codecs.gpa6 import blocks, layout as xmul
 from ..device import DeviceBusy
-from ..domain.models import APEX6_PRO_SKUS, APEX6_SKUS
+from ..domain.models import APEX6_PRO_SKUS, code_for
 from ..gpa6 import ReportLayout
 
 
@@ -39,10 +39,11 @@ class FakeApex6:
     _press_times = (500, 250)
     _light_payload = bytes((0, 0))
 
-    def __init__(self, device_type=150, *, features=0xf7, uid=None,
+    def __init__(self, device_type=150, *, features=0xf7, uid=None, usb_product=None,
                  layout=None, versions=(22, 19, 10), path="mock:apex6", auto_advance=True):
         self.path = path
         self.device_type, self.features = device_type, features
+        self.usb_product = usb_product
         self.uid = uid or "000102030405060708090a0b0c0d0e0f"
         self.report_layout = layout or ReportLayout(0, 32)
         self.versions = versions
@@ -128,7 +129,7 @@ class FakeApex6:
 
     @property
     def _apex_firmware(self):
-        return self.main_firmware if self.device_type in APEX6_SKUS else None
+        return self.main_firmware if code_for(self.device_type, self.usb_product) == "k6" else None
 
     @property
     def _apex9086(self):
@@ -136,7 +137,7 @@ class FakeApex6:
 
     @property
     def _vader7228(self):
-        return (self.device_type, self.main_firmware) == (130, 0x7228)
+        return code_for(self.device_type, self.usb_product) == "f5" and self.main_firmware == 0x7228
 
     @property
     def _paired_dispatcher(self):
@@ -655,10 +656,12 @@ class FakeVader5(FakeApex6):
     _light_payload = bytes((5, 80, 50, 0))
     _queued_profiles = True
 
-    def __init__(self, *, uid="01" * 13 + "000000", path="mock:vader5", auto_advance=True, sparse=False):
+    def __init__(self, *, uid="01" * 13 + "000000", path="mock:vader5", auto_advance=True, sparse=False,
+                 device_type=130, usb_product=None):
         if not sparse:
             self._mapping_extensions = _vader5_extensions()
-        super().__init__(device_type=130, features=0x27, uid=uid, versions=(22, 110, 10), path=path,
+        super().__init__(device_type=device_type, usb_product=usb_product, features=0x27, uid=uid,
+                         versions=(22, 110, 10), path=path,
                          auto_advance=auto_advance)
         self.global_data[5:7] = bytes((15, 0))
         self.global_data[9:41] = bytes(32)
@@ -709,10 +712,10 @@ class FakeVader5(FakeApex6):
 
 def build_pad(path, index, entry, *, entry_for=None):
     if entry.get("code") == "f5":
-        pad = FakeVader5(uid=entry.get("uid", f"{index + 1:026x}000000"), path=path)
-        pad.device_type = int(entry.get("device_type", pad.device_type))
+        pad = FakeVader5(device_type=int(entry.get("device_type", 130)), usb_product=entry.get("usb_product"),
+                         uid=entry.get("uid", f"{index + 1:026x}000000"), path=path)
     else:
-        pad = FakeApex6(device_type=int(entry.get("device_type", 149)),
+        pad = FakeApex6(device_type=int(entry.get("device_type", 149)), usb_product=entry.get("usb_product"),
                        uid=entry.get("uid", f"{index + 1:032x}"), path=path)
     if "firmware" in entry:
         parts = (entry["firmware"] or "0.0.0.0").split(".")

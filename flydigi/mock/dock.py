@@ -63,9 +63,10 @@ class FakeDock:
 
     def __init__(self, device_type=0, uid=UID, nickname=None,
                  path="/dev/hidraw-fake", firmware=FIRMWARE, docked=False,
-                 battery=0):
+                 battery=0, usb_product=None):
         self.path = path
         self.device_type = device_type
+        self.usb_product = usb_product
         self.uid = uid
         self.nickname = nickname
         # Two bytes of packed nibbles, or the dotted version they spell. A
@@ -272,7 +273,7 @@ class FakeDock:
 def dock_type_for(model, default=0):
     """A `ChargerDeviceType` from a spec's `"type": 1` or `"type": "eva"`.
 
-    The five are editions of one dock rather than models, so a name is matched
+    The editions share one dock model, so a name is matched
     loosely against the product string Space Station shows -- "eva" finds the
     EVA .ver. A number is taken as given, including one no CD2 has: a dock the
     guard refuses is a device worth being able to put on the bus, since
@@ -303,7 +304,7 @@ def build_dock(path, index, entry):
     else:
         raw = bytes([index & 0xFF]) + UID[1:]
     return FakeDock(device_type=dock_type_for(entry.get("type")),
-                    uid=raw, nickname=entry.get("nickname"), path=path,
+                    uid=raw, nickname=entry.get("nickname"), path=path, usb_product=entry.get("usb_product"),
                     firmware=entry.get("firmware", FIRMWARE),
                     docked=bool(entry.get("docked", False)),
                     battery=int(entry.get("battery", 0)))

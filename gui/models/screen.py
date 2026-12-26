@@ -30,7 +30,6 @@ QML_IMPORT_MAJOR_VERSION = 1
 
 # In `imaging`'s order: fill, fit inside, stretch.
 FIT_MODES = ["Fill the screen", "Fit inside", "Stretch"]
-STOCK_TYPES = tuple(screen_stock.IMAGES)
 
 
 @QmlElement
@@ -39,7 +38,7 @@ class ScreenModel(QObject):
 
     changed = Signal()
     progressChanged = Signal()
-    stockCacheChanged = Signal()
+    stockEditionsChanged = Signal()
     uploadRequested = Signal(list, int, bool)
     settingRequested = Signal(str, bool)
 
@@ -139,60 +138,37 @@ class ScreenModel(QObject):
 
     @Slot()
     def refreshStockCache(self):
-        """Check local files when the page opens and after a download."""
+        """Verify local files when the picker opens and after a download."""
         cached = screen_stock.cached_files()
         if self._cached != cached:
             self._cached = cached
-            self.stockCacheChanged.emit()
-            self._notify()
+            self.stockEditionsChanged.emit()
 
-    @Property(list, notify=stockCacheChanged)
+    @Property(list, notify=stockEditionsChanged)
     def stockEditions(self):
-        return [SKU_NAMES[sku] + (" · Downloaded" if sku in self._cached else "")
-                for sku in STOCK_TYPES]
+        return [
+            dict(sku=sku, name=SKU_NAMES[sku], current=sku == self._device_type,
+                 downloaded=sku in self._cached, size=f"{image.download_size / (1 << 20):.1f} MiB")
+            for sku, image in sorted(screen_stock.IMAGES.items(), key=lambda item: item[0] != self._device_type)
+        ]
 
-    @Property(bool, notify=changed)
-    def stockDownloaded(self):
-        return self._download_type in self._cached
-
-    @Property(int, notify=changed)
-    def stockIndex(self):
-        return STOCK_TYPES.index(self._download_type) if self._download_type in STOCK_TYPES else -1
-
-    @stockIndex.setter
-    def stockIndex(self, index):
-        if self.acceptsStock and not self._busy and not self.downloading and 0 <= index < len(STOCK_TYPES):
-            self._download_type = STOCK_TYPES[index]
-            self._notify()
-
-    @Property(str, notify=changed)
-    def stockDownloadHint(self):
-        image = screen_stock.IMAGES.get(self._download_type)
-        if image is None:
-            return ""
-        kind = "Factory" if image == screen_stock.IMAGES.get(self._device_type) else "Custom"
-        hint = f"{SKU_NAMES[self._download_type]} · {kind} animation"
-        if not self.stockDownloaded:
-            hint += f" · {image.download_size / (1 << 20):.1f} MiB"
-        return hint
-
-    @Slot()
-    def downloadStock(self):
-        """Open verified files locally. Fetch missing images in a separate process."""
-        if self._download_type not in screen_stock.IMAGES or self._busy or self.downloading:
+    @Slot(int, bool)
+    def pickStock(self, sku, allow_download):
+        """Only an explicit download confirmation may start a network request."""
+        if not self.acceptsStock or sku not in screen_stock.IMAGES or self._busy or self.downloading:
             return
-        if self.stockDownloaded:
-            # A local Open action must never silently turn into a network request.
-            if not self._open_stock():
+        if not allow_download or sku in self._cached:
+            if not self._open_stock(sku):
                 self.refreshStockCache()
             return
         self.clear()
         process = QProcess(self)
         self._download = process
+        self._download_type = sku
         process.finished.connect(self._download_finished)
         process.errorOccurred.connect(self._download_error)
         process.start(sys.executable, [os.path.join(ROOT, "tools", "flydigi-screen"),
-                                       "fetch-stock", str(self._download_type)])
+                                       "fetch-stock", str(sku)])
         self._notify()
 
     def _download_error(self, error):
@@ -205,18 +181,18 @@ class ScreenModel(QObject):
         if process is not self._download:
             return
         self._download = None
-        self.refreshStockCache()
         if code or status != QProcess.NormalExit:
             error = bytes(process.readAllStandardError()).decode(errors="replace").strip()
             self._file_error("Stock download failed. " + (error.splitlines()[-1] if error else process.errorString()))
             return
-        self._open_stock()
+        self.refreshStockCache()
+        self._open_stock(self._download_type)
 
-    def _open_stock(self):
-        path = self._cached.get(self._download_type)
+    def _open_stock(self, sku):
+        path = self._cached.get(sku)
         if path is None:
             return self._file_error("Stock image is missing or failed SHA-256 verification.")
-        return self._open_binary(str(path), downloaded_for=self._download_type)
+        return self._open_binary(str(path), downloaded_for=sku)
 
     def _cancel_download(self, *, wait=False):
         process, self._download = self._download, None
@@ -234,7 +210,7 @@ class ScreenModel(QObject):
             frames = Picture(spec.driver, panel.split_frames(data)).frames
         except (OSError, ValueError, panel.ScreenError, OtaError) as exc:
             return self._file_error(str(exc))
-        self.draft.replace(path, stock_editions=editions)
+        self.draft.replace(path, stock_editions=editions, stock_name=SKU_NAMES.get(downloaded_for, ""))
         self._message = ""
         self.draft.interval = FACTORY_PREVIEW_MS if editions else DEFAULT_INTERVAL_MS
         self._reencode(encoded=frames)
@@ -424,6 +400,10 @@ class ScreenModel(QObject):
     def animated(self):
         return len(self.draft.frames) > 1
 
+    @Property(bool, notify=changed)
+    def identicalFrames(self):
+        return self.draft.identical_frames
+
     @Property(int, notify=changed)
     def interval(self):
         return FACTORY_PREVIEW_MS if self.stock else self.draft.interval
@@ -453,6 +433,10 @@ class ScreenModel(QObject):
     def stock(self):
         return (self._device_type in self.draft.stock_editions
                 and self.draft.frame.zoom == ZOOM_MIN and self.draft.frame.fit == FIT_FILL)
+
+    @Property(str, notify=changed)
+    def stockName(self):
+        return self.draft.stock_name
 
     @Property(bool, notify=changed)
     def acceptsStock(self):
@@ -602,6 +586,7 @@ class ScreenModel(QObject):
         self._cancel_download()
         self._connection = ""
         self._device_type = self._download_type = None
+        self.stockEditionsChanged.emit()
         self._has_panel = False
         self._always_on = self._status_bar = self._supported = self._loaded = False
         self._notify()
@@ -618,8 +603,8 @@ class ScreenModel(QObject):
                 self._connection, self.draft.panel, self._has_panel, self._device_type):
             if self._device_type != device_type:
                 self._cancel_download()
-                self._download_type = device_type
-            self._device_type = device_type
+                self._device_type = device_type
+                self.stockEditionsChanged.emit()
             self._has_panel = reported
             self.draft.select_panel(spec)
             self._connection = connection

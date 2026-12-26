@@ -41,7 +41,7 @@ from gui.models.vader5 import Vader5Model
 from test_apex6_gui import MockBusTests, until
 
 
-REVISION = (130, 0x7229)
+REVISION = 0x7229
 EVIDENCE = "tests/test_vader5_builds_gui.py (synthetic only)"
 HARDWARE = builds.VaderBuild(0x27, (22, 110, 10), EVIDENCE)
 PLAYBACK = replace(rules.VADER_7228, long_press_ms=450, evidence=EVIDENCE)
@@ -163,7 +163,7 @@ class BuildExtension(unittest.TestCase):
                                    driver=Driver.VADER5, operation=Operation.RESTORE)
         self.assertEqual(target.uid, self.pad.uid)
         self.assertEqual(json.loads(self.command("show"))["uid"], self.pad.uid)
-        for attribute, changed in (("main_firmware", 0x7230), ("device_type", 144), ("features", 0x37)):
+        for attribute, changed in (("main_firmware", 0x7230), ("device_type", 151), ("features", 0x37)):
             with self.subTest(attribute=attribute), patch.object(self.pad, attribute, changed):
                 self.refused()
 

@@ -12,6 +12,7 @@ from enum import Enum
 from typing import Any, Mapping, NamedTuple, Protocol, Sequence
 
 from .devices import Driver, valid_uid
+from .models import APEX6_PRODUCT, VADER5_PRODUCT
 
 SOURCE_FIELDS = frozenset({"device_type", "features_raw", "firmware", "format_versions",
                            "uid", "mock", "slot", "captured_at"})
@@ -24,6 +25,9 @@ def validate_source_fields(source: dict[str, Any]) -> None:
     for key in ("device_type", "features_raw"):
         if type(source.get(key)) is not int or source[key] not in range(256):
             raise ValueError(f"Invalid profile {key}")
+    if "usb_product" in source and (type(source["usb_product"]) is not int
+                                    or source["usb_product"] not in (APEX6_PRODUCT, VADER5_PRODUCT)):
+        raise ValueError("Invalid GPA6 USB product")
     if (type(source.get("slot")) is not int or source["slot"] not in range(4)
             or not isinstance(source.get("uid"), str) or re.fullmatch(r"[0-9a-f]{32}", source["uid"]) is None
             or not isinstance(source.get("captured_at"), str)
@@ -38,7 +42,7 @@ def validate_source_fields(source: dict[str, Any]) -> None:
 
 def validate_provenance(source: dict[str, Any], driver: Driver) -> None:
     """Current backups additionally require an exact origin and usable controller UID."""
-    if not isinstance(source, dict) or set(source) != SOURCE_FIELDS:
+    if not isinstance(source, dict) or source.keys() - {"usb_product"} != SOURCE_FIELDS:
         raise ValueError("Missing or unexpected GPA6 backup source fields")
     validate_source_fields(source)
     if not valid_uid(source["uid"], driver) or datetime.fromisoformat(source["captured_at"]).tzinfo is None:

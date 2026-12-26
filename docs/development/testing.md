@@ -104,10 +104,14 @@ the Pro and Vader versions used for the [mapping replay](../research/vader5.md).
 }
 ~~~
 
-All Apex 6 editions (149, 150, 152 and 153) default to versions 25/110/10 on
+All recognized Apex 6 editions default to versions 25/110/10 on
 9.0.8.6 and 22/19/10 on 9.0.6.8 and 9.0.4.1. Explicit `versions` and
 `features` override these defaults. The mock shares [observed motor replies](../research/apex6.md#native-engine-restoration-investigation)
 across editions by firmware. The generic `k6` entry retains synthetic behavior.
+To test an unlisted edition, supply a new `device_type` and set `usb_product`
+to 9473 (`0x2501`) for `k5`, 9474 (`0x2502`) for `k6` or 9217 (`0x2401`)
+for either `f5` driver. Docks use `type` and product 24577 (`0x6001`).
+The mock leaves the product unset by default so tests can also exercise refusal.
 On Vader 7.2.2.8 and Apex 6 firmware 9.0.8.6, use `auto_advance=False` and
 `run_tasks()` to separate A2 or A7 acknowledgement from execution. The desktop mock
 advances the tasks automatically. Mock profiles use synthetic data.
@@ -129,7 +133,7 @@ workflow inputs or release assets.
 
 | Local filename | Firmware | What runs on the emulated CPU |
 |---|---|---|
-| `f5-7154.bin` | [Vader 5 Pro 7.1.5.4](../protocol/profiles.md#vader-5-pro-firmware-replay) | Legacy profile and macro handlers, onboard recording and playback. Check stale Save refusal, Apply, Save, fresh RAM reload and packed restore. |
+| `f5-7154.bin` | [Vader 5 Pro 7.1.5.4](../protocol/profiles.md#vader-5-pro-firmware-replay) | Check packet destinations on all three simulated editions. Test onboard recording and playback, stale Save refusal, Apply, Save, fresh RAM reload and packed restore. |
 | `f5-7228.bin` | [Vader 5 Pro 7.2.2.8](../research/vader5.md#reproduce) | GPA6 dispatcher, configuration tasks and mapping engine. Exercise discovery through a synthetic 2401 receiver, four-block edit, Save, C to X playback, reload and reviewed restore. |
 | `k5-7045.bin` | [Apex 5 7.0.4.5](../protocol/profiles.md#apex-5-firmware-replay) | Check packet destinations on all six simulated editions. Test stale Save refusal, B to X, inline M1 playback after Save and reload, backup restore, grip binding and live reset on the standard edition. |
 | `k6-9086.bin` | [Apex 6 family 9.0.8.6](../research/vader5.md#reproduce) | Mapping loader and playback, A1 configuration state, motor and waveform handlers. Exercise the Fusion session and M1 to X edit with synthetic base and Pro boards. |
@@ -198,11 +202,11 @@ See the [transaction details](gpa6-session.md#profile-backups-and-restores).
 
 ### Firmware coverage and limits
 
-The K6 catalog responses for SKU 149 and [all three Pro editions](../research/apex6.md#what-the-new-haptics-expose)
-identified the same main image.
+The [K6 catalog](../research/apex6.md#what-the-new-haptics-expose)
+offered the same 9.0.8.6 main image across the listed editions.
 The test supplies synthetic board flags, identities and RAM. It expects
 trigger-only output with neutral grip columns on the base board and checks
-linear grip samples on all three Pro editions. The Fusion exercise uses mock
+linear grip samples on all four Pro editions. The Fusion exercise uses mock
 RAM before the firmware loads and plays the edited bytes. A separate
 [paired profile replay](../../tools/firmware_acceptance/gpa6_profiles.py)
 runs the Apex handlers with base and Pro board flags and the Vader dispatcher

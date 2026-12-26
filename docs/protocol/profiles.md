@@ -767,8 +767,8 @@ A fresh controller can accept a data packet without seeing its header.
 A previous header's packet count did not limit the tested offsets. A
 staged mapping tag appears in 163, while 161 reports the saved slot tag.
 
-Hold one claim across the entire transfer. On all six Apex 5 editions
-running 7.0.4.5 and on Vader 5 Pro DeviceType 130 running 7.1.5.4, the
+Hold one claim across the entire transfer. On Apex 5 editions running
+7.0.4.5 and Vader 5 Pro editions running 7.1.5.4, the
 [driver](../../flydigi/drivers/legacy_profiles.py) checks UID (4)
 and raw bank (161) before every data packet and receiver retry. These
 reads preserved the working data and transfer index in replay. Command 4
@@ -835,7 +835,7 @@ Normal or persistence across a physical reconnect.
 ### Vader 5 Pro firmware boundary
 
 The legacy driver accepts only 7.1.x.x **main** firmware on Vader 5 Pro
-(`f5`, DeviceTypes 130, 144 and 145). This is a conservative limit.
+(`f5`, including DeviceTypes 130, 144 and 145). This is a conservative limit.
 The [receiver capture](https://github.com/mkaliaha/openflydigi/pull/3)
 reports 7.1.4.4, and the [7.1.5.4 replay](#vader-5-pro-firmware-replay)
 below uses legacy commands. The first release that switched to GPA6 is unknown.
@@ -850,7 +850,7 @@ DeviceType 130 and main version `0x7228`. The dispatcher at `0x0801de70`
 ignored legacy command 1 and answered a 32-byte GPA6 request with the checksum
 in the last byte. Command 7 returned format versions `(22, 110, 10)`.
 The registry had no handlers for legacy save (166) or macro transfers (172–174).
-[Vader GPA6 diagnostics and configuration](../research/vader5.md) require DeviceType 130,
+[Vader GPA6 diagnostics and configuration](../research/vader5.md) require a Vader 5 Pro,
 main 7.2.2.8, features `0x27`, a nonzero 13-byte ID padded with three zeros
 and those exact format versions. Commands 1, 4, 7, A1 and A3 suffice for
 an active-slot backup. The [guarded writer](../research/vader5.md#guarded-configuration)

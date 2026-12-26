@@ -88,9 +88,9 @@ def panel_for(code: str) -> PanelFormat:
 
 
 def panel_status(info: Mapping[str, Any]) -> tuple[str, PanelFormat, bool, int | None]:
-    """Allow offline editing, but scope stock files to a known controller edition."""
+    """Choose panel behavior by family and keep the raw edition for matching stock files."""
     device_type = info.get("device_type")
-    code = code_for(device_type) if type(device_type) is int else None
+    code = code_for(device_type, info.get("usb_product")) if type(device_type) is int else None
     panel_format = _PANELS.get(code or "")
     return (info.get("connect_type", ""), panel_format or LEGACY_PANEL, bool(info.get("screen")),
             device_type if panel_format else None)

@@ -10,7 +10,12 @@ for physical test coverage.
 | Apex 5 | [LegacyPad](../../flydigi/drivers/legacy_family.py) | Supports force triggers. Firmware 7.0.4.5 stores macros inside the profile. |
 | Vader 5 Pro, 7.1.x.x | LegacyPad | The v3.2 layout has a separate macro store. Trigger travel is adjustable, but force triggers are unavailable. |
 | Apex 6 and Apex 6 Pro | [Gpa6Pad](../../flydigi/drivers/gpa6_pad.py) | The selected connection can supply background status. Check the reported board features for the panel and actuators. Both models support trigger waveforms. Only the Pro has linear grips. |
-| Vader 5 Pro, 7.2.2.8 | Gpa6Pad | Requires DeviceType 130, flags `0x27` and versions `22/110/10`. No xHaptics or DualSense relay. |
+| Vader 5 Pro, 7.2.2.8 | Gpa6Pad | Requires the Vader 5 Pro family, flags `0x27` and versions `22/110/10`. No xHaptics or DualSense relay. |
+
+A [verified USB product](../research/devices.md#discovery-and-write-guards)
+can identify an unlisted edition. Keep firmware and format checks at the
+family level. Use DeviceType for labels, matching artwork and original
+backup identity. The CD2 dock has its own numbering and heartbeat.
 
 ## Receiver pairing and connection lifetime
 

@@ -334,6 +334,8 @@ def read_info(ctrl, wait=0.6):
         info = parse_info(reply)
         if info:
             info["main_firmware"] = (parse_versions(reply) or {}).get("main")
+            if getattr(ctrl, "usb_product", None) is not None:
+                info["usb_product"] = ctrl.usb_product
             return info
     return None
 

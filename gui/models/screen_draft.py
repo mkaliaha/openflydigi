@@ -62,10 +62,12 @@ class ScreenDraft:
         self.preview_files = self.source_files = ()
         self.replace()
 
-    def replace(self, path="", images=(), *, stock_editions=()):
+    def replace(self, path="", images=(), *, stock_editions=(), stock_name=""):
         self.close()
         self.source_urls = []
+        self.identical_frames = False
         self.stock_editions = stock_editions
+        self.stock_name = stock_name
         self.source = path
         # Qt can open ordinary images. Binary sources use the original preview PNGs.
         self.source_url = QUrl.fromLocalFile(path).toString() if images else ""
@@ -98,6 +100,9 @@ class ScreenDraft:
         self.preview = self.preview_urls[0] if self.preview_urls else ""
 
         if sources:
+            # Some factory files repeat a single picture. Keep every frame for
+            # upload, but avoid cycling identical previews, even after a crop.
+            self.identical_frames = len(frames) > 1 and all(frame == frames[0] for frame in frames)
             # At the original framing, the preview doubles as the crop source.
             self.set_images(sources)
             self.source_files = self.preview_files

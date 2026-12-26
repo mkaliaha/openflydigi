@@ -149,7 +149,8 @@ def _mapping(pad, loader):
 
 def run(image):
     """Drive the production Fusion lifecycle with deterministic renderer output."""
-    for sku, linear in ((149, False), (150, True), (152, True), (153, True)):
+    for sku, linear in ((149, False), (150, True), (152, True), (153, True),
+                        (154, False), (155, False), (156, False), (157, True)):
         pad = FirmwarePad(ApexLoader(image), sku=sku)
         assert bool(pad.features & 0x80) == linear
         if not linear:
