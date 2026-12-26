@@ -240,14 +240,15 @@ def adjustments(rig):
 def vibration_cutoff(rig, fallback):
     """Run the SDL comparison blocks with a synthetic reported axis and both sensors."""
     for block in ("23 02 01 0b 02", "27 04 01 31 14 06"):
-        tuning = parse({"version": 1, "effects": {block[:2]: {"strength_percent": 10}}})
         for side in (1, 2):
             rig.start(side, fallback)
-            queue = AdjustableInbox(clock=lambda: 0., tuning=tuning)
+            queue = AdjustableInbox(clock=lambda: 0.)
             link = relay.PadLink()
             sent = []
 
             def send(packet, wait):
+                if packet[7] == 2:
+                    assert packet[10] == 13, (block, packet[10])
                 sent.append((axis, packet[7]))
                 rig.send(bytes(packet))
 

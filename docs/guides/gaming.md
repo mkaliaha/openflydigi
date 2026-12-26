@@ -352,9 +352,11 @@ Choose an effect by name or hex code to tune it separately.
 - If you started a client in a terminal, save your tuning and restart that
   client to pick it up.
 
+Use the arrow beside a slider or switch to reset just that setting.
+Hover over the arrow to see the default value.
 **Reset effect** restores just the selected effect and keeps both delays.
 **Reset all** restores all eleven effects and sets both delays to zero.
-Both change the draft. **Reload saved** discards the draft.
+Resets change the draft. **Reload saved** discards the draft.
 Both sides and all Apex 5 controllers for this user share the saved file.
 Other running clients keep their current settings until their next launch.
 Tuning leaves stored controller profiles, reported input, Space Station
@@ -373,8 +375,12 @@ one effect. The firmware limits the available range. Several low strength
 values can feel identical, especially for Weapon. Strength changes the
 load before breakthrough. The initial kick follows a fixed motor sequence.
 
-For **Gallop (23)** and **Machine (27)**, vibration stops after the last
-zone requested by the game. Ease back five counts to resume. For example,
+**Gallop (23)** and **Machine (27)** default to 10% strength. All other
+effects default to 100%. Existing saved values take precedence. To try
+the new defaults, reset **Strength** for each of those two effects.
+
+For Gallop and Machine, vibration stops after the last zone requested
+by the game. Ease back five counts to resume. For example,
 an effect ending in zone 8 stops at 231 and resumes at 226. Zone 9 includes
 full travel. You may feel a single pulse as the motor switches to Normal.
 
@@ -413,7 +419,7 @@ for zones 2–3 and increases Feedback strength by 10%.
 |---|---|---|
 | `l2_delay_ms`, `r2_delay_ms` (top level) | 0–100 ms | 0 |
 | `start_offset`, `end_offset` (break) | −255 to 255 | 0 |
-| `strength_percent` | 0–200 | 100 |
+| `strength_percent` | 0–200 | 10 for 23 and 27, otherwise 100 |
 | `frequency_percent` | 1–400 | 100 |
 | `pressure` | 1–255 | 1 |
 | `release_after_break` | true or false | true for 25 only |

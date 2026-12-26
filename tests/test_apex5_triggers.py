@@ -133,6 +133,17 @@ class Selection(unittest.TestCase):
 
 
 class Tuning(unittest.TestCase):
+    def test_only_gallop_and_machine_start_at_ten_percent(self):
+        for kind, setting in tuning.DEFAULTS.items():
+            self.assertEqual(setting.strength_percent, 10 if kind in (0x23, 0x27) else 100)
+        self.assertEqual(tuning.DEFAULTS[0x06].start_offset, 0)
+        for block in ("23 02 01 0b 02", "27 04 01 31 14 06"):
+            with self.subTest(block=block):
+                for options, expected in (({}, 13), ({"pressure": 2}, 13),
+                                          ({"strength_percent": 10}, 13), ({"strength_percent": 100}, 128)):
+                    settings = profile(**{block[:2]: options})
+                    self.assertEqual(adjustable.translate(effect(block), tuning=settings)[2][2], expected)
+
     def test_all_controls_per_effect(self):
         self.assertEqual(set(tuning.EFFECTS), {effect(block).type for block in ACTIVE})
         for block, (mode, *values) in ACTIVE.items():
@@ -151,7 +162,8 @@ class Tuning(unittest.TestCase):
                 else:
                     self.assertEqual(tuned(start_offset=8)[2][0], values[0] + 8)
                     self.assertEqual(tuned(start_offset=-255)[2][0], 0)
-                    self.assertEqual(tuned(strength_percent=50)[2][mode], max(1, round(values[mode] / 2)))
+                    full = tuned(strength_percent=100)[2][mode]
+                    self.assertEqual(tuned(strength_percent=50)[2][mode], max(1, round(full / 2)))
                 if mode == 2:
                     result = tuned(frequency_percent=400, pressure=38)[2]
                     self.assertEqual((result[1], result[3]), (38, min(255, 4 * values[3])))

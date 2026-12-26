@@ -18,7 +18,8 @@ class Field(NamedTuple):
 
 
 START = Field("start_offset", "Start offset", -255, 255, "Axis counts. Positive moves resistance deeper.")
-STRENGTH = Field("strength_percent", "Strength (%)", 0, 200, "100 follows the game. Zero disables this effect.")
+STRENGTH = Field("strength_percent", "Strength (%)", 0, 200,
+                 "100% uses the translated strength. Zero disables this effect.")
 END = Field("end_offset", "Break offset", -255, 255, "Axis counts. Positive moves breakthrough deeper.")
 RATE = Field("frequency_percent", "Rate (%)", 1, 400, "Scales the translated pulse rate, up to 255.")
 PRESSURE = Field("pressure", "Pressure", 1, 255, "Apex vibration pressure, independent of pulse strength.")
@@ -36,6 +37,7 @@ DELAY_KEYS = frozenset(f.key for f in DELAYS)
 RESISTANCE = (START, STRENGTH)
 BREAK = (START, END, STRENGTH, RELEASE, MARGIN, GAP)
 VIBRATION = (START, STRENGTH, RATE, PRESSURE)
+BANDED_VIBRATION = (0x23, 0x27)  # Gallop and Machine
 EFFECTS = {
     0x01: ("Simple Feedback", RESISTANCE),
     0x02: ("Simple Weapon", BREAK),
@@ -81,7 +83,11 @@ class Tuning(Mapping[int, Adjustment]):
         return len(self.effects)
 
 
-DEFAULTS = Tuning(MappingProxyType({kind: Adjustment(release_after_break=kind == 0x25) for kind in EFFECTS}))
+DEFAULTS = Tuning(MappingProxyType({
+    kind: Adjustment(strength_percent=10 if kind in BANDED_VIBRATION else 100,
+                     release_after_break=kind == 0x25)
+    for kind in EFFECTS
+}))
 
 
 def _validate(field: Field, value: object, name: str) -> None:

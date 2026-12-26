@@ -60,10 +60,17 @@ class TriggerTuningModel(QObject):
     def delayFields(self):
         return [dict(field._asdict(), requiresRelease=False) for field in tuning.DELAYS]
 
+    def _values(self, profile):
+        effect = tuning.document(profile)["effects"][f"{self._kind:02x}"]
+        return {**effect, **{key: getattr(profile, key) for key in tuning.DELAY_KEYS}}
+
     @Property("QVariantMap", notify=changed)
     def values(self):
-        effect = tuning.document(self._draft)["effects"][f"{self._kind:02x}"]
-        return {**effect, **{key: getattr(self._draft, key) for key in tuning.DELAY_KEYS}}
+        return self._values(self._draft)
+
+    @Property("QVariantMap", notify=selectionChanged)
+    def defaults(self):
+        return self._values(tuning.DEFAULTS)
 
     @Property(bool, notify=changed)
     def dirty(self):

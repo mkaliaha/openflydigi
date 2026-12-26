@@ -90,6 +90,12 @@ bits and rejects mask bits above 9. Paired effects require exactly two bits.
 | 00, 05 | Stop in place, withdraw | Ignores 00, sends Normal for 05 | Both map to mode 0. No distinct hold-in-place command |
 | FC–FE | Factory functions | Ignored | Release, never execute a factory operation |
 
+The table gives the translation before user adjustments. The SDL Gallop
+and Machine examples felt much stronger on the Apex 5 than on a wired
+DualSense at 100% strength. Both were closer at 10%, now the default for
+those two effects. This scales the example amplitude byte from 128 to 13.
+It is a subjective comparison. The ratio of physical forces is unknown.
+
 OpenFlydigi releases recognized malformed pairs and ranges, empty
 masks, silent amplitudes and zero rates. Unknown IDs and incomplete blocks
 leave the previous command unchanged. This distinction matters because a
@@ -291,7 +297,7 @@ effect becomes due and handles later crossings without another USB delay.
 In the SDL comparison, both zone 8 examples were still perceptible at full
 press on the original Apex 5 translation and imperceptible on the wired
 DualSense. The exact DualSense cutoff and return positions remain unmeasured.
-In [offline K5 replay](../../tools/replay-apex5-triggers) at 10% strength,
+In [offline K5 replay](../../tools/replay-apex5-triggers) at the default 10% strength,
 both examples switched to Normal at 231. The motor timer showed +80 for
 100 control calls, then zero through the full hold. Vibration returned at
 226 on both sides with both calibration models. These results assume a

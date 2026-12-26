@@ -14,12 +14,11 @@ from functools import lru_cache
 from math import ceil
 
 from . import ds5, effects, relay
-from .domain.trigger_tuning import Adjustment, Tuning
+from .domain.trigger_tuning import BANDED_VIBRATION, DEFAULTS, Adjustment, Tuning
 
 Preset = tuple[int, bytes]
 OFF: Preset = effects.MODE_NORMAL, bytes(5)
 REFERENCE_SPAN = 10_000
-BANDED_VIBRATION = (0x23, 0x27)  # Gallop and Machine
 VIBRATION_REARM_GAP = 5
 # Adjacent packed Weapon zones need a wider ramp to move the native reset
 # toward rest while keeping the break. Codes 1..76 all give the same gain.
@@ -191,7 +190,7 @@ def _byte(value: int) -> int:
 
 
 def preset(kind: int, p: bytes, *, span: int = REFERENCE_SPAN, tuning: Tuning | None = None) -> Preset | None:
-    adjust = tuning.get(kind) if tuning else None
+    adjust = (DEFAULTS if tuning is None else tuning).get(kind)
     result = _preset(kind, p, span, adjust)
     if not adjust or not result or result == OFF:
         return result

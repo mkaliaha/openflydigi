@@ -30,6 +30,57 @@ TestCase {
         TriggerTuningCard { width: 760; tuning: TriggerTuningModel {} }
     }
 
+    function test_reset_individual_trigger_setting() {
+        let card = createTemporaryObject(tuningComponent, suite);
+        verify(card);
+        tryCompare(card.tuning, "ready", true);
+        let l2Reset = findChild(card, "dsTuningReset_l2_delay_ms");
+        verify(!l2Reset.enabled);
+        findChild(card, "dsTuning_l2_delay_ms").moved(12);
+        findChild(card, "dsTuning_r2_delay_ms").moved(34);
+        verify(l2Reset.enabled);
+        waitForRendering(card);
+        mouseClick(l2Reset);
+        compare(card.draft.l2_delay_ms, 0);
+        compare(card.draft.r2_delay_ms, 34);
+        verify(!l2Reset.enabled);
+
+        let toggle = findChild(card, "dsTuningRelease");
+        let releaseReset = findChild(card, "dsTuningReset_release_after_break");
+        findChild(card, "dsTuning_rearm_gap").moved(9);
+        toggle.moved(false);
+        verify(releaseReset.enabled);
+        releaseReset.clicked();
+        compare(toggle.checked, true);
+        compare(card.draft.rearm_gap, 9);
+        verify(!releaseReset.enabled);
+
+        let combo = findChild(card, "dsTuningEffect");
+        combo.activated(combo.model.indexOf("Bow (0x22)"));
+        toggle.moved(true);
+        verify(releaseReset.enabled);
+        releaseReset.clicked();
+        compare(toggle.checked, false);
+
+        for (let name of ["Gallop (0x23)", "Machine (0x27)", "Simple Vibration (0x06)"]) {
+            combo.activated(combo.model.indexOf(name));
+            verify(!releaseReset.visible);
+            let strength = findChild(card, "dsTuning_strength_percent");
+            let reset = findChild(card, "dsTuningReset_strength_percent");
+            strength.moved(75);
+            findChild(card, "dsTuning_start_offset").moved(-10);
+            verify(reset.enabled);
+            reset.clicked();
+            compare(strength.value, name === "Simple Vibration (0x06)" ? 100 : 10);
+            verify(!reset.enabled);
+            compare(card.draft.start_offset, -10);
+            findChild(card, "dsTuningReset_start_offset").clicked();
+            compare(card.draft.start_offset, 0);
+        }
+        compare(card.draft.r2_delay_ms, 34);
+        verify(card.tuning.dirty);
+    }
+
     function test_tune_adjustable_effects() {
         let card = createTemporaryObject(tuningComponent, suite);
         verify(card);

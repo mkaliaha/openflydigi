@@ -9,7 +9,7 @@ import time
 from typing import Callable
 
 from .. import ds5, ds5_trigger_apex5, effects, relay
-from ..domain.trigger_tuning import DEFAULTS, Tuning
+from ..domain.trigger_tuning import BANDED_VIBRATION, DEFAULTS, Tuning
 from ..storage import trigger_tuning
 from .legacy_feedback import MAX_EDGES, Command, Inbox, LegacyFeedback, Trigger, writer
 
@@ -20,7 +20,7 @@ REFRESH_WINDOW = 0.001
 def _travel_key(cmd: Trigger) -> tuple[int, bytes] | None:
     """Keep the original endpoints even when K5 presets are byte-identical."""
     if cmd.mode == effects.MODE_RECOIL or (
-            cmd.mode == effects.MODE_SNIPER and cmd.source.type in ds5_trigger_apex5.BANDED_VIBRATION):
+            cmd.mode == effects.MODE_SNIPER and cmd.source.type in BANDED_VIBRATION):
         return cmd.source.type, cmd.source.params[:2]
     return None
 
