@@ -10,21 +10,31 @@ from .. import charger, device
 from ..application.dock import Observation
 from ..domain.cd2 import SWITCHES, SwitchChange
 from ..domain.devices import Driver, valid_uid
-from ..domain.dock import DockLights
+from ..domain.dock import DockLights, DockTarget
 from .access import verify_legacy
 
 
 class CD2:
     def __init__(self, dock: Any, *, expected_uid: str,
+                 target: DockTarget | None = None,
                  check_cancelled: Callable[[], None] | None = None) -> None:
         if not valid_uid(expected_uid, Driver.DOCK):
             raise device.DeviceNotFound("Select a dock with a verified UID")
+        if target is not None and target.uid != expected_uid:
+            raise device.DeviceNotFound("Selected charging dock UID changed")
+        self.target = target
         self.dock = dock
         self.uid = expected_uid
         self.check_cancelled = check_cancelled
 
     def _verify(self) -> dict:
-        return verify_legacy(self.dock, kind="dock", expected_uid=self.uid)
+        info = verify_legacy(self.dock, kind="dock", expected_uid=self.uid)
+        current = DockTarget(self.uid, info["device_type"], info.get("usb_product"))
+        if self.target is None:
+            self.target = current
+        elif self.target != current:
+            raise device.DeviceNotFound("Selected charging dock edition or USB product changed")
+        return info
 
     def _before_write(self) -> None:
         self._verify()
@@ -33,6 +43,8 @@ class CD2:
 
     def _header(self) -> DockLights:
         cfg = charger.read_led_config(self.dock)
+        if cfg.colour_count != len(cfg.colours):
+            raise charger.ProtocolError("Invalid dock LED palette count")
         return DockLights(cfg.mode, cfg.brightness, cfg.period, cfg.direction, tuple(cfg.colours))
 
     def inspect(self) -> Observation:

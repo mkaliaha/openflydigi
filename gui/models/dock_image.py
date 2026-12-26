@@ -48,7 +48,7 @@ IMAGE_FIT_MODES = ["Fill the panel", "Fit inside", "Stretch"]
 # for. Nothing about the *computed* effects changes: their periods are Space
 # Station's own slider values, uploaded unaltered, and they already play at
 # whatever the dock does with them.
-PERIOD_MS = 20
+PERIOD_MS = cd2.PERIOD_MS
 DEFAULT_INTERVAL_MS = 100
 INTERVAL_MIN_MS = PERIOD_MS                  # one unit
 INTERVAL_MAX_MS = 255 * PERIOD_MS            # `period` is one byte
@@ -145,6 +145,11 @@ class DockImage:
         self._crop = self.frame.snapshot()
 
     @property
+    def edit_key(self):
+        """Track the reviewed picture without sampling the whole animation on each edit."""
+        return (self.revision, self.trim, self.interval) if self.images else None
+
+    @property
     def sampled(self):
         return self._computed == self.revision
 
@@ -167,6 +172,15 @@ class DockImage:
         colours = self.sample(index)
         if index not in self._hexed:
             self._hexed[index] = [to_hex(colour) for colour in colours]
+        return self._hexed[index]
+
+    def stock_colours(self, rgb):
+        """Show packed LED values directly. No image sampling or brightness scaling."""
+        index = self.preview_frame
+        if index not in self._hexed:
+            stride = 3 * cd2.LED_COUNT
+            frame = rgb[index * stride:(index + 1) * stride]
+            self._hexed[index] = [to_hex(frame[i:i + 3]) for i in range(0, stride, 3)]
         return self._hexed[index]
 
     def pack(self):

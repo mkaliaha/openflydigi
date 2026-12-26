@@ -63,8 +63,10 @@ class FakeDock:
 
     def __init__(self, device_type=0, uid=UID, nickname=None,
                  path="/dev/hidraw-fake", firmware=FIRMWARE, docked=False,
-                 battery=0, usb_product=None):
+                 battery=0, usb_product=None, entry_for=None):
         self.path = path
+        self.present = True
+        self._entry_for = entry_for
         self.device_type = device_type
         self.usb_product = usb_product
         self.uid = uid
@@ -115,6 +117,12 @@ class FakeDock:
         self.close()
 
     def send(self, buf, wait=0.3, until=None):
+        if self._entry_for is not None:
+            entry = self._entry_for(self.path)
+            if entry is None or not entry.get("present", True):
+                raise OSError("emulated CD2 disconnected")
+        if not self.present:
+            raise OSError("emulated CD2 disconnected")
         buf = bytes(buf)
         if len(buf) < 6 or buf[1] != 0x5A or buf[2] != 0xA5:
             return []
@@ -237,7 +245,7 @@ class FakeDock:
         self.packs.append((index, bytes(payload[5:5 + size])))
         if len(self.packs) == self.advertised_packs:
             self._commit()
-        return self._reply(charger.CMD_WRITE_LED_PACK, b"\x00")
+        return self._reply(charger.CMD_WRITE_LED_PACK, payload[:4] + b"\x00")
 
     def _commit(self):
         blob = b"".join(pack for _, pack in sorted(self.packs))
@@ -291,7 +299,7 @@ def dock_type_for(model, default=0):
     raise ValueError(f"{model!r} is not a CD2 edition -- {known}")
 
 
-def build_dock(path, index, entry):
+def build_dock(path, index, entry, *, entry_for=None):
     """One mock dock, from one entry of the bus spec.
 
     The uid is derived from the device's place in the spec unless one is given,
@@ -303,7 +311,7 @@ def build_dock(path, index, entry):
         raw = bytes.fromhex(str(uid).replace(":", ""))
     else:
         raw = bytes([index & 0xFF]) + UID[1:]
-    return FakeDock(device_type=dock_type_for(entry.get("type")),
+    return FakeDock(device_type=dock_type_for(entry.get("type")), entry_for=entry_for,
                     uid=raw, nickname=entry.get("nickname"), path=path, usb_product=entry.get("usb_product"),
                     firmware=entry.get("firmware", FIRMWARE),
                     docked=bool(entry.get("docked", False)),

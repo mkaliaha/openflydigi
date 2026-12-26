@@ -6,7 +6,21 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from .devices import Driver, valid_uid
+from .models import is_cd2
+
 Colour = tuple[int, int, int]
+
+
+@dataclass(frozen=True)
+class DockTarget:
+    uid: str
+    device_type: int
+    usb_product: int | None = None
+
+    def __post_init__(self) -> None:
+        if not valid_uid(self.uid, Driver.DOCK) or not is_cd2(self.device_type, self.usb_product):
+            raise ValueError("Select an identified CD2 dock.")
 
 
 @dataclass(frozen=True)
@@ -38,6 +52,11 @@ class DockRequest:
 
 
 @dataclass(frozen=True, eq=False)
+class DockUpload(DockRequest):
+    target: DockTarget | None
+
+
+@dataclass(frozen=True, eq=False)
 class DockRefresh(DockRequest):
     recovering: bool
 
@@ -47,6 +66,7 @@ class SwitchRequest(DockRequest):
     name: str
     previous: bool
     value: bool
+    target: DockTarget | None = None
 
 
 @dataclass
@@ -54,8 +74,9 @@ class DockSession:
     selection: DockSelection
     draft: DockLights
     observed: DockLights | None = None
+    target: DockTarget | None = None
     read: DockRefresh | None = None
-    upload: DockRequest | None = None
+    upload: DockUpload | None = None
     submitted: DockLights | None = None
     confirmed: dict[str, bool] = field(default_factory=dict)
     pending: dict[str, SwitchRequest] = field(default_factory=dict)
@@ -88,7 +109,7 @@ class DockSession:
         self._wanted[name] = value
         if name in self.pending:
             return None
-        request = SwitchRequest(self.selection, name, self.confirmed.get(name, False), value)
+        request = SwitchRequest(self.selection, name, self.confirmed.get(name, False), value, self.target)
         self.pending[name] = request
         return request
 
@@ -114,10 +135,10 @@ class DockSession:
     def dirty(self) -> bool:
         return self.observed is not None and self.draft != self.observed
 
-    def start_upload(self) -> DockRequest:
+    def start_upload(self) -> DockUpload:
         if self.upload is not None:
             raise ValueError("A dock upload is already in progress.")
-        self.upload = DockRequest(self.selection)
+        self.upload = DockUpload(self.selection, self.target)
         self.submitted = self.draft
         return self.upload
 
@@ -133,11 +154,11 @@ class DockSession:
         self.submitted = None
         return True
 
-    def lighting_read(self, fresh: DockLights) -> None:
+    def lighting_read(self, fresh: DockLights, *, keep_draft: bool = False) -> None:
         # The worker delivers accepted jobs in order. A refresh arriving
         # during an upload predates it. A refresh arriving after it is newer.
         if self.upload is not None:
             return
-        if not self.dirty:
+        if not keep_draft and not self.dirty:
             self.draft = fresh
         self.observed = fresh

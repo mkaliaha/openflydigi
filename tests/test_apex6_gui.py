@@ -260,21 +260,24 @@ class DeviceQueueTests(unittest.TestCase):
         from flydigi.mock.dock import FakeDock
         from gui.models.dock import DockModel
 
-        for event in ("replace", "retire", "reselect", "after start"):
+        for event in ("disconnect", "retire", "reselect", "after start"):
             with self.subTest(event=event):
                 port = DeviceWorker()
                 dock = FakeDock()
                 selector = "uid:" + dock.uid.hex()
                 model = DockModel()
                 model.selectionChanged.connect(port.select_dock)
+                model.refreshRequested.connect(port.load_dock)
+                port.dock_state.connect(model.readFinished)
                 model.lightingRequested.connect(port.write_dock_lighting)
-                model.setSelector(selector)
+                with patch("flydigi.registry.open_dock", return_value=dock):
+                    model.setSelector(selector)
                 encode = lighting.serialise
 
                 def during_encoding(config):
                     result = encode(config)
-                    if event == "replace":
-                        dock.uid = b"\xcc" * 13
+                    if event == "disconnect":
+                        dock.present = False
                     if event == "retire":
                         model.setSelector("")
                     return result

@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from flydigi import device, registry
 from flydigi.application import dock as operations
 from flydigi.domain.cd2 import SwitchChange
-from flydigi.domain.dock import DockLights, DockRequest, SwitchRequest
+from flydigi.domain.dock import DockLights, DockRequest, DockUpload, SwitchRequest
 from flydigi.drivers.dock import CD2
 
 from . import reports
@@ -22,8 +22,13 @@ def _with_dock(io, request, work, what):
         kind, _, uid = request.selector.partition(":")
         if kind != "uid" or not uid:
             raise device.DeviceNotFound("Select a dock with a verified UID")
+        target = None
+        if isinstance(request, (DockUpload, SwitchRequest)):
+            target = request.target
+            if target is None:
+                raise device.DeviceNotFound("Read the selected dock before changing its settings.")
         with registry.open_dock(request.selector) as handle:
-            port = CD2(handle, expected_uid=uid, check_cancelled=io.check_cancelled)
+            port = CD2(handle, expected_uid=uid, target=target, check_cancelled=io.check_cancelled)
             io.check_cancelled()
             return work(port)
     except Exception as exc:
@@ -73,8 +78,8 @@ class ChangeDockSwitch(Task):
 
 @dataclass(frozen=True)
 class WriteDockLighting(Task):
-    request: DockRequest
-    wanted: DockLights
+    request: DockUpload
+    wanted: DockLights | operations.StockUpload
     needs_ready = False
 
     def reject(self, publish):
@@ -82,7 +87,7 @@ class WriteDockLighting(Task):
 
     def run(self, io: DeviceExecutor):
         request = self.request
-        io.publish(reports.DockStatus(request, "Computing the dock's frames…"))
+        io.publish(reports.DockStatus(request, "Preparing the dock’s frames…"))
 
         def prepared(frames):
             io.publish(reports.DockStatus(request, f"Uploading {frames} frame(s) to the dock…"))
@@ -98,7 +103,7 @@ class WriteDockLighting(Task):
             return
         if result.header_confirmed:
             io.publish(reports.DockStatus(
-                request, f"Dock lighting: {result.frames} frame(s) in {result.packets} packet(s)"))
+                request, f"Dock lighting: {result.frames} frame(s) in {result.packets} packet(s). Header confirmed."))
         else:
             io.publish(reports.DockFailed(request, "Dock lighting unconfirmed by header readback."))
         io.publish(reports.DockFinished(request, result.header_confirmed, result.observed))

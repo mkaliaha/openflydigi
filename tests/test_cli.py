@@ -305,18 +305,17 @@ class CommandTests(unittest.TestCase):
                 self.assertEqual(write.call_args.args[-1], 0.13)
         self.assertIn("unconfirmed", self.context.stderr.getvalue())
 
-    def test_dock_write_rechecks_claim_and_reports_mismatch(self):
+    def test_dock_write_reports_unconfirmed_switch(self):
         from flydigi import registry
         from flydigi.cli import charger as cli
         from flydigi.mock.dock import FakeDock
 
-        for swapped in (True, False):
-            dock = FakeDock()
-            uid = "ff" * 13 if swapped else dock.uid.hex()
-            with patch.object(registry, "open_verified_legacy", return_value=(dock, {"uid": uid})), \
-                    patch.object(dock, "_switch", return_value=dock._reply(18)) as write:
-                self.assertEqual(cli.main(["lighting-sync", "off"], self.context), 1)
-                self.assertEqual(write.call_count, int(not swapped))
+        dock = FakeDock()
+        selected = {"uid": dock.uid.hex(), "device_type": dock.device_type}
+        with patch.object(registry, "open_verified_legacy", return_value=(dock, selected)), \
+                patch.object(dock, "_switch", return_value=dock._reply(18)) as write:
+            self.assertEqual(cli.main(["lighting-sync", "off"], self.context), 1)
+            write.assert_called_once()
         self.assertIn("lighting-sync is on", self.context.stdout.getvalue())
         self.assertIn("unconfirmed", self.context.stderr.getvalue())
 

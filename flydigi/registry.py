@@ -282,7 +282,7 @@ def describe(entry):
     return "  ".join(parts)
 
 
-def find(selector=None, kinds=KINDS, deep=True, *, skip_busy=False):
+def find(selector=None, kinds=KINDS, deep=True, *, skip_busy=False, require_unique=False):
     """The one device `selector` names. Raises rather than picking for you.
 
     `deep` by default: a selector may be a nickname or a uid, and neither is
@@ -294,6 +294,8 @@ def find(selector=None, kinds=KINDS, deep=True, *, skip_busy=False):
     had: naming nothing is what every caller that has only ever seen one device
     does, and answering it with "that is ambiguous" would turn plugging in a
     second device into an error in the tools that have not been pointed at one.
+    With `require_unique`, reject an ambiguous default and duplicate full
+    identities even when a path or nickname singles out a row.
     """
     if selector is not None:
         selector = selector.strip()
@@ -305,6 +307,8 @@ def find(selector=None, kinds=KINDS, deep=True, *, skip_busy=False):
     if not found:
         raise DeviceNotFound(_nothing_matched(selector, kinds))
     if not selector:
+        if require_unique and len(found) > 1:
+            raise Ambiguous("Multiple devices found. Select one with --device uid:UID.")
         return found[0]
     if len(found) > 1:
         names = ", ".join(f"{e['path']} ({label(e)})" for e in found)
@@ -312,6 +316,9 @@ def find(selector=None, kinds=KINDS, deep=True, *, skip_busy=False):
             f"{selector!r} matches more than one device: {names}. Name one of "
             f"them exactly, or use its uid -- `flydigi-devices list` prints "
             f"both.")
+    if require_unique and found[0].get("uid") and sum(
+            e.get("uid") == found[0]["uid"] for e in entries) > 1:
+        raise Ambiguous("Multiple devices have the selected UID.")
     return found[0]
 
 
@@ -421,17 +428,23 @@ def require_legacy_uid(uid):
     return uid
 
 
-def open_verified_legacy(selector=None, *, kind=KIND_PAD, capability=None, expected_uid=None):
+def open_verified_legacy(selector=None, *, kind=KIND_PAD, capability=None, expected_uid=None,
+                         require_unique=False):
     """Open one legacy device and return the handle and verified observation.
 
     Named selectors bind to the full identity discovered at lookup. For a
     direct path or the legacy first-device default the first handle supplies
     the identity. Carry it across prompts and verify again under the claim.
+    CD2 writes require unique discovery even for a path and bind its edition.
     """
     if selector is not None and not selector.strip():
         raise DeviceNotFound("Empty device selector")
-    if selector and _node_selector(selector) is None:
-        entry = find(selector, kind)
+    node = _node_selector(selector) if selector else None
+    if require_unique or (selector and node is None):
+        # Discovery must preserve direct node semantics. A missing path
+        # cannot be satisfied by a different device with that nickname.
+        lookup = f"path:{node}" if node is not None else selector
+        entry = find(lookup, kind, require_unique=require_unique)
         uid = require_legacy_uid(entry.get("uid"))
         if expected_uid is not None and expected_uid != uid:
             raise DeviceNotFound(f"Selected {NOUNS[kind]} UID changed")
@@ -441,6 +454,10 @@ def open_verified_legacy(selector=None, *, kind=KIND_PAD, capability=None, expec
         with handle.claim():
             found = verify_legacy(handle, kind=kind, capability=capability,
                                   expected_uid=expected_uid)
+            if require_unique and kind == KIND_DOCK and (
+                    found["device_type"] != entry["device_type"]
+                    or found.get("usb_product") != entry["info"].get("usb_product")):
+                raise DeviceNotFound("Selected charging dock edition or USB product changed")
         return handle, found
     except BaseException:
         handle.close()

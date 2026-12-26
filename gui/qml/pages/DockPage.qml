@@ -36,6 +36,8 @@ Kirigami.ScrollablePage {
         function onSelectionChanged() {
             page.editingColour = -1
             colourDialog.close()
+            pictureDialog.close()
+            stockPicker.dismiss()
         }
     }
 
@@ -52,11 +54,21 @@ Kirigami.ScrollablePage {
         onTriggered: App.dock.previewFrame = App.dock.previewFrame + 1
     }
 
+    StockPicker {
+        id: stockPicker
+        prefix: "dock"
+        currentLabel: "This dock"
+        editions: App.dock.stockEditions
+        onAboutToShow: App.dock.refreshStockCache()
+        onPicked: (sku, allowDownload) => App.dock.pickStock(sku, allowDownload)
+    }
+
     Dialogs.FileDialog {
         id: pictureDialog
         objectName: "dockPictureDialog"
-        title: "Choose a picture for the dock"
-        nameFilters: ["Images and animations (*.png *.jpg *.jpeg *.gif *.bmp *.webp)",
+        title: "Choose a picture or stock animation for the dock"
+        nameFilters: ["Images and animations (*.png *.jpg *.jpeg *.gif *.bmp *.webp *.dat)",
+                      "Flydigi CD2 stock animations (*.dat)",
                       "All files (*)"]
         onAccepted: App.dock.openImage(selectedFile)
     }
@@ -236,10 +248,27 @@ Kirigami.ScrollablePage {
             FormComboBox {
                 objectName: "dockModeBox"
                 text: "Effect"
-                description: "162 LEDs, computed here and uploaded as frames"
+                description: App.dock.isDefault && !App.dock.hasStock
+                    ? "The dock reports Default. Pick an animation to preview or restore it."
+                    : "Applying lighting replaces the animation on all 162 LEDs."
+                displayText: App.dock.isDefault ? "Default" : currentText
                 model: App.dock.modeNames
                 currentIndex: App.dock.modeIndex
                 onActivated: (index) => App.dock.modeIndex = index
+            }
+
+            FormCard.FormDelegateSeparator {}
+
+            FormCard.FormButtonDelegate {
+                objectName: "dockPickStockButton"
+                text: "Pick stock animation…"
+                description: App.dock.hasStockEdition
+                    ? "Restore this dock’s animation or use another edition as Custom."
+                    : "No stock mapping for DeviceType " + App.dock.deviceType
+                      + ". You can still send another edition as Custom."
+                icon.name: "folder-pictures"
+                enabled: !App.dock.busy && !App.dock.loadingStock
+                onClicked: stockPicker.open()
             }
 
             FormCard.FormDelegateSeparator {
@@ -422,12 +451,21 @@ Kirigami.ScrollablePage {
         FormCard.FormHeader {
             Layout.fillWidth: true
             visible: App.dock.present && App.dock.isPicture
-            title: "Picture"
+            title: App.dock.hasStock ? "Stock animation" : "Picture"
         }
 
         FormCard.FormCard {
             Layout.fillWidth: true
             visible: App.dock.present && App.dock.isPicture
+
+            FormCard.FormTextDelegate {
+                objectName: "dockStockReview"
+                visible: App.dock.hasStock
+                text: App.dock.imageName
+                description: (App.dock.isDefault ? "Default" : "Custom") + " · "
+                    + App.dock.frameCount + " frames · " + App.dock.intervalMs + " ms per frame · "
+                    + App.dock.brightness + "% brightness"
+            }
 
             // What the dock will show, on the panel it will show it on. One
             // pixel per LED is a drastic resampling — a photograph becomes 162
@@ -495,7 +533,7 @@ Kirigami.ScrollablePage {
                         Layout.preferredWidth: 0
                         elide: Text.ElideMiddle
                         text: App.dock.hasImage ? App.dock.imageName
-                                                : "PNG, JPEG or an animated GIF"
+                                                : "Image, animated GIF or stock .dat"
                         color: App.dock.hasImage ? Kirigami.Theme.textColor
                                                  : Kirigami.Theme.disabledTextColor
                     }
@@ -504,6 +542,7 @@ Kirigami.ScrollablePage {
                         objectName: "dockChoosePictureButton"
                         text: "Choose picture…"
                         icon.name: "document-open"
+                        enabled: !App.dock.busy && !App.dock.loadingStock
                         onClicked: pictureDialog.open()
                     }
 
@@ -511,7 +550,7 @@ Kirigami.ScrollablePage {
                         objectName: "dockClearPictureButton"
                         text: "Clear"
                         icon.name: "edit-clear"
-                        enabled: App.dock.hasImage
+                        enabled: !App.dock.busy && App.dock.hasImage
                         onClicked: App.dock.clearImage()
                     }
                 }
@@ -528,7 +567,7 @@ Kirigami.ScrollablePage {
             }
 
             FormCard.FormDelegateSeparator {
-                visible: App.dock.hasImage
+                visible: App.dock.hasImage && !App.dock.hasStock
             }
 
             // The crop stage. The window in the middle is the 334x304 canvas
@@ -538,7 +577,7 @@ Kirigami.ScrollablePage {
                 objectName: "dockCropRow"
                 background: null
                 hoverEnabled: false
-                visible: App.dock.hasImage
+                visible: App.dock.hasImage && !App.dock.hasStock
 
                 contentItem: CropStage {
                     prefix: "dock"
@@ -552,12 +591,12 @@ Kirigami.ScrollablePage {
             }
 
             FormCard.FormDelegateSeparator {
-                visible: App.dock.hasImage
+                visible: App.dock.hasImage && !App.dock.hasStock
             }
 
             FormComboBox {
                 objectName: "dockFitBox"
-                visible: App.dock.hasImage
+                visible: App.dock.hasImage && !App.dock.hasStock
                 text: "Fit"
                 description: "how the picture starts out in the window — "
                            + "Space Station offers no choice here and always "
@@ -568,7 +607,7 @@ Kirigami.ScrollablePage {
             }
 
             FormCard.FormDelegateSeparator {
-                visible: App.dock.hasImage && App.dock.sourceFrameCount > 1
+                visible: App.dock.hasImage && !App.dock.hasStock && App.dock.sourceFrameCount > 1
             }
 
             // The trim bar. Both ends are inclusive frame indices, as Space
@@ -578,7 +617,7 @@ Kirigami.ScrollablePage {
                 objectName: "dockTrimRow"
                 background: null
                 hoverEnabled: false
-                visible: App.dock.hasImage && App.dock.sourceFrameCount > 1
+                visible: App.dock.hasImage && !App.dock.hasStock && App.dock.sourceFrameCount > 1
 
                 contentItem: ColumnLayout {
                     spacing: Kirigami.Units.smallSpacing
@@ -696,6 +735,7 @@ Kirigami.ScrollablePage {
                     }
 
                     Controls.SpinBox {
+                        id: frameInterval
                         objectName: "dockPictureInterval"
                         from: App.dock.intervalMin
                         to: App.dock.intervalMax
@@ -709,6 +749,18 @@ Kirigami.ScrollablePage {
                         // scroll over the box retimes the animation instead of
                         // moving the page. See components/FormComboBox.qml.
                         wheelEnabled: false
+                        // Commit the same timing the wedge and the dock will use,
+                        // even when a typed value rounds back to the current step.
+                        valueFromText: (text, locale) => {
+                            try {
+                                const ms = Number.fromLocaleString(locale, text);
+                                if (Number.isInteger(ms)) {
+                                    const step = App.dock.hasStock ? frameInterval.stepSize : 1;
+                                    return Math.round(ms / step) * step;
+                                }
+                            } catch (error) {}
+                            return frameInterval.value;
+                        }
                         onValueModified: App.dock.intervalMs = value
                     }
 
@@ -722,7 +774,9 @@ Kirigami.ScrollablePage {
                         // because the number is measured rather than assumed:
                         // Space Station writes it as though a unit were 10 ms
                         // and their animations play at half speed on the dock.
-                        text: "ms per frame — the GIF's own average to start "
+                        text: App.dock.hasStock
+                            ? "ms per frame. Changing the original timing sends the animation as Custom."
+                            : "ms per frame — the GIF's own average to start "
                             + "with. The dock stores this in units of "
                             + App.dock.intervalStep + " ms, so that is what it "
                             + "rounds to."
@@ -749,26 +803,17 @@ Kirigami.ScrollablePage {
             // screen and it is always below the work.
             DockApplyRow {
                 objectName: "dockPictureApplyRow"
-                hint: App.dock.hasImage
+                hint: App.dock.hasStock
+                    ? (App.dock.isDefault ? "Restore this dock’s Default animation."
+                                          : "Send this animation as Custom.")
+                      + " This overwrites the current frames. They cannot be backed up."
+                    : App.dock.hasImage
                     ? "The dock plays frames rather than generating them, so "
                       + "this sends every frame of the picture as it is framed "
                       + "above."
                     : "Choose a picture first — a custom effect with no frames "
                       + "would leave the dock playing whatever is still in its "
                       + "frame memory."
-            }
-        }
-
-        FormCard.FormCard {
-            Layout.fillWidth: true
-            visible: App.dock.present
-
-            FormCard.FormTextDelegate {
-                objectName: "dockDefaultNote"
-                text: "One of Flydigi's effects is missing"
-                description: "“Default” is not computed by Space Station either "
-                           + "— it uploads a file its installer ships, which "
-                           + "this project does not have."
             }
         }
     }

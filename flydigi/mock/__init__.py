@@ -225,7 +225,7 @@ def instance(path):
     kind, index, entry = found
     if kind == KIND_DOCK:
         from .dock import build_dock
-        fake = build_dock(path, index, entry)
+        fake = build_dock(path, index, entry, entry_for=entry_for)
     elif entry.get("code") == "k6" or (entry.get("code") == "f5" and entry.get("dialect") == "gpa6"):
         from .apex6 import build_pad
         fake = build_pad(path, index, entry, entry_for=entry_for)

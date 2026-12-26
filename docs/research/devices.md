@@ -477,9 +477,9 @@ reply     [0] 0x5A  [1] 0xA5  [2] cmd  [3] len  [4..] payload
 `len` counts bytes `[3]` and `[4]` themselves, so it is `2 + len(payload)`. The reply checksum
 position was verified against every read this project makes — heartbeat, uid, nickname, LED
 config and the unsolicited status report — and predicted the byte the dock actually sent in all
-five cases. The one exception seen is the command-97 ack, which puts it at `[3 + len]`. Flydigi
-never check a reply checksum anywhere (`ParseAckData` matches on the command byte alone), so
-neither does this; a write is confirmed by reading it back.
+five cases. The one exception seen is the command-97 ack, which puts it at `[3 + len]`.
+The Windows SDK matches the command byte. Web Space Station checks both checksum positions.
+OpenFlydigi checks the lighting acknowledgements and confirms the header by reading it back.
 
 Measured: **a short output report is accepted.** 32-, 64- and 65-byte writes of the same
 heartbeat drew identical replies, so Linux hidraw not zero-padding the way hidapi-on-Windows
@@ -534,9 +534,9 @@ header. `useColorCount` is a field of its own rather than the palette's length, 
 preset table has the two disagreeing in both directions, which is itself evidence the dock does
 not use the byte to locate the frame data.
 
-**Packet-count divergence from the reference.** Flydigi advertises `len // 50 + 1` packs while sending
+**Packet-count divergence from the Windows SDK.** The SDK advertises `len // 50 + 1` packs while sending
 `ceil(len / 50)`; the two agree unless the blob divides by 50 exactly, and there they promise the
-dock a pack they never send. This project sends the actual count. Their arithmetic is reachable — a custom
+dock a pack they never send. OpenFlydigi and Web Space Station send the actual count. A custom
 animation of four frames is 1950 bytes, 39 packs against an advertised 40.
 
 Every pack waits for its own ack. There is no inter-packet delay anywhere in Flydigi's stack and
@@ -569,16 +569,47 @@ reference rather than derived from the dock geometry. Three LED-position sets ar
 `dock_picture.LED_PIXELS` is where a picture is sampled from, `dock_picture.wedge_centres` is where the
 preview draws its circles, and this is a synthetic grid these two effects were written against.
 
-**`Default` cannot be computed and is refused rather than approximated.** Space Station does not
-compute it either: `read_default_config` reads
-`Configs/Charger/cd2/default/default_mapping_<deviceType>.dat`, a serialised
-`ChargerMappingConfigBean` its installer ships, and uploads those frames. Hardware evidence:
-applying `Default` in Space Station puts the Flydigi logo animation on the dock. The file is not in
-this repository and `tools/fetch-configs` does not fetch it. Importing one from a Windows install
-requires these field numbers: `ChargerMappingConfigBean
-{cfgId 1, title 2, currentLedConfig 7, ledConfigOptions 8, advancedLedConfig 9}`,
-`ChargerLedConfig {mode 1, period 2, brightness 3, color[] 4, useColorCount 5, direction 6,
-frames[] 7}`, `FramedLedColor {brightness 1, colors[] 2}`, `Color {red 1, green 2, blue 3}`.
+### CD2 stock mappings
+
+Space Station restores Default by uploading a complete animation with commands
+97 and 98. [Web Space Station 5.0.3.12](https://space_station.flydigi.com/assets/vendor-dock-wBnczrDL.js)
+maps each dock DeviceType (0–10) to an individual HTTPS asset. The
+[CD2 catalog and decoder](../../flydigi/codecs/cd2_stock.py) pin each filename,
+size, frame count, original SHA-256 and SHA-256 of the complete LED payload.
+The Windows 4.2.3.1 files under
+`Configs/Charger/cd2/default/default_mapping_<deviceType>.dat` match types
+0–9 byte for byte. That installer lacks type 10.
+
+Each file is one protobuf `ChargerMappingConfigBean`. Its `cfgId` and
+title do not identify the edition. Only field 7 supplies the animation.
+
+| Message | Fields |
+|---|---|
+| ChargerMappingConfigBean | cfgId 1, title 2, currentLedConfig 7, ledConfigOptions 8, advancedLedConfig 9 |
+| ChargerLedConfig | mode 1, period 2, brightness 3, color[] 4, useColorCount 5, direction 6, frames[] 7 |
+| FramedLedColor | brightness 1, colors[] 2 |
+| Color | red 1, green 2, blue 3 |
+
+Each frame holds 162 colors in LED order. Missing channels are zero and an
+empty Color still occupies one LED. Frame brightness equals the header
+brightness. Keep duplicates and black frames, preserve RGB bytes and encode
+brightness once. Timing uses the measured CD2 unit of 20 ms. The web
+serializer and the simulated dock transfers agree across 1,100 frames,
+534,672 bytes and 10,698 data packets.
+
+* Standard (0) uses 83 frames at 40 ms. The web editor's embedded fallback
+  can reuse those frames with another period. It provides no evidence about
+  the artwork on an unlisted edition.
+* Skirk (3) uses 50 frames at 40 ms, brightness 50, direction 1 and two
+  colors (`#5A09E6`, `#372EE6`). The exact Default header retains that palette.
+* EVA Ayanami Rei (10) uses 200 frames at 20 ms and brightness 90.
+  Every other file except Skirk uses brightness 100. Only Skirk has a palette.
+
+Mode 2 requires the verified matching edition. Mode 3 preserves the chosen
+RGB sequence and brightness with an empty palette and direction zero.
+Command 20 reports only the header. The earlier Space Station Default
+observation showed a Flydigi logo. There is no way to compare these files
+with the frames a particular unit shipped with by reading its header.
 
 ### Picture and GIF sampling
 

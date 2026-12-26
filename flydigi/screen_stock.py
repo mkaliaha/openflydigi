@@ -12,7 +12,7 @@ from pathlib import Path
 
 from . import downloads, games
 from .codecs.panel import FRAME_LEN
-from .storage import files
+from .storage import stock
 
 WEB = "https://space_station.flydigi.com/assets/"
 INSTALLER = ("https://tencent-android.cdn.flydigi.com/PC/SpaceStation4.0/"
@@ -69,12 +69,7 @@ IMAGES = {
 
 def matching_editions(data: bytes, *, downloaded_for: int | None = None) -> tuple[int, ...]:
     """A .bin has no edition metadata. Several editions share the same bytes."""
-    digest = hashlib.sha256(data).hexdigest()
-    matches = tuple(sku for sku, image in IMAGES.items()
-                    if image.size == len(data) and image.sha256 == digest)
-    if downloaded_for is not None and downloaded_for not in matches:
-        raise ValueError("Flydigi stock image failed size or SHA-256 verification.")
-    return matches
+    return stock.matching_editions(IMAGES, data, downloaded_for=downloaded_for)
 
 
 def path_for(device_type: int) -> Path:
@@ -82,19 +77,7 @@ def path_for(device_type: int) -> Path:
 
 
 def cached_files() -> dict[int, Path]:
-    """Index verified local files, including those saved under a shared edition."""
-    found: dict[int, Path] = {}
-    for sku, image in IMAGES.items():
-        if sku in found:
-            continue
-        path = path_for(sku)
-        try:
-            data = files.read(path, maximum=image.size, label="stock image")
-            editions = matching_editions(data, downloaded_for=sku)
-        except (OSError, ValueError):
-            continue
-        found.update(dict.fromkeys(editions, path))
-    return found
+    return stock.cached_files(IMAGES, path_for)
 
 
 def _installer_images() -> dict[int, bytes]:
@@ -130,10 +113,5 @@ def fetch(device_type: int, *, before_download: Callable[[], None] | None = None
         images = {device_type: downloads.read(WEB + image.source, image.size, timeout=90)}
     else:
         images = _installer_images()
-    # Check the whole batch before publishing any of it.
-    for sku, data in images.items():
-        matching_editions(data, downloaded_for=sku)
-    for sku, data in images.items():
-        if sku not in cached:
-            files.write_atomic(path_for(sku), data)
+    stock.publish(IMAGES, path_for, cached, images)
     return path_for(device_type)

@@ -50,80 +50,13 @@ Kirigami.ScrollablePage {
         onAccepted: App.screen.open(selectedFile)
     }
 
-    Kirigami.Dialog {
+    StockPicker {
         id: stockPicker
-        parent: Controls.Overlay.overlay
-        objectName: "screenStockPicker"
-        title: "Pick stock animation"
-        preferredWidth: Kirigami.Units.gridUnit * 28
-        standardButtons: Kirigami.Dialog.Cancel
+        prefix: "screen"
+        currentLabel: "This controller"
+        editions: App.screen.stockEditions
         onAboutToShow: App.screen.refreshStockCache()
-
-        ColumnLayout {
-            spacing: 0
-            Repeater {
-                model: App.screen.stockEditions
-                delegate: Controls.ItemDelegate {
-                    id: entry
-                    required property var modelData
-                    objectName: "screenStockEdition" + modelData.sku
-                    Layout.fillWidth: true
-                    text: modelData.name
-                    icon.name: modelData.downloaded ? "image-x-generic" : "download"
-                    contentItem: RowLayout {
-                        spacing: Kirigami.Units.mediumSpacing
-                        Kirigami.Icon {
-                            source: entry.icon.name
-                            implicitWidth: Kirigami.Units.iconSizes.smallMedium
-                            implicitHeight: width
-                        }
-                        Controls.Label {
-                            Layout.fillWidth: true
-                            text: entry.text
-                            wrapMode: Text.Wrap
-                        }
-                        Controls.Label {
-                            visible: entry.modelData.current
-                            text: "This controller"
-                            font.bold: true
-                        }
-                        Controls.Label {
-                            visible: !entry.modelData.downloaded
-                            text: entry.modelData.size
-                        }
-                    }
-                    onClicked: {
-                        if (modelData.downloaded) {
-                            stockPicker.close();
-                            App.screen.pickStock(modelData.sku, false);
-                        } else {
-                            downloadPrompt.edition = modelData;
-                            downloadPrompt.open();
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    Kirigami.PromptDialog {
-        id: downloadPrompt
-        parent: Controls.Overlay.overlay
-        objectName: "screenDownloadPrompt"
-        property var edition
-        title: "Download stock animation?"
-        subtitle: edition ? edition.name + " · " + edition.size + "\n\n" + App.downloadWarning : ""
-        standardButtons: Kirigami.Dialog.Cancel
-        customFooterActions: Kirigami.Action {
-            objectName: "screenDownloadStock"
-            text: "Download from Flydigi"
-            icon.name: "download"
-            onTriggered: {
-                downloadPrompt.close();
-                stockPicker.close();
-                App.screen.pickStock(downloadPrompt.edition.sku, true);
-            }
-        }
+        onPicked: (sku, allowDownload) => App.screen.pickStock(sku, allowDownload)
     }
 
     ColumnLayout {
