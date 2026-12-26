@@ -78,6 +78,8 @@ files = [
     "gui/qml/components/Gpa6ActionField.qml",
     "gui/qml/components/Gpa6ActionFields.qml",
     "gui/qml/components/Gpa6KeyboardEditor.qml",
+    "gui/qml/components/Gpa6KeyCapture.qml",
+    "gui/qml/components/Gpa6KeyPicker.qml",
     "gui/qml/components/Gpa6AnalogEditor.qml",
     "gui/qml/components/Gpa6ButtonsEditor.qml",
     "gui/qml/components/Gpa6CurveEditor.qml",
