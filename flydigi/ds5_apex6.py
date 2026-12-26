@@ -155,7 +155,7 @@ class DualSenseSession(waveform.GripSession):
         self.rumble = (0, 0)
         self.effects = {}
         self.travel = (0, 0)
-        self.triggers = gpa6_triggers.renderer(fusion_triggers, self.protocol, self.clock, self.log)
+        self.triggers = gpa6_triggers.renderer(fusion_triggers, self.protocol, self.clock)
         self.next_rotary = None
         self.active_grip_frames = [0, 0]
         self.active_trigger_frames = [0, 0]
@@ -264,7 +264,7 @@ class DualSenseSession(waveform.GripSession):
                 return
         left, right = (), ()
         if self.info["haptic_grip"]:
-            # A trigger mode exchange can outlast the remaining PCM budget.
+            # A slow HID write can outlast the remaining PCM budget.
             now = max(now, self.clock())
             left, right = self._take_samples(now, missed)
             left, right = self._linear_samples(left, right, now)

@@ -168,7 +168,7 @@ class FeedbackTimingTests(FeedbackFixture):
 class IndependentFeedbackTests(FeedbackFixture):
     fusion = False
 
-    def test_expire_grip_samples_during_trigger_ack_timeout(self):
+    def test_expire_grip_samples_during_slow_trigger_write(self):
         f, pad = self.feedback, self.pad
         self.audio(pcm(frames=1920))
         for i in range(4):
@@ -178,12 +178,11 @@ class IndependentFeedbackTests(FeedbackFixture):
         self.assertEqual(len(f.session.queue), waveform.SAMPLES)
         self.clock.now = 4 * waveform.PERIOD
         f.on_output(trigger_report(left=VIBRATION))
-        pad.faults[0x53] = deque(["drop"])
         send = pad.send
 
         def delayed(report, **kwargs):
             if report[3] == 0x53:
-                self.clock.now += kwargs["wait"]
+                self.clock.now += .016
             return send(report, **kwargs)
 
         with patch.object(pad, "send", side_effect=delayed):
@@ -193,7 +192,7 @@ class IndependentFeedbackTests(FeedbackFixture):
         self.assertEqual(samples(pad, 1), NEUTRAL)
         self.assertEqual(f.session.dropped, waveform.SAMPLES)
 
-    def test_changing_left_cannot_starve_right_arm_clear_or_retry(self):
+    def test_changing_left_cannot_starve_right_arm_or_clear(self):
         f, pad = self.feedback, self.pad
         pad.history.clear()
         pad.faults[0x53] = deque([None, "drop"])
@@ -211,10 +210,9 @@ class IndependentFeedbackTests(FeedbackFixture):
             right.extend((tick, p) for p in commands if p[1] == 1)
             pad.history.clear()
         arm = bytes.fromhex("01 01 04 00 c0 17 20")
-        # RT is due on ticks 0, 17 and 20, and wins the next tick each time.
-        self.assertEqual(right, [(1, arm), (18, arm), (21, bytes((1, 1, 0)))])
+        # RT is due on ticks 0 and 20, and wins the next tick each time.
+        self.assertEqual(right, [(1, arm), (21, bytes((1, 1, 0)))])
         self.assertEqual(f.session.active_grip_frames, [22, 22])
-        self.assertEqual(f.session.triggers.retry_at, [None, None])
 
     def test_independent_deathloop_with_raw_travel_and_stereo(self):
         f, pad = self.feedback, self.pad
@@ -261,15 +259,15 @@ class IndependentFeedbackTests(FeedbackFixture):
         self.assertEqual(state.l2, 70)
         self.assertFalse(any(c == 0x53 and p[2] == 3 for c, p in pad.history))
 
-    def test_lost_ack_does_not_delay_other_side_or_replay_cancelled_cue(self):
+    def test_lost_replies_keep_grips_playing_and_restore_travel_on_clear(self):
         f, pad = self.feedback, self.pad
         self.assertNotIn((0x53, bytes.fromhex("01 02 03 00 40")), pad.history)
         pad.history.clear()
-        pad.faults[0x53] = deque(["drop"])
+        pad.faults[0x53] = deque(["drop"] * 3)
         f.on_output(trigger_report(left=VIBRATION, right=VIBRATION))
         state = ds5.InputState()
         f.set_travel(255, 0)
-        for tick in range(18):
+        for tick in range(22):
             self.clock.now = tick * waveform.PERIOD
             f.on_motion((85, 0))
             if tick == 3:
@@ -282,34 +280,30 @@ class IndependentFeedbackTests(FeedbackFixture):
         self.assertEqual([p[:3] for cmd, p in pad.history if cmd == 0x53],
                          [bytes((1, 0, 4)), bytes((1, 1, 4)), bytes((1, 0, 0))])
 
-    def test_lost_ack_retries_in_mode4_without_raw_input(self):
+    def test_mode4_arm_and_clear_never_wait_or_retry_without_raw_input(self):
         f, pad = self.feedback, self.pad
-        pad.faults[0x53] = deque(["drop"])
-        f.on_output(trigger_report(right=VIBRATION))
-        for t in (0, .120, .128, .136):
-            self.clock.now = t
-            f.step()
-        self.assertEqual(pad.trigger_runtime[1][0], 4)
-        self.assertEqual(f.session.triggers.retry_at, [None, None])
-        self.assertEqual(sum(c == 0x53 and p[2] == 4 for c, p in pad.history), 2)
+        pad.faults[0x53] = deque(["drop", "drop"])
+        with patch.object(pad, "send", wraps=pad.send) as send:
+            for tick in range(40):
+                self.clock.now = tick * waveform.PERIOD
+                f.on_output(trigger_report(right=VIBRATION if tick < 20 else OFF))
+                f.step()
+                self.assertEqual(pad.trigger_runtime[1][0], 4 if tick < 20 else 0)
+        writes = [(call.args[0][5:8], call.kwargs["wait"]) for call in send.call_args_list
+                  if call.args[0][3] == 0x53]
+        self.assertEqual(writes, [(bytes((1, 1, 4)), 0), (bytes((1, 1, 0)), 0)])
 
-    def test_refusal_or_repeated_ack_loss_never_enables_shared_stream(self):
+    def test_trigger_write_failure_still_stops_the_session(self):
         f, pad = self.feedback, self.pad
-        f.session.triggers.log = Mock()
-        pad.faults[0x53] = deque(["drop", "error", "drop"])
-        f.on_output(trigger_report(left=VIBRATION, right=VIBRATION))
-        for t in (0, .008, .136, .4):
-            self.clock.now = t
-            f.on_motion((71, 124))
-            f.step()
-        self.assertEqual(pad.frames[-1][4], 0x98)
-        self.assertEqual(sum(c == 0x53 and p[2] == 4 for c, p in pad.history), 3)
-        self.assertFalse(any(c == 0x53 and p[2] == 3 for c, p in pad.history))
-        self.assertIn("unconfirmed", f.session.triggers.log.call_args.args[0])
-        f.on_output(trigger_report(left=OFF, right=OFF))
-        for t in (.41, .43):
-            self.clock.now = t
-            f.step()
+        f.on_output(trigger_report(right=VIBRATION))
+        f.step()
+        self.assertEqual(pad.trigger_runtime[1][0], 4)
+        pad.faults[0x53] = deque(["write_error"])
+        self.clock.now += waveform.PERIOD
+        f.on_output(trigger_report(right=OFF))
+        f.step()
+        self.assertIsNone(f.session)
+        self.assertIsNone(pad._grip_session)
         self.assertEqual(pad.trigger_runtime, {0: (0, b""), 1: (0, b"")})
 
 

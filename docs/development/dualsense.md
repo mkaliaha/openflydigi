@@ -423,10 +423,10 @@ counts alone cannot identify the application or the vibration source.
   requesting nonzero HID grip rumble. `trigger_reports` counts flagged trigger
   blocks. `trigger_active_reports` counts recognized playable blocks, including
   repeats. Neither counts physical motor activations.
-- In independent mode, `mode4_requested` shows which sides have a preset
-  requested. `raw_travel=True` means fresh unmapped travel is available.
-  Check the log for `0x53` retries and unconfirmed writes. A requested effect
-  can be waiting for a pull or an acknowledgement.
+- In independent mode, `mode4_requested` tracks the last preset written for
+  each side. The relay skips ACK waits and retries for these writes, so this
+  status cannot confirm delivery or motor activation. `raw_travel=True`
+  means fresh unmapped travel is available.
 - In shared Fusion, `nonneutral_trigger_frames` counts writes by selector.
   Both held triggers can feel one signal even when the selector names one side.
 - On the Pro, the writer logs `nonneutral_grip_frames` for each grip

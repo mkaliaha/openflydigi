@@ -946,8 +946,26 @@ the first RT arm and clear each needed a retry. At the observed checkpoint,
 all six retries had received replies, no writes remained unconfirmed, raw
 travel was available and the pad had stayed connected. The operator reported
 improved feedback. The relay also counted 23,040 dropped PCM bytes, so this
-was not a lossless grip-audio run. The cause of the missing first replies
-remains open. [Retry policy](../development/apex6.md#trigger-feedback) · [Status counters](../development/dualsense.md#reconnection-behavior-and-status-counters)
+was not a lossless grip-audio run.
+
+A later Cyberpunk 2077 USB capture on the Pro showed 55 replies to 77
+runtime preset writes including retries. All 22 missing replies followed
+a different preset command by 15.4–31.9 ms. Receiver firmware 0.5.0.9
+compares the 32-byte reply at `0x5080` and skips USB queuing at `0x0bba`
+for a match. Its timer at `0x4e68` expires the comparison after 100 ticks
+(about 100 ms at 1 kHz). Both sides return the same success report.
+The pad radio (1.0.6.3) separately filters identical requests at `0x5a68`
+for 30 ticks.
+
+Offline replay through the receiver, radio and 9.0.8.6 main firmware
+reproduced all 55 replies and 22 omissions. The main firmware applied all
+77 requests in the simulated lossless link. USB alone cannot confirm
+individual radio deliveries during play.
+
+The relay now skips ACK waits and retries for independent presets and
+clears. In a follow-up Cyberpunk 2077 test on the Pro, the player reported
+that independent feedback felt fine, including with the Copperhead.
+[Trigger timing](../development/apex6.md#trigger-feedback) · [Status counters](../development/dualsense.md#reconnection-behavior-and-status-counters)
 
 ## Earlier mode-4 trigger experiments on the Pro
 
