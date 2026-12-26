@@ -25,7 +25,7 @@ You can still switch profiles on the connected controller with its shortcuts.
 ## Apex 6 and Vader 5 Pro in the desktop app
 
 These controls apply to **Apex 6**, **Apex 6 Pro** and **Vader 5 Pro
-7.2.2.8 (DeviceType 130)**. Choose the pad in **Devices**, then open
+7.2.2.8**. Choose the pad in **Devices**, then open
 **Controller** to see which of its four profiles is active.
 
 ### Save and switch profiles
@@ -224,6 +224,11 @@ same controller and reload it. **Do not repeat the reset to check.**
 
 ## Vader 5 Pro
 
+The device list distinguishes the standard model (130), Dragon Ball Z
+(144) and Elysia Elite (145). An unlisted edition on the Vader 5 Pro USB
+interface appears with its DeviceType. Compatible profiles transfer between
+editions using the same driver. Keep a separate backup for each controller.
+
 Check the **controller firmware** in **Devices** or with
 `tools/flydigi-devices list`. The two drivers use different profile formats.
 Unknown firmware and device combinations stop at identification. Neither
@@ -231,7 +236,7 @@ driver supports a display or DualSense emulation.
 
 ### GPA6 7.2.2.8
 
-**Experimental, DeviceType 130.** Tests cover [firmware emulation](../research/vader5.md#guarded-configuration).
+**Experimental.** Tests cover [firmware emulation](../research/vader5.md#guarded-configuration).
 OpenFlydigi still needs physical USB, receiver, playback and reconnect tests.
 With [RF firmware 1.0.4.8](../research/vader5.md#wireless-input), held buttons
 can register extra presses over 2.4 GHz. Try a USB cable if this happens.
@@ -286,8 +291,9 @@ Choose a new filename. This command activates slot 0 and saves a backup.
 tools/flydigi-mapping --device uid:YOUR_UID backup 0 profile0.bin --packed
 ~~~
 
-Use the [same controller](setup.md#select-a-device) for restore. This
-command replaces the slot’s recordings and saves the profile to flash.
+[Select the destination controller](setup.md#select-a-device) for restore.
+A packed profile can move to another legacy Vader edition with compatible
+formats. This command replaces the slot’s recordings and saves the profile to flash.
 Review the controller, slot and both macro lists before typing `replace`.
 **An empty incoming store erases all recordings in that slot.**
 
@@ -383,6 +389,9 @@ Castorice (134), Genshin Impact Skirk · Void Star (135) and Dragon Ball Z
 (136) share the same controls and firmware rules. The device picker shows
 the edition unless you set a nickname. Use the reported device type to
 choose the [stock screen animation](screen.md#restore-the-apex-5-stock-animation).
+An unlisted edition on the Apex 5 USB interface appears as Apex 5 with
+its DeviceType. Compatible profiles transfer between editions. A new
+edition can use custom images even before its factory animation is listed.
 
 **Save pending edits before running `list`.** It activates each slot in turn
 and tries to restore the initial selection. Selecting it again cannot recover
@@ -538,6 +547,12 @@ transferred 14 frames in 11.2 seconds over serial. Allow extra time for USB
 handover, synchronization and restart.
 
 ## CD2 charging dock
+
+The standard dock (0) and its ten collaborations share the same controls.
+The app recognizes EVA (1), Castorice (2), Skirk (3), Elysia (4),
+Phantom Blade Zero (5), Phainon (6), Zenless Zone Zero (7),
+Endfield Arcane (8), Endfield Camille (9) and EVA Ayanami Rei (10).
+A new edition on the CD2 USB interface appears with its dock DeviceType.
 
 ~~~bash
 tools/flydigi-charger show

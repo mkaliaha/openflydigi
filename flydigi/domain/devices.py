@@ -172,6 +172,7 @@ class Observation:
     probe: Probe = Probe.OBSERVED
     error: str = ""
     owns_session: bool = False
+    usb_product: int | None = None
 
 
 @dataclass(frozen=True)
@@ -199,13 +200,14 @@ def valid_uid(uid: str | None, driver: Driver) -> bool:
 
 def driver_for(obs: Observation) -> Driver | None:
     if obs.kind == "dock":
-        return Driver.DOCK if obs.dialect == "legacy" and obs.device_type in models.DOCK_TYPES else None
-    if obs.kind != "pad" or obs.device_type is None or obs.code != models.code_for(obs.device_type):
+        return Driver.DOCK if obs.dialect == "legacy" and models.is_cd2(obs.device_type, obs.usb_product) else None
+    if (obs.kind != "pad" or obs.device_type is None
+            or obs.code != models.code_for(obs.device_type, obs.usb_product)):
         return None
     if obs.dialect == "gpa6":
         if obs.code == "k6":
             return Driver.APEX6
-        if obs.code == "f5" and builds.vader_for(obs.device_type, obs.firmware, obs.features):
+        if builds.vader_for(obs.code, obs.firmware, obs.features):
             return Driver.VADER5
     elif obs.dialect == "legacy" and obs.code in models.SUPPORTED and not models.firmware_error(
             dict(code=obs.code, firmware=obs.firmware, dialect=obs.dialect)):
@@ -265,7 +267,7 @@ def support(obs: Observation, operation: Operation) -> Support:
     if driver is Driver.VADER5:
         if obs.versions is None:
             return Support(verify, "Verify Vader configuration versions")
-        build = builds.vader_for(obs.device_type, obs.firmware, obs.features)
+        build = builds.vader_for(obs.code, obs.firmware, obs.features)
         if build is None or obs.versions != build.versions:
             return Support(no, "Unsupported Vader configuration versions")
     if driver is Driver.APEX6 and operation in APEX_FORMAT_OPERATIONS:

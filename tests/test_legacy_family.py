@@ -4,6 +4,7 @@
 
 """Command 166 saves both domains on either legacy controller."""
 from io import StringIO
+from itertools import permutations
 import os
 from pathlib import Path
 import sys
@@ -19,6 +20,7 @@ from flydigi.cli import mapping
 from flydigi.cli.common import Context
 from flydigi.codecs import legacy
 from flydigi.domain.devices import Operation, OperationCancelled
+from flydigi.domain.models import APEX5_SKUS, VADER5_SKUS
 from flydigi.drivers import legacy_profiles as packets
 from flydigi.drivers.legacy_family import Apex5, LegacyVader5
 from flydigi.drivers.legacy_sessions import LegacyProfiles
@@ -319,6 +321,31 @@ class BackupTests(unittest.TestCase):
         self.assertIn("binding", self.error.lower())
         self.assertEqual(self.pad.saved_macros[0], live)
         self.assertNotIn(174, self.trace)
+
+    def test_apex5_profiles_transfer_between_known_and_unlisted_editions(self):
+        for source, target in permutations((*APEX5_SKUS, 201, 202), 2):
+            with self.subTest(source=source, target=target):
+                self.pad = FakePad(device_type=source, usb_product=0x2501)
+                profile = legacy.MappingConfig(self.pad.blobs[0], 0)
+                profile.title = "Shared"
+                self.pad.blobs[0][:] = profile.blob
+                self.assertEqual(self.cli("backup", "--packed"), 0, self.error)
+                self.pad = FakePad(device_type=target, usb_product=0x2501, uid="cc" * 13)
+                self.assertEqual(self.cli("restore", "--save"), 0, self.error)
+                self.assertEqual(legacy.MappingConfig(self.pad.saved[0], 0).title, "Shared")
+                self.assertEqual(self.pad.device_type, target)
+
+    def test_legacy_vader_editions_share_packed_profiles_and_recordings(self):
+        for source, target in permutations((*VADER5_SKUS, 201), 2):
+            with self.subTest(source=source, target=target):
+                self.pad = FakePad(device_type=source, usb_product=0x2401)
+                self.populate(self.pad, "m2")
+                self.assertEqual(self.cli("backup", "--packed"), 0, self.error)
+                original = self.path.read_bytes()
+                self.pad = FakePad(device_type=target, usb_product=0x2401, uid="cc" * 13)
+                self.assertEqual(self.cli("restore", "--replace-macros", "--save"), 0, self.error)
+                self.assertEqual(self.pad.saved_macros[0], original[840:])
+                self.assertEqual(self.pad.device_type, target)
 
     def test_existing_raw_restore_accepts_input_streams(self):
         source, writer = os.pipe()

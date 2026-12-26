@@ -57,7 +57,7 @@ class LegacyPad(ABC):
 
     def _packet_guard(self, raw: int) -> Callable[[], None] | None:
         obs = self.target.observation
-        return packets.packet_guard(self.ctrl, raw, self.target.uid, obs.device_type, obs.firmware,
+        return packets.packet_guard(self.ctrl, raw, self.target.uid, self.code, obs.firmware,
                                     refusal=ProfileWriteRefused)
 
     def select(self, slot: int | None) -> legacy.MappingConfig:

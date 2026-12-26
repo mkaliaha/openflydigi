@@ -5,7 +5,9 @@
 """Operation eligibility, incomplete evidence and verification on the live handle."""
 from contextlib import contextmanager
 from dataclasses import replace
+from io import BytesIO
 from pathlib import Path
+import struct
 import sys
 from tempfile import TemporaryDirectory
 from threading import Event
@@ -14,7 +16,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from flydigi import device, gpa6, identity, macros, registry
+from flydigi import charger, device, gpa6, identity, macros, registry
 from flydigi.application.legacy_profiles import ProfileWriteRefused
 from flydigi.domain.devices import Availability, Driver, Operation, Probe, support
 from flydigi.drivers.access import observation, resolve_target, verify_handle
@@ -113,6 +115,101 @@ class Targets(unittest.TestCase):
                 self.assertTrue(bad.error)
                 self.assertIsNone(bad.uid)
                 self.assertIsNone(bad.versions)
+
+    def test_unlisted_apex_editions_use_the_open_usb_handle(self):
+        descriptor = bytes.fromhex("06 a0 ff 09 01 a1 01 75 08 95 20 81 02 91 02 c0")
+        for product, driver, model, pad in (
+            (0x2501, Driver.LEGACY, "Apex 5", FakePad(device_type=201)),
+            (0x2502, Driver.APEX6, "Apex 6", FakeApex6(device_type=201, features=0x1f)),
+        ):
+            with self.subTest(product=product), TemporaryDirectory() as folder:
+                path = Path(folder) / "hidraw0"
+                path.touch()
+                ids = (device.VID, product)
+                with patch.object(device, "hid_ids", return_value=ids), \
+                        patch.object(device, "hid_name", return_value=""), \
+                        patch.object(device, "open", create=True, side_effect=lambda *a: BytesIO(descriptor)), \
+                        patch.object(device.fcntl, "ioctl", return_value=struct.pack("=IHH", 3, *ids)) as ioctl, \
+                        device.Controller(str(path)) as ctrl:
+                    ioctl.assert_called_once_with(ctrl.fd, 0x80084803, bytes(8))
+                    ctrl.send = pad.send
+                    with ctrl.claim():
+                        row = registry.probe_pad(ctrl, registry.blank(str(path), "pad"), deep=True)
+                        self.assertEqual(row["model"], f"{model} (DeviceType 201)")
+                        self.assertEqual(inventory.project(row).driver, driver)
+                        self.assertEqual(registry.selection_target(row).uid, pad.uid)
+                        for action in (Operation.EDIT, Operation.RELAY):
+                            target = verify_handle(ctrl, expected_uid=pad.uid, driver=driver, operation=action)
+                            self.assertEqual(target.observation.device_type, 201)
+                            self.assertEqual(target.observation.usb_product, product)
+                        with self.assertRaises((identity.WrongDevice, device.DeviceNotFound)):
+                            verify_handle(ctrl, expected_uid="cc" * (len(pad.uid) // 2),
+                                          driver=driver, operation=Operation.EDIT)
+                # No global SKU registration and no trust inherited by a new handle.
+                self.assertIsNone(identity.code_for(201))
+                with self.assertRaises(identity.WrongDevice):
+                    verify_handle(pad, expected_uid=pad.uid, driver=driver, operation=Operation.EDIT)
+
+    def test_cd2_usb_product_is_checked_on_the_opened_dock(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "hidraw0"
+            path.touch()
+            ids = device.VID, 0x6001
+            fake = FakeDock(device_type=201)
+            with patch.object(device, "hid_ids", return_value=ids), \
+                    patch.object(device.fcntl, "ioctl", return_value=struct.pack("=IHH", 3, *ids)), \
+                    charger.Dock(str(path)) as dock:
+                dock.send = fake.send
+                self.assertEqual(charger.require(dock)["usb_product"], 0x6001)
+                self.assertTrue(registry.probe_dock(dock, registry.blank(str(path), "dock"))["supported"])
+
+    def test_cd2_heartbeat_uses_its_own_namespace_and_verified_product(self):
+        for sku in (0, 5, 8, 10, 201):
+            with self.subTest(sku=sku):
+                dock = FakeDock(device_type=sku, usb_product=0x6001)
+                row = registry.probe_dock(dock, registry.blank(dock.path, "dock"), deep=True)
+                self.assertTrue(row["supported"])
+                self.assertEqual(inventory.project(row).driver, Driver.DOCK)
+                if sku == 201:
+                    self.assertIn("DeviceType 201", row["model"])
+                with dock.claim():
+                    target = verify_handle(dock, expected_uid=row["uid"], driver=Driver.DOCK, operation=Operation.EDIT)
+                    self.assertEqual(target.observation.usb_product, 0x6001)
+                    self.assertEqual(target.observation.device_type, sku)
+                    with self.assertRaises(device.DeviceNotFound):
+                        verify_handle(dock, expected_uid="cc" * 13, driver=Driver.DOCK, operation=Operation.SETTING)
+        for sku, product in ((201, None), (201, 0x6002), (0, 0x2501), (255, 0x6001)):
+            dock = FakeDock(device_type=sku, usb_product=product)
+            self.assertFalse(support(self.observe(dock), Operation.EDIT).available)
+            with self.assertRaises(charger.WrongDock):
+                charger.require(dock)
+
+    def test_usb_family_refuses_conflicts_and_unverified_products(self):
+        for sku in (0, 130, 151, 255):
+            for pad in (FakePad(device_type=sku, usb_product=0x2501),
+                        FakeApex6(device_type=sku, usb_product=0x2502)):
+                with self.subTest(sku=sku, product=pad.usb_product):
+                    self.assertFalse(support(self.observe(pad), Operation.EDIT).available)
+                    with self.assertRaises(identity.WrongDevice):
+                        identity.require(pad, "k5", "k6")
+        for pad in (FakePad(device_type=201, usb_product=0x2502),
+                    FakeApex6(device_type=201, usb_product=0x2501)):
+            with self.assertRaises(identity.WrongDevice):
+                identity.require(pad, "k5", "k6")
+        for product in (None, 0x2401, 0x2501, 0x2503):
+            pad = FakeApex6(device_type=201, usb_product=product)
+            self.assertFalse(support(self.observe(pad), Operation.EDIT).available)
+            with self.assertRaises(identity.WrongDevice):
+                identity.require_apex6_info(pad)
+        ids = (device.VID, 0x2502)
+        with patch.object(device.fcntl, "ioctl") as ioctl:
+            ioctl.return_value = struct.pack("=IHH", 3, device.VID, 0x2501)
+            with self.assertRaises(device.DeviceNotFound):
+                device._usb_product(42, ids)
+            ioctl.return_value = struct.pack("=IHH", 5, *ids)
+            self.assertIsNone(device._usb_product(42, ids))
+            ioctl.side_effect = OSError()
+            self.assertIsNone(device._usb_product(42, ids))
 
     def test_unknown_dialect_never_falls_back_to_legacy(self):
         for ctrl in (FakePad(), FakeDock(), FakeApex6(), FakeVader5()):
@@ -215,7 +312,7 @@ class Targets(unittest.TestCase):
         self.assertEqual(support(shallow, Operation.SETTING).state, Availability.VERIFY)
         full = self.observe(pad)
         self.assertTrue(support(full, Operation.RESTORE).available)
-        for different in (dict(firmware="7.2.2.9"), dict(device_type=144), dict(features=0x37),
+        for different in (dict(firmware="7.2.2.9"), dict(device_type=151), dict(features=0x37),
                           dict(versions=(22, 19, 10)), dict(uid="00" * 16),
                           dict(uid="01" * 16), dict(uid=full.uid[:26])):
             with self.subTest(different=different):

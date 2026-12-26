@@ -41,7 +41,9 @@ class FactoryReset:
     def review(cls, driver: Driver, baseline: Snapshot) -> FactoryReset:
         info = baseline.source()
         sku = info["device_type"]
-        obs = Observation("pad", "", uid=baseline.uid, code=models.code_for(sku), device_type=sku,
+        product = info.get("usb_product")
+        obs = Observation("pad", "", uid=baseline.uid, code=models.code_for(sku, product),
+                          device_type=sku, usb_product=product,
                           dialect="gpa6", firmware=builds.firmware_name(info["firmware"][0]),
                           features=info["features_raw"], versions=tuple(info["format_versions"]))
         decision = support(obs, Operation.FACTORY_RESET)
@@ -54,7 +56,7 @@ class FactoryReset:
     @property
     def warning(self) -> str:
         info = self.baseline.source()
-        name = models.APEX6_SKUS.get(info["device_type"], models.PRODUCT_NAMES["f5"])
+        name = models.model_name(info["device_type"], info.get("usb_product"))
         firmware = builds.firmware_name(info["firmware"][0])
         slot = self.baseline.slot
         assert slot is not None
@@ -117,6 +119,9 @@ def check_full_source(baseline: Snapshot, candidate: Snapshot) -> None:
     for value in (baseline, candidate):
         source = value.source()
         source.pop("captured_at", None)
+        # A later release may know the SKU without the original USB hint.
+        # Both drafts have already been validated for the same family.
+        source.pop("usb_product", None)
         if (type(source.get("mock")) is not bool or type(value.slot) is not int
                 or (source["uid"], source["slot"]) != (value.uid, value.slot)):
             raise ProtocolError("Full recovery requires the original controller, provenance and slot")
@@ -162,13 +167,11 @@ def draft(driver: Driver, snapshot: Snapshot) -> profiles.ProfileConfig | vader5
 
 def _apex_transfer(current: profiles.ProfileConfig, wanted: profiles.ProfileConfig, *,
                    portable: bool) -> None:
-    """Check Apex editions and the one compatible XMUL protocol upgrade."""
+    """Both profiles have passed Apex 6 family validation. Check the target layout."""
     origin, target = wanted.source, current.source
     if "mock" in origin and origin["mock"] != target.get("mock"):
         raise ProtocolError("Cannot transfer profiles between mock and physical controllers")
-    source_type, target_type = origin["device_type"], target["device_type"]
-    siblings = source_type in models.APEX6_SKUS and target_type in models.APEX6_SKUS
-    if source_type != target_type and not (portable and siblings):
+    if not portable and origin["device_type"] != target["device_type"]:
         raise ProtocolError("backup device_type is incompatible with the selected controller")
     old, new = origin["format_versions"], target["format_versions"]
     if old != new and not (old == [22, 19, 10] and new == [25, 110, 10]):
@@ -228,6 +231,10 @@ def _plan_slot(driver: Driver, before: Snapshot, after: Snapshot, *, save: bool,
     if wanted.mapping.blob != after.block(5):
         wanted.validate()
         after = wanted.freeze()
+    if include_globals:
+        # The validated backup may carry a USB hint that current reads no longer need.
+        # Verify the restored bytes against the live controller’s metadata.
+        after = replace(after, metadata=before.metadata)
     return plan_blocks(before, after, save=save, allow_globals=include_globals)
 
 

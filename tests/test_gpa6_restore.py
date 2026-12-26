@@ -22,10 +22,12 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from flydigi import gpa6
+from flydigi.application import gpa6_edit
 from flydigi.application.restore import preview
 from flydigi.cli import apex6 as apex_cli, vader5 as vader_cli
 from flydigi.cli.common import Context
 from flydigi.codecs.gpa6 import blocks, inspection, rules, wire
+from flydigi.domain import models
 from flydigi.domain.devices import Driver
 from flydigi.domain.gpa6_profile import RestoreScope
 from flydigi.drivers import apex_profiles, bus, gpa6_capture, vader5
@@ -497,12 +499,12 @@ class RestoreTests(unittest.TestCase):
         self.assert_no_changes()
 
     def test_portable_restore_between_apex_editions_keeps_destination_identity_and_grips(self):
-        for source, target in permutations((149, 150, 152, 153), 2):
+        for source, target in permutations((*gpa6.SKUS, 201), 2):
             with self.subTest(source=source, target=target):
-                spec = dict(code="k6", firmware="9.0.8.6")
+                spec = dict(code="k6", firmware="9.0.8.6", usb_product=0x2502)
                 original = build_pad("mock:pad0", 0, dict(spec, device_type=source))
                 pad = build_pad("mock:pad1", 1, dict(spec, device_type=target))
-                if 149 in (source, target):
+                if (original.features ^ pad.features) & 0x80:
                     pad.maps[0][24] = 75
                 profile = apex_profiles.read_config(original)
                 profile.mapping.set_activators("m1", [dict(type="simple", target="x")])
@@ -521,6 +523,72 @@ class RestoreTests(unittest.TestCase):
                 pad.power_cycle()
                 saved = apex_profiles.read_config(pad)
                 self.assertEqual(saved.mapping.activators("m1")[0]["target"]["id"], "x")
+
+    def test_vader_editions_transfer_portable_profiles_and_preserve_destination(self):
+        for source, target in permutations((*models.VADER5_SKUS, 201), 2):
+            with self.subTest(source=source, target=target):
+                original = FakeVader5(device_type=source, usb_product=0x2401)
+                pad = FakeVader5(device_type=target, usb_product=0x2401, uid="cc" * 13 + "000000")
+                config = vader5.read_config(original, expected_uid=original.uid)
+                edited = gpa6_edit.edited(config, {
+                    "bindings": [{"source": "m1", "activators": [{"type": "simple", "target": "x"}]}],
+                })
+                profile = vader5_library.Profile.from_config(edited)
+                path = self.root / f"{source}-{target}.json"
+                vader5_library.export_config(path, profile)
+                pad.maps[0][24] = 74
+                before = vader5.read_config(pad, expected_uid=pad.uid).freeze()
+                review = preview(vader5_library.load_package(path), before, save=True)
+                copies = []
+                result = vader5.Gpa6Vader5(pad, pad.uid).restore(
+                    review, load=vader5_library.load_package, publish_recovery=copies.append)
+                self.assertEqual(review.package.contents.source()["device_type"], source)
+                self.assertEqual((result.uid, result.source()["device_type"]), (pad.uid, target))
+                self.assertEqual(result.block(6)[23:], before.block(6)[23:])
+                self.assertEqual(result.global_data, before.global_data)
+                self.assertTrue(copies[0].freeze().same_baseline(before))
+                pad.power_cycle()
+                saved = vader5.read_config(pad, expected_uid=pad.uid)
+                self.assertEqual(saved.mapping.activators("m1")[0]["target"]["id"], "x")
+
+    def test_family_evidence_in_new_edition_backups_is_scoped_and_survives_catalog_updates(self):
+        for code, product_id, reader, write, load in (
+            ("k6", 0x2502, apex_profiles, apex6.export_backup, apex6.load_recovery),
+            ("f5", 0x2401, vader5, recovery.export_config, recovery.load_package),
+        ):
+            with self.subTest(code=code):
+                pad = build_pad("mock:pad0", 0, dict(code=code, device_type=201, usb_product=product_id))
+                config = reader.read_config(pad, expected_uid=pad.uid)
+                self.assertEqual(config.source["usb_product"], product_id)
+                config.lighting = blocks.encode_lighting({
+                    "base": {"mode": 5, "config": {"brightness": 30, "speed": 42}},
+                })
+                write(self.path, config)
+                for key, value in (("usb_product", None), ("usb_product", 0x2501),
+                                   ("usb_product", 0x2401 if code == "k6" else 0x2502),
+                                   ("device_type", 151), ("device_type", 255)):
+                    invalid = config.copy()
+                    if value is None:
+                        invalid.source.pop(key)
+                    else:
+                        invalid.source[key] = value
+                    with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+                        invalid.validate()
+                with patch.dict(models.DEVICE_TYPES, {201: code}):
+                    current = reader.read_config(pad, expected_uid=pad.uid)
+                    self.assertNotIn("usb_product", current.source)
+                    package = load(self.path)
+                    driver = apex_profiles.Apex6 if code == "k6" else vader5.Gpa6Vader5
+                    review = preview(package, current.freeze(), save=True)
+                    copies = []
+                    result = driver(pad, pad.uid).restore(review, load=load, publish_recovery=copies.append)
+                    self.assertEqual(result.blocks(), config.freeze().blocks())
+                    self.assertNotIn("usb_product", result.source())
+                    self.assertTrue(copies[0].freeze().same_baseline(current.freeze()))
+                    current.source["device_type"] = 130 if code == "f5" else 149
+                    with self.assertRaisesRegex(ValueError, "Full backup"):
+                        preview(package, current.freeze())
+                self.path.unlink()
 
     def test_apex_edition_compatibility_is_limited_to_portable_profiles(self):
         self.prepare(RestoreScope.APEX_PROFILE)

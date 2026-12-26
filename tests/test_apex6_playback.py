@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 from test_apex6_firmware import pad_for, run_cli
 from flydigi.application import gpa6_edit
+from flydigi.domain.models import APEX6_SKUS
 from flydigi.drivers.vader5 import read_config
 from flydigi.storage import vader5 as vader5_backup
 from flydigi.codecs.gpa6 import actions as gpa6_actions, inspection, layout, migration, playback, profile, rules
@@ -59,7 +60,7 @@ class PlaybackTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             rules.from_info(info)
         revision = replace(rules.VADER_7228, long_press_ms=350, evidence="synthetic timing")
-        with patch.object(rules, "VADER_BUILDS", {**rules.VADER_BUILDS, (130, 0x7229): revision}):
+        with patch.object(rules, "VADER_BUILDS", {**rules.VADER_BUILDS, 0x7229: revision}):
             selected = rules.from_info(info)
             self.assertEqual(inspection.describe(self.current.mapping.blob, rules=selected)["effective_long_press_ms"], 350)
             with self.assertRaises(ValueError):
@@ -70,7 +71,7 @@ class PlaybackTests(unittest.TestCase):
     def test_apex_editions_share_rules_only_for_matching_firmware(self):
         for version, expected in ((0x9041, rules.APEX), (0x9068, rules.APEX_9068),
                                   (0x9086, rules.APEX_9086), (0x9087, rules.APEX)):
-            for sku in (149, 150, 152, 153):
+            for sku in APEX6_SKUS:
                 with self.subTest(sku=sku, version=version):
                     self.assertIs(rules.from_info(dict(device_type=sku, firmware=[version])), expected)
 

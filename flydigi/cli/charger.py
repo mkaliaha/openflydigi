@@ -89,7 +89,7 @@ def listing(args):
             print(f"{entry['path']}  {entry['product'] or '(unnamed)'}  "
                   f"-- did not answer")
             continue
-        model = charger.name_for(entry["info"]["device_type"])
+        model = entry["model"]
         name = entry["nickname"] or model or entry["product"] or "unknown"
         if model is None:
             name += f"  -- charger type {entry['info']['device_type']}, not a CD2"

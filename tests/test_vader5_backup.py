@@ -382,7 +382,7 @@ class BackupTests(unittest.TestCase):
         for section, key, value in (
             ("source", "slot", True), ("source", "slot", 1), ("source", "mock", 1),
             ("source", "uid", "0" * 32), ("source", "uid", "1" * 32),
-            ("source", "device_type", 144), ("source", "device_type", 150),
+            ("source", "device_type", 201), ("source", "device_type", 150),
             ("source", "format_versions", [22, 19, 10]), ("source", "features_raw", 0xf7),
             ("source", "firmware", [0x7229] + [0] * 6), ("source", "unknown", 1),
             ("blocks", "unexpected", "00"), ("blocks", "global", "00"),

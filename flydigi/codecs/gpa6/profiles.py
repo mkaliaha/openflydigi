@@ -10,6 +10,7 @@ import hashlib
 from typing import Any, TypeVar, Union
 
 from ...domain.gpa6_profile import Snapshot, validate_source_fields
+from ...domain.models import family_for
 from ...domain.settings import validate_global
 from . import blocks, inspection, migration, motors, profile, rules, wire
 from .feedback import HapticConfig
@@ -179,7 +180,7 @@ class ProfileConfig(Gpa6Config):
 
 def validate_source(source: dict[str, Any]) -> None:
     validate_source_fields(source)
-    if source["device_type"] not in wire.SKUS:
+    if family_for(source) != "k6":
         raise ValueError("invalid profile source metadata")
 
 

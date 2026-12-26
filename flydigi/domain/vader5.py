@@ -15,7 +15,7 @@ from ..codecs.gpa6 import actions, blocks, inspection, macros, profile, rules, w
 from ..codecs.gpa6.issues import Issue
 from ..codecs.gpa6.motors import SIDES
 from ..codecs.gpa6.profiles import Gpa6Config, validate_domains
-from . import builds, controls
+from . import builds, controls, models
 from .devices import Driver
 from .gpa6_profile import Snapshot, validate_provenance
 
@@ -74,7 +74,7 @@ class Config(Gpa6Config):
 
 def validate_source(source: dict[str, Any]) -> None:
     validate_provenance(source, Driver.VADER5)
-    build = builds.vader_for(source["device_type"], source["firmware"][0], source["features_raw"])
+    build = builds.vader_for(models.family_for(source), source["firmware"][0], source["features_raw"])
     if build is None or tuple(source["format_versions"]) != build.versions:
         raise ValueError("invalid Vader backup identity, firmware, formats or slot")
 

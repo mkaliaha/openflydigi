@@ -71,6 +71,13 @@ requests. A missing or changed block adds one read per 16 bytes, rounded
 up. The library stores only the portable blocks. Full JSON includes the
 global settings. A slot change during the read stops the backup.
 
+Both file types preserve the reported DeviceType. For an unlisted edition,
+the source also includes `usb_product` so offline readers can select the
+family's mapping rules. This field never selects a live device. Portable
+profiles can cross compatible editions within the same family. Full recovery
+still checks the original UUID, DeviceType, slot, firmware, capabilities,
+format versions and mock status even after the edition gains a name.
+
 Restore checks the firmware and formats once and compares the four live
 block fingerprints with the review. A mismatch stops the restore before
 creating a recovery file. If the reviewed file already matches, those six

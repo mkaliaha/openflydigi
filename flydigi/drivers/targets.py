@@ -36,12 +36,13 @@ def verified_target(ctrl: Any, found: dict, uid: str, *, driver: Driver, expecte
     kind = "dock" if driver is Driver.DOCK else "pad"
     if uid != expected_uid:
         raise identity.WrongDevice("Selected controller UUID changed while opening")
-    info = found.get("info", {})
+    info = found if driver is Driver.DOCK else found.get("info", {})
     obs = Observation(
         kind, getattr(ctrl, "path", ""), uid=uid, code=found.get("code"),
         device_type=found["device_type"], dialect=found.get("dialect", "legacy"),
         firmware=found.get("firmware"), connection=info.get("connect_type"),
         features=info.get("features_raw"), versions=versions, report_layout=layout(ctrl),
+        usb_product=info.get("usb_product"),
     )
     target = resolve_target(obs, operation)
     if target.driver is not driver:

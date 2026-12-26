@@ -75,7 +75,8 @@ class Receiver:
         files = SimpleNamespace(path=os.path, O_RDWR=os.O_RDWR, O_NONBLOCK=os.O_NONBLOCK,
                                 open=open_node, close=lambda fd: None, write=self.write,
                                 read=lambda fd, size: self.pending.popleft())
-        locks = SimpleNamespace(LOCK_UN=8, LOCK_EX=2, LOCK_NB=4, flock=lambda fd, op: None)
+        locks = SimpleNamespace(LOCK_UN=8, LOCK_EX=2, LOCK_NB=4, flock=lambda fd, op: None,
+                                ioctl=lambda fd, op, data: struct.pack("=IHH", 3, device.VID, 0x2401))
         clock = SimpleNamespace(time=lambda: self.now, monotonic=lambda: self.now)
         with patch.multiple(device, create=True, os=files, fcntl=locks, time=clock,
                             select=SimpleNamespace(select=self.select, poll=lambda: poller),

@@ -1,7 +1,6 @@
 # Apex 6 desktop and DualSense implementation
 
-OpenFlydigi uses GPA6 for the Apex 6 (SKU 149), Apex 6 Pro (150) and the
-Pro editions Phantom Blade Zero (152) and Zenless Zone Zero (153).
+OpenFlydigi uses GPA6 for all [Apex 6 and Apex 6 Pro editions](../research/apex6.md#what-the-new-haptics-expose).
 The CLI and desktop app edit settings, button and Shift mappings, response
 curves, zones, macros, gyro, motor feedback, trigger scenes and lighting.
 The desktop also supports profile packages, an offline library and wired
@@ -449,7 +448,7 @@ with silent audio and live rumble.
 `tools/flydigi-apex6 snapshot FILE` captures global RAM and the currently active
 slot's mapping, lighting and motor RAM. This is an active-state diagnostic
 snapshot, including unsaved changes, not a backup of all stored profiles.
-It requires a recognized Apex 6 SKU but does not require `hapticGrip`. It never
+It requires an identified Apex 6 but does not require `hapticGrip`. It never
 selects another slot or sends configuration/write/save commands.
 
 Additional anchors in the pinned web bundles:

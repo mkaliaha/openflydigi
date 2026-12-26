@@ -16,12 +16,13 @@ power cycle need hardware.
 |---|---|---|
 | Apex 5 | Profiles, lighting, settings, display, adaptive triggers and DualSense | [Hardware and game tests](#apex-5). Firmware replay covers 7.0.4.5. |
 | Vader 5 Pro, 7.1.x.x | Experimental legacy profiles, settings and a separate v3.2 macro store | [Receiver discovery and reads](https://github.com/mkaliaha/openflydigi/pull/3) on controller 7.1.4.4 and receiver 0.4.6.7. Writes and playback tested in 7.1.5.4 replay. |
-| Vader 5 Pro, 7.2.2.8, DeviceType 130 | Experimental GPA6 editing and recovery for all four slots | [Firmware replay and simulated receiver](#vader-5-boundaries). Linux configuration needs hardware testing. [Unstable wireless input](docs/research/vader5.md#wireless-input) reported on RF 1.0.4.8. |
+| Vader 5 Pro, 7.2.2.8 | Experimental GPA6 editing and recovery for all four slots | [Firmware replay and simulated receiver](#vader-5-boundaries). Linux configuration needs hardware testing. [Unstable wireless input](docs/research/vader5.md#wireless-input) reported on RF 1.0.4.8. |
 | Apex 6, SKU 149 | Experimental GPA6 configuration, wired screen uploads, USB DualSense and trigger-only xHaptics | Simulated. Trigger playback and ordinary rotary grip rumble need physical testing. |
 | Apex 6 Pro, SKU 150 | Apex 6 features plus linear grip waveforms | Experimental. [Physical checks](#apex-6-validation) cover specific operations on 9.0.6.8 and 9.0.8.6. |
 | Apex 6 Pro Phantom Blade Zero (PBZ), SKU 152 | Experimental GPA6 configuration, Pro haptics when reported and [PBZ stock LCD animation](docs/guides/apex6.md#apex-6-screen-uploads) | Simulated on 9.0.6.8 and 9.0.8.6. [Wired testing on 9.0.4.1](https://github.com/mkaliaha/openflydigi/issues/2) confirmed tone output and reported motor cleanup errors. |
 | Apex 6 Pro Zenless Zone Zero (ZZZ), SKU 153 | Experimental GPA6 configuration, Pro haptics when reported and [ZZZ stock LCD animation](docs/guides/apex6.md#apex-6-screen-uploads) | Simulated on 9.0.6.8 and 9.0.8.6. [Hardware confirmation](https://github.com/mkaliaha/openflydigi/issues/21) of firmware, features and format versions is pending. |
-| CD2 dock | Four settings, generated lighting and picture/GIF sampling | Hardware-tested. Nickname writes are unverified. An Apex 6 Pro may need [lighting sync restored after sleep](docs/guides/controllers.md#cd2-charging-dock). |
+| Apex 6 Phainon (154), Endfield Camille (155), [Endfield Arcane (156)](https://github.com/mkaliaha/openflydigi/issues/43) and Apex 6 Pro EVA Ayanami Rei (157) | Shared GPA6 driver and [stock animations](docs/guides/apex6.md#apex-6-screen-uploads) | Simulated profiles and 9.0.8.6 motor replay. Downloads verified offline. Physical tests pending. |
+| CD2 dock | Four settings, generated lighting and picture/GIF sampling | Standard CD2 hardware-tested. [Collaboration editions](docs/guides/controllers.md#cd2-charging-dock) simulated. Nickname writes are unverified. An Apex 6 Pro may need [lighting sync restored after sleep](docs/guides/controllers.md#cd2-charging-dock). |
 
 Other models may appear in discovery. Standard configuration commands
 refuse unsupported controllers. See [setup and selection](docs/guides/setup.md)
@@ -73,7 +74,10 @@ Command 175 resets **all four XInput profiles and names**. Use the
 
 ### Vader 5 boundaries
 
-The firmware determines the editor and backup format. The first GPA6
+The [firmware catalog](docs/research/vader5.md#which-space-station-supports-it)
+offers the same images for standard, Dragon Ball Z and Elysia Elite editions
+within each branch. Cross-edition profile transfers passed on simulated
+controllers. The firmware determines the editor and backup format. The first GPA6
 release is unknown. Vader has trigger vibration motors and C/Z buttons.
 It has no display or force triggers. DualSense emulation is unavailable.
 

@@ -12,7 +12,7 @@ commands. The host helper starts through D-Bus. For examples see [Apex 5 and Vad
 
 For [Vader 5 Pro](../guides/controllers.md#vader-5-pro), check the main
 firmware with `tools/flydigi-devices list`. The legacy commands require 7.1.x.x.
-On GPA6 7.2.2.8, DeviceType 130, use [`tools/flydigi-vader5`](vader5-cli.md)
+On GPA6 7.2.2.8, use [`tools/flydigi-vader5`](vader5-cli.md)
 for active-slot configuration and restorable backups. Use
 `tools/flydigi-devices vader5-snapshot FILE --device SELECTOR` to save a
 private, read-only snapshot of the active slot. Choose a new file.

@@ -526,22 +526,25 @@ def test_the_two_mutually_exclusive_switches_are_not_enforced_here():
 
 def test_a_dock_that_is_not_a_cd2_is_refused():
     check("a CD2 passes", charger.require(FakeDock(device_type=0))["device_type"] == 0)
-    for edition in (1, 2, 3, 4):
+    for edition in range(1, 11):
         check(f"CD2 edition {edition} passes",
               charger.require(FakeDock(device_type=edition)) is not None)
     try:
-        charger.require(FakeDock(device_type=7))
+        charger.require(FakeDock(device_type=11))
         check("an unknown charger type is refused", False)
     except charger.WrongDock as exc:
         check("an unknown charger type is refused", "not a CD2" in str(exc))
-        check("and the message names what it found", "7" in str(exc), exc)
+        check("and the message names what it found", "11" in str(exc), exc)
 
 
 def test_the_product_names_are_flydigis_own():
     check("type 0 is the plain dock",
           charger.name_for(0) == "Controller Charging Dock 2 Pro")
     check("type 1 is the EVA edition", "EVA" in charger.name_for(1))
-    check("an unknown type has no name", charger.name_for(9) is None)
+    for edition, name in enumerate(("Phantom Blade Zero", "Phainon", "Zenless Zone Zero",
+                                    "Arcane", "Camille", "Ayanami Rei"), 5):
+        check(f"edition {edition} is {name}", name in charger.name_for(edition))
+    check("an unknown type has no name without USB evidence", charger.name_for(11) is None)
 
 
 def test_two_docks_are_told_apart_by_uid(monkeypatched):

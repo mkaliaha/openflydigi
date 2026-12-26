@@ -13,6 +13,7 @@ The pad itself is `tests.fake_pad.FakePad`, shared with the backend tests, plus
 the two commands only the desktop app asks for.
 """
 from collections import deque
+from contextlib import ExitStack
 import json
 import os
 import sys
@@ -384,6 +385,7 @@ class Fixture(QObject):
         self._app = app
         self._engine = engine
         self._shell = None
+        self._stock = ExitStack()
         self._profile_reads = 0
         self._lighting_reads = 0
         self._screen_reads = 0
@@ -526,8 +528,8 @@ class Fixture(QObject):
         self._profile_folder = tempfile.TemporaryDirectory(prefix="apex5-profile-")
         return QUrl.fromLocalFile(os.path.join(self._profile_folder.name, "Profile #1.bin"))
 
-    @Slot(result=bool)
-    def loadStockImage(self):
+    @Slot()
+    def seedStockImage(self):
         import hashlib
         import tempfile
         from pathlib import Path
@@ -537,15 +539,14 @@ class Fixture(QObject):
 
         data = (panel.frame_header() + bytes(panel.FRAME_LEN - 4)) * 2
         image = screen_stock.StockImage(2, hashlib.sha256(data).hexdigest(), "test.bin")
-        with tempfile.TemporaryDirectory() as root, patch.object(screen_stock.games, "DATA_DIR", Path(root)), \
-                patch.dict(screen_stock.IMAGES, {128: image, 149: image, 150: image}):
-            files.write_atomic(screen_stock.path_for(150), data)
-            screen = self._app.screen
-            screen.refreshStockCache()
-            if not screen.stockDownloaded:
-                return False
-            screen.downloadStock()
-            return not screen.downloading and not screen.message
+        root = self._stock.enter_context(tempfile.TemporaryDirectory())
+        self._stock.enter_context(patch.object(screen_stock.games, "DATA_DIR", Path(root)))
+        self._stock.enter_context(patch.dict(screen_stock.IMAGES, {128: image, 149: image, 150: image}))
+        files.write_atomic(screen_stock.path_for(150), data)
+
+    @Slot()
+    def clearStockImage(self):
+        self._stock.close()
 
     @Slot(int, result=str)
     def testImage(self, frames):

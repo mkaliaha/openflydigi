@@ -46,7 +46,8 @@ class CD2:
             info = self._verify()
             return Observation(self.uid, info["device_type"], info["chip_type"], info["firmware"],
                                nickname, tuple((s.name, info[s.name]) for s in SWITCHES), lights,
-                               status["docked"] if status else None, status["battery"] if status else None)
+                               status["docked"] if status else None, status["battery"] if status else None,
+                               usb_product=info.get("usb_product"))
 
     def switch(self, change: SwitchChange) -> bool:
         with self.dock.claim():

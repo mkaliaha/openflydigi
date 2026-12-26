@@ -34,7 +34,7 @@ class StockTests(unittest.TestCase):
         self.assertEqual(set(stock.IMAGES), set(APEX5_SKUS) | set(APEX6_SKUS))
         self.assertEqual(stock.IMAGES[128], stock.IMAGES[149])
         self.assertEqual(stock.IMAGES[128], stock.IMAGES[150])
-        self.assertEqual(len(set(stock.IMAGES.values())), 8)
+        self.assertEqual(len(set(stock.IMAGES.values())), 12)
 
     def test_matching_editions_ignore_filenames_and_check_the_download_target(self):
         image = stock.StockImage(1, self.digest, "shared.bin")

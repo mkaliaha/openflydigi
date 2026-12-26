@@ -59,7 +59,7 @@ def build_parser(driver: Driver) -> argparse.ArgumentParser:
     apex = driver is Driver.APEX6
     parser = argparse.ArgumentParser(allow_abbrev=False,
         description=("Experimental Apex 6 / 6 Pro settings, profiles, snapshots and grip output." if apex else
-                     "Experimental configuration for Vader 5 Pro GPA6 (130, 7.2.2.8)."),
+                     "Experimental configuration for Vader 5 Pro GPA6 (7.2.2.8)."),
         epilog=None if apex else "Tested in firmware emulation only. Apply can persist without Save. "
                                 "Use --device and add --from-slot and --yes for edits. See docs/reference/vader5-cli.md.")
     device_selector(parser)

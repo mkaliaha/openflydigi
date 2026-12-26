@@ -45,7 +45,7 @@ import os
 
 from . import device, motion
 from .device import DeviceBusy, DeviceNotFound      # re-exported for callers
-from .domain.models import DOCK_TYPES
+from .domain.models import DOCK_TYPES, is_cd2
 from .domain import cd2
 from .codecs import cd2 as lighting
 
@@ -88,8 +88,10 @@ class WrongDock(Exception):
     """Something answered on a dock node, and it is not a CD2."""
 
 
-def name_for(device_type):
-    return DOCK_TYPES.get(device_type)
+def name_for(device_type, usb_product=None):
+    if not is_cd2(device_type, usb_product):
+        return None
+    return DOCK_TYPES.get(device_type, f"Charging Dock 2 Pro (DeviceType {device_type})")
 
 
 def require(dock, wait=0.5):
@@ -105,19 +107,12 @@ def require(dock, wait=0.5):
     controller SDK -- where most command factories carry an XInput and a DInput
     twin beside the NewXInput one -- the charger SDK has no legacy dialect at
     all. A dock old enough to predate `5a a5` has nothing to answer with, and
-    `read_info` raises before this gets a device type to look at. The type
-    check is the second layer, and it separates *editions* rather than
-    generations: 0..4 are the standard CD2 and its four collaborations.
-
-    The product string is deliberately **not** a gate. `HID_NAME` does name
-    the generation -- this dock reports "flydigi Flydigi CD2" -- but whether
-    the four special editions carry the same string is unmeasured, and
-    refusing a real CD2 over its artwork would be worse than the case being
-    guarded against. It goes in the message instead, so a refusal says what it
-    found.
+    `read_info` raises before this gets a device type to look at. A new
+    edition also needs the CD2 USB identity on this handle. The product
+    string is only for diagnostics, since artwork can change that name.
     """
     info = read_info(dock, wait=wait)
-    if info["device_type"] not in DOCK_TYPES:
+    if not is_cd2(info["device_type"], info.get("usb_product")):
         name = device.hid_name(os.path.basename(dock.path)) or "unnamed"
         raise WrongDock(
             f"the device on {dock.path} ({name}) reports charger type "
@@ -193,12 +188,15 @@ def read_info(dock, wait=0.5):
             raise ProtocolError(f"invalid {switch.cli} flag in the dock heartbeat")
     version = (f"{data[16] >> 4}.{data[16] & 0xF}."
                f"{data[17] >> 4}.{data[17] & 0xF}")
-    return {
+    info = {
         "device_type": data[6],
         "chip_type": data[15] & 0xF,
         "firmware": None if set(version) <= {"0", "."} else version,
         **{switch.name: data[switch.offset] == 1 for switch in cd2.SWITCHES},
     }
+    if getattr(dock, "usb_product", None) is not None:
+        info["usb_product"] = dock.usb_product
+    return info
 
 
 def read_uid(dock, wait=0.5):

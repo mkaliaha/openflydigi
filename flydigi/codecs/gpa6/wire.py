@@ -4,9 +4,9 @@
 
 """Shared protocol limits, failures and persistent motor records."""
 
-from ...domain.models import APEX6_SKUS as SKUS
+from ...domain.models import APEX6_PRODUCT, APEX6_SKUS as SKUS, VADER5_PRODUCT
 
-PRODUCT_IDS = (0x2502, 0x2401)
+PRODUCT_IDS = (APEX6_PRODUCT, VADER5_PRODUCT)
 FEATURES = ("imu", "led", "switch", "screen", "trigger_haptic",
             "trigger_vibrate", "audio", "haptic_grip")
 RAM_CHUNK_SIZE = 16

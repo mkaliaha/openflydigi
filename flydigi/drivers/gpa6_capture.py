@@ -31,6 +31,7 @@ class ReadOnly:
             raise identity.WrongDevice("Expected a GPA6 report layout")
         self.claim = ctrl.claim
         self.report_layout = ctrl.report_layout
+        self.usb_product = getattr(ctrl, "usb_product", None)
         self._send = ctrl.send
 
     def send(self, report: bytes, wait: float, until: Any = None) -> list[bytes]:
@@ -54,6 +55,15 @@ def build_id(info: Mapping[str, Any]) -> tuple[int, int, tuple[int, ...]]:
     return info["device_type"], info["features_raw"], tuple(info["firmware"])
 
 
+def _source_info(info: Mapping[str, Any]) -> dict[str, Any]:
+    """Keep existing exports unchanged for editions with a known family."""
+    device_type, features, firmware = build_id(info)
+    result = dict(device_type=device_type, features_raw=features, firmware=list(firmware))
+    if identity.code_for(device_type) is None and "usb_product" in info:
+        result["usb_product"] = info["usb_product"]
+    return result
+
+
 class Reader(NamedTuple):
     """Model-qualified protocol and evidence from the original claimed handle."""
     protocol: gpa6.Protocol
@@ -63,9 +73,8 @@ class Reader(NamedTuple):
 
     def source(self, slot: int, *, mock: bool) -> dict[str, Any]:
         """Describe a live read independently of any cached blocks or file metadata."""
-        device_type, features, firmware = build_id(self.found["info"])
-        return dict(uid=self.uid, slot=slot, mock=mock, device_type=device_type, features_raw=features,
-                    firmware=list(firmware), format_versions=list(self.versions),
+        return dict(_source_info(self.found["info"]), uid=self.uid, slot=slot, mock=mock,
+                    format_versions=list(self.versions),
                     captured_at=datetime.now(timezone.utc).isoformat())
 
 
@@ -82,7 +91,7 @@ def qualify(ctrl: Any, driver: Driver, *, expected_uid: str | None = None,
     info = found["info"]
     build = None
     if driver is Driver.VADER5:
-        build = builds.vader_for(info["device_type"], info["firmware"][0], info["features_raw"])
+        build = builds.vader_for(identity.family_for(info), info["firmware"][0], info["features_raw"])
         if build is None:
             raise identity.WrongDevice("Vader 5 Pro GPA6 requires a qualified controller build")
     elif driver is not Driver.APEX6 or found["code"] != "k6":
@@ -269,7 +278,7 @@ def active_state(capture: Capture) -> tuple[int, ...]:
 
 
 def source(capture: Capture) -> dict[str, Any]:
-    result = {key: capture["info"][key] for key in ("device_type", "features_raw", "firmware")}
+    result = _source_info(capture["info"])
     result.update({key: capture[key] for key in ("uid", "mock", "captured_at", "format_versions")})
     result["slot"] = capture["active_slot"]
     return result

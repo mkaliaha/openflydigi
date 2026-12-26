@@ -399,12 +399,14 @@ class FirmwareTransactionTests(unittest.TestCase):
     def test_apex_profile_edit_and_backup_keep_the_edition(self):
         builds = (("9.0.4.1", (22, 19, 10), "1.9"), ("9.0.6.8", (22, 19, 10), "1.9"),
                   ("9.0.8.6", (25, 110, 10), "1.10"))
-        for sku, (firmware, versions, layout) in product((149, 150, 152, 153), builds):
+        for sku, (firmware, versions, layout) in product((*gpa6.SKUS, 201), builds):
             with self.subTest(sku=sku, firmware=firmware):
-                pad = build_pad("mock:pad0", 0, dict(code="k6", device_type=sku, firmware=firmware))
+                pad = build_pad("mock:pad0", 0, dict(code="k6", device_type=sku, firmware=firmware,
+                                                       usb_product=0x2502))
                 before = apex_profiles.read_config(pad, expected_uid=pad.uid)
+                self.assertEqual(before.source.get("usb_product"), 0x2502 if sku == 201 else None)
                 self.assertEqual(before.source["device_type"], sku)
-                self.assertEqual(before.source["features_raw"], 0x1f if sku == 149 else 0x9f)
+                self.assertEqual(before.source["features_raw"], 0x9f if sku in (150, 152, 153, 157) else 0x1f)
                 self.assertEqual(tuple(before.source["format_versions"]), versions)
                 recovery = packages.unpack_backup(packages.pack_backup(before))
                 self.assertEqual(recovery.source, before.source)

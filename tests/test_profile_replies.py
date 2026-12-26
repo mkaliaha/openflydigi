@@ -11,14 +11,13 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from flydigi import blobs, device, factory_config, lighting
+from flydigi import blobs, device, factory_config, identity, lighting
 from flydigi.application import legacy_profiles as profiles
 from flydigi.codecs.legacy import layout
+from flydigi.domain.models import APEX5_SKUS, VADER5_SKUS
 from flydigi.drivers import legacy_profiles as transfers
 from flydigi.drivers.legacy_sessions import LegacyProfiles
 from flydigi.mock.pad import FakePad
-
-APEX5_EDITIONS = (128, 129, 133, 134, 135, 136)
 
 
 class LightingSlotTests(unittest.TestCase):
@@ -101,11 +100,12 @@ class TransferDestinationTests(unittest.TestCase):
                         self.assertEqual(blobs.read_blob(pad, read, 2, "working"), changed)
 
     def test_unmeasured_builds_do_not_infer_headerless_write_support(self):
-        for model, firmware in ((128, "7.0.4.4"), (136, "7.0.4.4"), (130, "7.1.4.4"), (144, "7.1.5.4")):
+        for model, firmware in ((128, "7.0.4.4"), (136, "7.0.4.4"), (130, "7.1.4.4"), (144, "7.1.4.4")):
             with self.subTest(model=model):
                 pad = FakePad(device_type=model, firmware=firmware)
                 self.assertFalse(blobs.acked(pad, 165, bytes(21), 0.5))
-                self.assertIsNone(transfers.packet_guard(pad, 0, pad.uid, model, firmware))
+                code = identity.code_for(model)
+                self.assertIsNone(transfers.packet_guard(pad, 0, pad.uid, code, firmware))
 
     def test_packets_follow_a_switch_after_the_header_and_only_change_working_memory(self):
         for model, commands in ((128, (163, 167)), (130, (163, 167, 172))):
@@ -143,8 +143,8 @@ class SlotGuardTests(unittest.TestCase):
         delay.start()
         self.addCleanup(delay.stop)
 
-    def pad(self, model, interrupt, *, receiver=False, drop=False, switch=True):
-        pad = FakePad(device_type=model, slots=8)
+    def pad(self, model, interrupt, *, receiver=False, drop=False, switch=True, usb_product=None):
+        pad = FakePad(device_type=model, slots=8, usb_product=usb_product)
         pad.active = 2
         trace = []
         send = pad.send
@@ -183,10 +183,10 @@ class SlotGuardTests(unittest.TestCase):
         self.assertEqual(profiles.read_editor(port).profile.raw, 2)
         self.assertEqual(trace.count(163), 2)
 
-    def test_apex5_editions_stop_before_lighting_data_if_the_bank_changes_after_the_header(self):
-        for model in APEX5_EDITIONS:
+    def test_legacy_editions_stop_before_lighting_data_if_the_bank_changes_after_the_header(self):
+        for model in (*APEX5_SKUS, *VADER5_SKUS, 201, 202):
             with self.subTest(model=model):
-                pad, port, trace = self.pad(model, 168)
+                pad, port, trace = self.pad(model, 168, usb_product={201: 0x2501, 202: 0x2401}.get(model))
                 original = profiles.read_lighting(port, 2)
                 changed = lighting.LedConfig(original.data, 2)
                 changed.brightness = 11
@@ -238,7 +238,7 @@ class SlotGuardTests(unittest.TestCase):
                 self.assertEqual(trace[first - 2:first + 3], [4, 161, 169, 4, 161])
 
     def test_receiver_revalidates_uid_before_data_retry(self):
-        for model in (*APEX5_EDITIONS, 130):
+        for model in (*APEX5_SKUS, *VADER5_SKUS):
             with self.subTest(model=model):
                 pad, port, trace = self.pad(model, 169, receiver=True, drop=True, switch=False)
                 report = pad._send_report
@@ -303,7 +303,7 @@ class SlotGuardTests(unittest.TestCase):
                 self.assertNotIn(166, trace)
 
     def test_partial_reset_cannot_restart_a_run_or_commit(self):
-        for model in (*APEX5_EDITIONS, 130):
+        for model in (*APEX5_SKUS, *VADER5_SKUS):
             with self.subTest(model=model):
                 pad, port, trace = self.pad(model, 165)
                 with self.assertRaises(blobs.ProtocolError):

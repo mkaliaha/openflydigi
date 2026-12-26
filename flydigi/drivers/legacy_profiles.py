@@ -61,14 +61,14 @@ def read_status(ctrl, wait=1.0, slots=4, *, single_attempt=False):
     return None
 
 
-def packet_guard(ctrl: Any, raw: int, uid: str, device_type: int | None, firmware: str | None,
+def packet_guard(ctrl: Any, raw: int, uid: str, code: str | None, firmware: str | None,
                  *, refusal: type[Exception] = ProtocolError) -> Callable[[], None] | None:
     """Recheck UID and raw bank on builds verified to accept 4 and 161 mid-run.
 
     Numbered packets carry no destination. Even a replacement controller
     that never saw the header can accept the data into its active profile.
     """
-    if (device_type, firmware) not in LEGACY_SHARED_PACKET_BUILDS:
+    if (code, firmware) not in LEGACY_SHARED_PACKET_BUILDS:
         return None
 
     def check() -> None:
@@ -236,7 +236,7 @@ def reset_config(ctrl, cfg_id, wait=0.5, *, factory, expected_uid, check_cancell
                 raise ProtocolError("Active bank changed during factory reset.")
 
         write_config(ctrl, raw, restored, old=current, wait=wait, rgb=rgb, before_run=require_selected,
-                     before_packet=packet_guard(ctrl, raw, expected_uid, found["device_type"], found["firmware"]))
+                     before_packet=packet_guard(ctrl, raw, expected_uid, found["code"], found["firmware"]))
         version = next_data_version(current.data_version)
         require_selected()
         saved = save_config(ctrl, version)

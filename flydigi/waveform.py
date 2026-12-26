@@ -26,8 +26,9 @@ PERIOD = SAMPLES / RATE
 def verify_output(ctrl, info, uid, operation):
     """Use the current command 1 and 4 replies without repeating either read."""
     device_type = info["device_type"]
-    obs = Observation("pad", ctrl.path, uid=uid, device_type=device_type,
-                      code=identity.code_for(device_type), dialect="gpa6", features=info["features_raw"])
+    product = info.get("usb_product")
+    obs = Observation("pad", ctrl.path, uid=uid, device_type=device_type, usb_product=product,
+                      code=identity.code_for(device_type, product), dialect="gpa6", features=info["features_raw"])
     decision = support(obs, operation)
     if not decision.available:
         raise identity.WrongDevice(decision.reason)

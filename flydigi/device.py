@@ -27,10 +27,12 @@ import fcntl
 import glob
 import os
 import select
+import struct
 import threading
 import time
 
 from . import gpa6
+from .domain.models import APEX5_PRODUCT, CD2_PRODUCT, PAD_PRODUCTS, VADER5_PRODUCT
 
 # Keep the existing transport imports for effects, mapping and screen
 # until their packet builders move into codecs.
@@ -72,12 +74,8 @@ VENDOR_DESC_PREFIX = b"\x06\xa0\xff"
 # Station never had this problem. Their controller test carries a third clause,
 # `pid >> 8 != 8`, that cannot fire once the nibble is 2; it is not reproduced.
 #
-# The nibble, not the whole id, on purpose. `0x2501` is this pad and it is the
-# only Flydigi product id that appears anywhere in the decompiled source, so
-# hard-coding it would narrow this to one SKU on no evidence that the others
-# differ. Matching the nibble keeps the old behaviour -- open any pad, and let
-# `identity.require` refuse the wrong one on its device type -- while no longer
-# opening something that is not a pad at all.
+# Discovery also lists unsupported controllers. Only a verified USB product
+# on the opened handle can supply family evidence for an unlisted edition.
 FAMILY_PAD = 2
 FAMILY_DOCK = 6
 # `CoolerHidManager` tests `pid & 0xff00 == 0x1000`, which is this nibble with
@@ -142,6 +140,20 @@ def hid_ids(node):
     except (OSError, ValueError):
         return None
     return None
+
+
+def _usb_product(fd, ids):
+    """Match sysfs against the opened hidraw handle, including relay-passed fds."""
+    if not ids or ids[0] != VID or (ids[1] not in PAD_PRODUCTS and ids[1] != CD2_PRODUCT):
+        return None
+    # Linux HIDIOCGRAWINFO, struct hidraw_devinfo (bus, vendor, product).
+    try:
+        bus, vendor, product = struct.unpack("=IHH", fcntl.ioctl(fd, 0x80084803, bytes(8)))
+    except OSError:
+        return None  # Known DeviceTypes still work without USB evidence.
+    if (vendor, product) != ids:
+        raise DeviceNotFound("HID identity changed while opening controller")
+    return product if bus == 0x03 else None  # BUS_USB
 
 
 def hid_name(node):
@@ -212,13 +224,22 @@ class Controller:
                 descriptor = fh.read()
             # A named 2401 can carry either protocol. Keep the actual HID
             # layout so discovery or an explicit GPA6 open can bind it once.
-            if ids[1] == 0x2401 and "vader" in hid_name(node).lower():
+            if ids[1] == VADER5_PRODUCT and "vader" in hid_name(node).lower():
                 self._receiver_layout = gpa6.report_layout(descriptor, unnumbered_size=PACKET_LEN)
                 self.unnumbered_legacy = True
             else:
                 self.report_layout = gpa6.report_layout(descriptor)
                 self.dialect = "gpa6"
         self.fd = os.dup(fd) if fd is not None else os.open(self.path, os.O_RDWR | os.O_NONBLOCK)
+        try:
+            self.usb_product = _usb_product(self.fd, ids)
+            if self.usb_product == APEX5_PRODUCT:
+                with open(f"/sys/class/hidraw/{node}/device/report_descriptor", "rb") as fh:
+                    if fh.read(3) != VENDOR_DESC_PREFIX:
+                        raise DeviceNotFound("Expected an Apex 5 vendor interface")
+        except (DeviceNotFound, OSError):
+            self.close()
+            raise
         # flock is per *open file description*, so two Controllers in one
         # process already exclude each other -- but two threads sharing one
         # Controller would not. This covers that case; between them the pair

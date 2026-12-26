@@ -3411,21 +3411,22 @@ def test_stock_download_needs_separate_restore():
         model.refreshStockCache()
         for sku, rate in ((128, 0), (150, 40)):
             model.infoReceived({"device_type": sku, "connect_type": "wired", "screen": True})
+            first = model.stockEditions[0]
+            check("connected edition comes first", first["sku"] == sku and first["current"])
             if sku == 128:
-                check("missing download shows the transfer size", not model.stockDownloaded
-                      and "MiB" in model.stockDownloadHint)
-                model.downloadStock()
+                check("missing download shows the transfer size", not first["downloaded"] and "MiB" in first["size"])
+                model.pickStock(sku, False)
+                check("opening an absent file cannot start a download", not model.downloading and not model.canUpload)
+                model.pickStock(sku, True)
                 model.upload()
                 check("downloading cannot start an upload", model.downloading and not model.canUpload and not sent)
             else:
-                check("matching editions share a local image", model.stockDownloaded
-                      and "MiB" not in model.stockDownloadHint)
-                model.downloadStock()
+                check("matching editions share a local image", first["downloaded"])
+                model.pickStock(sku, False)
                 check("opening locally bypasses the downloader", not model.downloading and model.source == str(path))
             settle()
             check("verified editions are marked in the picker", all(
-                ("Downloaded" in name) == (kind in (128, 150))
-                for kind, name in zip(screen.STOCK_TYPES, model.stockEditions)))
+                row["downloaded"] == (row["sku"] in (128, 150)) for row in model.stockEditions))
             model.interval = 70
             check("verified download only previews", model.stock and model.interval == 40 and len(model.previewFrames) == 2
                   and model.canUpload and not sent, model.message)
@@ -3434,14 +3435,20 @@ def test_stock_download_needs_separate_restore():
             sent.clear()
             model.uploadFinished(True)
 
+        for product, idle in ((0x2501, True), (0x2502, False)):
+            model.infoReceived(dict(device_type=201, usb_product=product, connect_type="wired", screen=True))
+            check("unlisted editions retain family controls without guessing stock artwork",
+                  model.idleSettings == idle and model.acceptsStock and not model.stock
+                  and not any(row["current"] for row in model.stockEditions))
+        model.infoReceived(dict(device_type=150, connect_type="wired", screen=True))
+
         # Select a different edition while retaining the same target controller.
         other = frame + frame[:-1] + b"!"
         screen_stock.path_for(129).write_bytes(other)
         foreign = screen_stock.StockImage(2, hashlib.sha256(other).hexdigest(), "foreign.bin")
         with patch.dict(screen_stock.IMAGES, {129: foreign}):
-            model.stockIndex = screen.STOCK_TYPES.index(129)
             model.refreshStockCache()
-            model.downloadStock()
+            model.pickStock(129, False)
             settle()
             check("a different edition opens as a custom animation", not model.stock and model.interval == 40
                   and model.canUpload and model.source == str(screen_stock.path_for(129)), model.message)
@@ -3450,22 +3457,20 @@ def test_stock_download_needs_separate_restore():
             check("foreign files never set the restore flag", sent == [([frame, other[len(frame):]], 70, False)])
             model.uploadFinished(True)
             sent.clear()
-        model.stockIndex = screen.STOCK_TYPES.index(150)
         path.write_bytes(frame + frame[:-1] + b"!")
-        model.downloadStock()
+        model.pickStock(150, False)
         check("a changed file invalidates every shared label without starting a download",
-              not model.downloading and not model.stockDownloaded
-              and not any("Downloaded" in name for name in model.stockEditions))
+              not model.downloading and not any(row["downloaded"] for row in model.stockEditions))
         settle()
         check("a changed file fails verification before preview",
               "SHA-256" in model.message and not model.canUpload and not model.previewFrames)
         tool.write_text("import sys\nsys.exit('Download failed')\n")
-        model.downloadStock()
-        model.stockIndex = 0
-        check("a download keeps the selected edition", model.stockIndex == screen.STOCK_TYPES.index(150))
+        model.pickStock(150, True)
+        model.pickStock(128, False)
+        check("a download keeps the selected edition", model.downloading and model._download_type == 150)
         settle()
         check("the download error reaches the page", "Download failed" in model.message and not model.canUpload)
-        model.downloadStock()
+        model.pickStock(150, True)
         model.infoReceived({"device_type": 128, "connect_type": "wired"})
         spin(100)
         check("a different edition cannot receive a stale download",
@@ -3493,8 +3498,8 @@ def test_apex5_stock_restore_timing():
         url = QUrl.fromLocalFile(str(path))
         for sku in APEX5_SKUS:
             model.infoReceived({"device_type": sku, "connect_type": "wired"})
-            check("stock download identifies the selected edition",
-                  APEX5_SKUS[sku] in model.stockDownloadHint)
+            check("stock picker identifies the selected edition",
+                  model.stockEditions[0]["name"] == APEX5_SKUS[sku] and model.stockEditions[0]["current"])
             image = screen_stock.StockImage(2, hashlib.sha256(path.read_bytes()).hexdigest(), "test.bin")
             with patch.dict(screen_stock.IMAGES, {sku: image}):
                 check(f"stock file opens on Apex 5 edition {sku}", model.open(url))

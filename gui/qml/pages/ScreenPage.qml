@@ -32,12 +32,9 @@ Kirigami.ScrollablePage {
     readonly property string firstFrame: App.screen.previewSource
     onFirstFrameChanged: previewFrame = 0
 
-    Component.onCompleted: App.screen.refreshStockCache()
-    onVisibleChanged: if (visible) App.screen.refreshStockCache()
-
     Timer {
         objectName: "screenPreviewTimer"
-        running: App.screen.animated && page.visible
+        running: App.screen.animated && !App.screen.identicalFrames && page.visible
         interval: App.screen.interval
         repeat: true
         onTriggered: page.previewFrame =
@@ -53,11 +50,88 @@ Kirigami.ScrollablePage {
         onAccepted: App.screen.open(selectedFile)
     }
 
+    Kirigami.Dialog {
+        id: stockPicker
+        parent: Controls.Overlay.overlay
+        objectName: "screenStockPicker"
+        title: "Pick stock animation"
+        preferredWidth: Kirigami.Units.gridUnit * 28
+        standardButtons: Kirigami.Dialog.Cancel
+        onAboutToShow: App.screen.refreshStockCache()
+
+        ColumnLayout {
+            spacing: 0
+            Repeater {
+                model: App.screen.stockEditions
+                delegate: Controls.ItemDelegate {
+                    id: entry
+                    required property var modelData
+                    objectName: "screenStockEdition" + modelData.sku
+                    Layout.fillWidth: true
+                    text: modelData.name
+                    icon.name: modelData.downloaded ? "image-x-generic" : "download"
+                    contentItem: RowLayout {
+                        spacing: Kirigami.Units.mediumSpacing
+                        Kirigami.Icon {
+                            source: entry.icon.name
+                            implicitWidth: Kirigami.Units.iconSizes.smallMedium
+                            implicitHeight: width
+                        }
+                        Controls.Label {
+                            Layout.fillWidth: true
+                            text: entry.text
+                            wrapMode: Text.Wrap
+                        }
+                        Controls.Label {
+                            visible: entry.modelData.current
+                            text: "This controller"
+                            font.bold: true
+                        }
+                        Controls.Label {
+                            visible: !entry.modelData.downloaded
+                            text: entry.modelData.size
+                        }
+                    }
+                    onClicked: {
+                        if (modelData.downloaded) {
+                            stockPicker.close();
+                            App.screen.pickStock(modelData.sku, false);
+                        } else {
+                            downloadPrompt.edition = modelData;
+                            downloadPrompt.open();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Kirigami.PromptDialog {
+        id: downloadPrompt
+        parent: Controls.Overlay.overlay
+        objectName: "screenDownloadPrompt"
+        property var edition
+        title: "Download stock animation?"
+        subtitle: edition ? edition.name + " · " + edition.size + "\n\n" + App.downloadWarning : ""
+        standardButtons: Kirigami.Dialog.Cancel
+        customFooterActions: Kirigami.Action {
+            objectName: "screenDownloadStock"
+            text: "Download from Flydigi"
+            icon.name: "download"
+            onTriggered: {
+                downloadPrompt.close();
+                stockPicker.close();
+                App.screen.pickStock(downloadPrompt.edition.sku, true);
+            }
+        }
+    }
+
     ColumnLayout {
         spacing: 0
 
         FormCard.FormHeader {
-            title: "Picture"
+            objectName: "screenPictureTitle"
+            title: App.screen.stockName || "Picture"
         }
 
         FormCard.FormCard {
@@ -122,8 +196,9 @@ Kirigami.ScrollablePage {
                         }
                     }
 
-                    RowLayout {
+                    Flow {
                         Layout.alignment: Qt.AlignHCenter
+                        Layout.maximumWidth: parent.width
                         spacing: Kirigami.Units.largeSpacing
 
                         Controls.Button {
@@ -135,6 +210,15 @@ Kirigami.ScrollablePage {
                         }
 
                         Controls.Button {
+                            objectName: "screenPickStockButton"
+                            text: "Pick stock animation…"
+                            icon.name: "folder-pictures"
+                            visible: App.screen.acceptsStock
+                            enabled: !App.screen.busy && !App.screen.downloading
+                            onClicked: stockPicker.open()
+                        }
+
+                        Controls.Button {
                             objectName: "screenClearButton"
                             text: "Clear"
                             icon.name: "edit-clear"
@@ -143,38 +227,6 @@ Kirigami.ScrollablePage {
                         }
                     }
                 }
-            }
-
-            FormCard.FormDelegateSeparator { visible: App.screen.acceptsStock }
-
-            FormComboBox {
-                objectName: "screenStockEdition"
-                visible: App.screen.acceptsStock
-                enabled: !App.screen.busy && !App.screen.downloading
-                text: "Stock animation"
-                model: App.screen.stockEditions
-                currentIndex: App.screen.stockIndex
-                onActivated: index => App.screen.stockIndex = index
-            }
-
-            Kirigami.InlineMessage {
-                objectName: "screenDownloadWarning"
-                Layout.fillWidth: true
-                visible: App.screen.stockDownloadHint !== "" && !App.screen.stockDownloaded
-                type: Kirigami.MessageType.Warning
-                text: App.downloadWarning
-            }
-
-            FormCard.FormButtonDelegate {
-                objectName: "screenDownloadStock"
-                Layout.fillWidth: true
-                visible: App.screen.stockDownloadHint !== ""
-                icon.name: App.screen.stockDownloaded ? "document-open" : "download"
-                text: App.screen.downloading ? "Downloading stock image…"
-                    : App.screen.stockDownloaded ? "Open downloaded image" : "Download from Flydigi"
-                description: App.screen.stockDownloadHint
-                enabled: !App.screen.busy && !App.screen.downloading
-                onClicked: App.screen.downloadStock()
             }
 
             FormCard.FormDelegateSeparator { visible: App.screen.frameCount > 0 }
@@ -249,6 +301,8 @@ Kirigami.ScrollablePage {
                         return "Nothing loaded";
                     if (App.screen.frameCount === 1)
                         return "One still picture";
+                    if (App.screen.identicalFrames)
+                        return "Still picture · " + App.screen.frameCount + " identical frames";
                     const kind = App.screen.stock ? "Factory animation" : "Custom animation";
                     return kind + " · " + App.screen.frameCount + " frames";
                 }

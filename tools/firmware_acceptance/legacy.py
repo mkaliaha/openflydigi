@@ -15,6 +15,7 @@ from flydigi.codecs import legacy
 from flydigi.codecs.legacy import macros
 from flydigi.codecs.legacy.macros import MACRO_WHILE_HELD
 from flydigi.domain.controls import MACRO_PRESS, MACRO_RELEASE
+from flydigi.domain.models import VADER5_SKUS
 from flydigi.mock.pad import blank_blob
 
 from .images import LEGACY
@@ -29,7 +30,6 @@ PLAYBACK = SRAM + 0x83ac
 
 
 class FirmwarePad(LegacyPad):
-    path = "offline:vader-7154"
     handlers = {
         4: 0xb662, 161: 0xbd2c, 162: 0xbe06, 163: 0xbe38, 164: 0xbe9c, 165: 0xbee6,
         166: 0xbf58, 167: 0xbf9c, 168: 0xc002, 169: 0xc04c,
@@ -41,8 +41,9 @@ class FirmwarePad(LegacyPad):
     store_write, store_read = 0x1656e, 0x15a20
     notifications = (0xa1a0, 0xc7bc)
 
-    def __init__(self, image: Path):
-        super().__init__(image, LEGACY, device_type=130, firmware="7.1.5.4")
+    def __init__(self, image: Path, device_type: int = 130):
+        self.path = f"offline:vader-7154-{device_type}"
+        super().__init__(image, LEGACY, device_type=device_type, firmware="7.1.5.4")
         self.cpu.mem_write(PROFILE, bytes(blank_blob("Acceptance", legacy.PROTO_V32)))
         self.cpu.mem_write(ACTIVE, bytes([SLOT]))
         self.call(0x1141c)  # Initialize the separate playback table.
@@ -138,4 +139,5 @@ def run(image: Path) -> None:
     _restore_reset_backup(pad)
     print("Vader 7.1.5.4: two onboard recordings, stale Save refusal, 4-packet Apply, "
           "Save-only, reload, M2 repeat, packed restore with M1 and older reset backup passed")
-    FirmwarePad(image).verify_transfers(FirmwarePad(image))
+    for sku in VADER5_SKUS:
+        FirmwarePad(image, sku).verify_transfers(FirmwarePad(image, sku))

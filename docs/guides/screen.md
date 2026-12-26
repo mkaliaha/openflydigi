@@ -119,10 +119,10 @@ it. OpenFlydigi ships no Flydigi artwork. Downloading and previewing an
 animation leave the controller untouched.
 
 1. Select the wired controller and open **Screen**.
-2. **Stock animation** defaults to your edition. Choose **Download from
-   Flydigi** to verify and open it in the editor. Entries marked **Downloaded**
-   offer **Open downloaded image** and work offline. To use a `.bin` stored
-   elsewhere, select **Choose picture…**.
+2. Click **Pick stock animation…** and select the edition marked **This
+   controller**. Verified local files open immediately. If the entry shows
+   a download size, confirm **Download from Flydigi** to fetch and verify
+   the file. To open a `.bin` stored elsewhere, use **Choose picture…**.
 3. Check the preview and choose **Restore stock image**. The app sends the
    original frames with [Space Station’s restore flag and raw rate of zero](../../PROTOCOL.md#apex-5-stock-animation-timing).
    The preview uses 40 ms per frame. Actual playback speed with the stock
@@ -141,7 +141,7 @@ files stay in place.
 | Standard | 128 | [Flydigi’s 137-frame download](https://space_station.flydigi.com/assets/default_screen_image_149-CKZaevgU.bin), identical to the Windows `128` file |
 | EVA | 129 | Space Station for Windows |
 | Wuchang | 133 | Space Station for Windows |
-| Castorice | 134 | Space Station for Windows |
+| Castorice | 134 | Space Station for Windows, 10 identical frames |
 | Skirk · Void Star | 135 | Space Station for Windows |
 | Dragon Ball Z | 136 | Space Station for Windows |
 
@@ -154,7 +154,7 @@ from its installation directory.
 
 ### Use another edition’s animation
 
-Select any Apex 5 or Apex 6 edition under **Stock animation**, or
+Click **Pick stock animation…** and select any Apex 5 or Apex 6 edition, or
 open a local `.bin` with **Choose picture…**. Both routes use the same
 editor. A `.bin` contains only frames. OpenFlydigi compares its size and
 SHA-256 with known factory images for the connected controller. Renaming a

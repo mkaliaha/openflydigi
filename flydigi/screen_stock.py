@@ -56,6 +56,14 @@ IMAGES = {
                     "default_screen_image_152-DseUPZv5.bin"),
     153: StockImage(109, "ef514d3cea9a220e9baae5a1eb3296870964aa057172d87890102baecdb59034",
                     "default_screen_image_153-jnkQHoFE.bin"),
+    154: StockImage(10, "5e114a79962ffc3e4f74d7b8cc44a64e396e6fdf229c1d9735849e335fe96672",
+                    "default_screen_image_154-BVsaLdGx.bin"),
+    155: StockImage(125, "49092029774166e0be69fb25b4cc06952a51f144f764350ee7f146466bb0d577",
+                    "default_screen_image_155-zRic__4l.bin"),
+    156: StockImage(117, "8527db03cf4759e6da09d14045fdc186e943c61ce79ebbed1f111714a66d9f74",
+                    "default_screen_image_156-BKVX7q--.bin"),
+    157: StockImage(46, "3e811f6da0fa6518496f762029de09dd1bb73322e9decbf767f9e203415b9a46",
+                    "default_screen_image_157-CBcUEOIh.bin"),
 }
 
 

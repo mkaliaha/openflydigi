@@ -37,6 +37,10 @@ model and the Eva edition.
 | `fp3` | `GenerateControllerDirewolf` | Direwolf 3 | 95, 97 |
 | `fp4` | `GenerateControllerDirewolf` | Direwolf 4 | 132, 146, 147, 148 |
 
+The [Space Station web catalog](https://space_station.flydigi.com/assets/index-DLutIhwW.js)
+lists three `f5` products, the standard Vader 5 Pro (130), Dragon Ball Z
+(144) and Elysia Elite Gaming Controller (145).
+
 The code column and the number column are not in step. `GetDeviceCodeById` maps neither
 `K5LZ = 136` nor `F5_DBZ = 144`, and no `fp1`/`fp2` at all: those reach the dispatch only through
 `RecognizeDeviceCodeFromProductName`, which derives a code from the product name — "APEX", "VADER"
@@ -76,8 +80,8 @@ separate GPA6 transport for the Apex 6 family, including the Pro editions
 Phantom Blade Zero (152) and Zenless Zone Zero (153), both absent from the
 table above. Vader 5 Pro
 [firmware 7.2.2.8](../protocol/profiles.md#vader-5-pro-firmware-boundary)
-also speaks GPA6. DeviceType 130 supports [experimental active-slot configuration](vader5.md)
-on that firmware. The other Vader SKUs remain gated.
+also speaks GPA6. All Vader 5 Pro editions share [experimental active-slot configuration](vader5.md)
+when the firmware, feature flags and format versions match.
 
 ## New-protocol model capabilities
 
@@ -181,6 +185,17 @@ receiver, discovery tries legacy identification first. If it gets no
 reply, it tries GPA6 identification. A confirmed GPA6 selection opens
 the node directly with unnumbered GPA6 framing.
 Other `2401` devices and `2502` must pass GPA6 layout validation. Other pads must have the legacy `06 a0 ff` descriptor prefix.
+
+The USB vendor interfaces `37d7:2501` (legacy Apex 5), `37d7:2502`
+([GPA6 Apex 6](apex6.md#what-the-new-haptics-expose)) and `37d7:2401`
+([Vader 5 Pro](vader5.md#which-space-station-supports-it)) identify the
+family of an unlisted edition. The transport checks the bus and IDs of the
+opened hidraw handle with `HIDIOCGRAWINFO` against sysfs. The receiver's
+protocol and firmware still select the Vader driver.
+The fallback excludes empty pad IDs and conflicting models.
+In particular, Space Station 4.2.3.1 assigns 151 to Direwolf 4.
+Discovery never adds a new number to the global table. Every subsequent
+open checks the family and the selected controller's full identity again.
 Discovery can identify devices even when no writer supports them.
 
 `flydigi/identity.py` maps SKUs to codes and names through `DEVICE_TYPES`,
@@ -712,12 +727,14 @@ in the `0x6xxx` family as a CD2 without ever asking. `charger.require` asks. Two
     `isNewProtocol: true` and, unlike the controller SDK — which carries a legacy twin for 62 of
     its 80 commands — the charger SDK has no legacy dialect anywhere. A dock old enough to
     predate `5a a5` has nothing to answer with.
-  * **Its charger type must be a known CD2.** `ChargerDeviceType` is CD2 0, CD2_EVA 1, CD2_SRS 2,
-    CD2_GS 3, CD2_MHY_HK 4 — five editions of one model, differing in artwork rather than
-    protocol. An unknown type is refused by name.
+  * **The dock must be a CD2.** The original SDK lists types 0–4.
+    The [Space Station dock catalog](https://space_station.flydigi.com/assets/vendor-dock-wBnczrDL.js)
+    lists [types 0–10](../guides/controllers.md#cd2-charging-dock) and
+    identifies `cd2` as `37d7:6001`. An unlisted type requires that verified
+    USB identity and a valid heartbeat. Type 0 is standard, 255 is refused.
 
 The product string is deliberately **not** a gate. `HID_NAME` does name the generation — this
-dock reports `flydigi Flydigi CD2` — but whether the four collaboration editions carry the same
+dock reports `flydigi Flydigi CD2` — but whether all collaboration editions carry the same
 string is unmeasured, and refusing a real CD2 over its artwork would be worse than the case being
 guarded against. It goes in the refusal message instead.
 

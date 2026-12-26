@@ -10,7 +10,7 @@ and [hardware support](../../PROGRESS.md#hardware-support) for evidence.
 | Apex 5 | [Legacy](#apex-5-and-vader-5-pro) | Apply changes working memory. Save commits the active profile to flash. |
 | Vader 5 Pro on 7.1.x.x | [Legacy](#apex-5-and-vader-5-pro) | Macro readback can change before playback does. Save rebuilds playback on emulated 7.1.5.4. |
 | Apex 6 family | [GPA6](#common-gpa6-editor-rules) | Applied mappings can persist across a switch or power cycle without Save. |
-| Vader 5 Pro on 7.2.2.8, DeviceType 130 | [GPA6](#common-gpa6-editor-rules) | Switching can save the outgoing state in emulation. Physical writes remain unverified. |
+| Vader 5 Pro on 7.2.2.8 | [GPA6](#common-gpa6-editor-rules) | Switching can save the outgoing state in emulation. Physical writes remain unverified. |
 
 ## Editing and leaving a page
 
