@@ -8,7 +8,9 @@ from PySide6.QtCore import QObject, Property, Signal, Slot
 from PySide6.QtQml import QmlElement, QmlUncreatable
 
 from flydigi.application.gpa6_draft import edit_policy
+from flydigi.codecs.gpa6 import targets
 
+from . import gpa6_keyboard as keyboard
 from .mapping_editor import MappingEditor, TargetEditor
 
 QML_IMPORT_NAME = "OpenFlydigi"
@@ -73,6 +75,22 @@ class TargetFields(QObject):
     def buttonLabel(self, value):
         return self._profile.buttonLabels.get(value, str(value))
 
+    def targetLabel(self, target):
+        name = target["type"]
+        if name == "btn_keyboard":
+            return "Keyboard · " + keyboard.combination(target["key_id"], target["modifier"])
+        if name == "btn_gamepad":
+            return self.buttonLabel(target["id"])
+        if name == "turbo_gamepad":
+            return "Turbo " + self.buttonLabel(target["button_id"])
+        if name in ("layer_hold", "layer_toggle"):
+            return f"{TARGET_LABELS[name]} {target['layer_id']}"
+        if name == "macro":
+            return f"Macro {target['macro_id']}"
+        if name in targets.CATALOG:
+            return TARGET_LABELS.get(name, name)
+        return "Unknown target " + target.get("hex", "")
+
     @property
     def _types(self):
         return self.policy.target_types(zone=self._zone, macro=self._macro, v110=self._v110)
@@ -130,6 +148,52 @@ class TargetFields(QObject):
     @Property("QVariantList", notify=fieldsChanged)
     def fields(self):
         return [self.field(0), self.field(1)]
+
+    def _keyboard_target(self):
+        entry = self._editor.target_entry()
+        if entry and entry["target"]["type"] == "btn_keyboard":
+            return entry["target"]
+        return None
+
+    @Property(str, notify=fieldsChanged)
+    def keyboardKey(self):
+        target = self._keyboard_target()
+        return keyboard.key_name(target["key_id"]) if target else ""
+
+    @Property("QVariantList", constant=True)
+    def modifierOptions(self):
+        return [dict(name=m.name, mask=m.mask) for m in keyboard.MODIFIERS]
+
+    @Slot(str, result="QVariantList")
+    def keyboardChoices(self, search):
+        query = search.strip().casefold()
+        if self._keyboard_target() is None:
+            return []
+        spec = self.field(0)
+        matches = [dict(usage=usage, name=name) for usage, name in keyboard.NAMES.items()
+                   if spec["minimum"] <= usage <= spec["maximum"] and query in name.casefold()]
+        # A single letter should select that key, even if it occurs in "No key".
+        return sorted(matches, key=lambda item: (item["name"].casefold() != query,
+                                                 not item["name"].casefold().startswith(query)))
+
+    @Slot(int, int, bool, result="QVariantMap")
+    def captureKey(self, key, scan, keypad):
+        return keyboard.capture_key(key, scan, keypad)
+
+    @Slot(int, int)
+    def setKeyboard(self, usage, mask):
+        previous = self._keyboard_target()
+        if previous is None or not self._editor.editable:
+            return
+        # Validate the pair together. Clearing a modifier before changing
+        # usage 0 or 255 can otherwise create an invalid intermediate edit.
+        target = dict(type="btn_keyboard", key_id=usage, modifier=mask)
+        for field, low, high in self.policy.target_fields(target, v110=self._v110):
+            if not low <= target[field] <= high:
+                self._editor.reject_target(f"{FIELD_LABELS[field]} must be in {low}–{high}.")
+                return
+        if target != previous:
+            self._editor.change_target_entry(target=target)
 
     def _choices(self, field):
         context = self._editor.target_context()

@@ -448,6 +448,8 @@ class Gpa6MacrosModel(QObject):
             if "key" in step or step["target"]["type"] == "btn_gamepad":
                 key = step["key"] if "key" in step else step["target"]["id"]
                 target = self._targets.buttonLabel(macros.KEY_ALIASES.get(key, key))
+            elif step["target"]["type"] == "btn_keyboard":
+                target = self._targets.targetLabel(step["target"])
             else:
                 value = step["target"]
                 kind = value["type"]

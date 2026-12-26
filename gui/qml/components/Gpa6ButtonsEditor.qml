@@ -92,12 +92,11 @@ ColumnLayout {
             Binding on currentIndex { value: root.editor.target; restoreMode: Binding.RestoreNone }
             onActivated: (index) => root.editor.target = index
         }
-        ColumnLayout {
+        Gpa6ActionFields {
             Layout.fillWidth: true
             Layout.margins: Kirigami.Units.largeSpacing
             visible: root.editor.actionNames.length > 0 && root.editor.editable
-            Gpa6ActionField { Layout.fillWidth: true; editor: root.editor.targetFields; fieldIndex: 0 }
-            Gpa6ActionField { Layout.fillWidth: true; editor: root.editor.targetFields; fieldIndex: 1 }
+            editor: root.editor.targetFields
         }
         FormCard.FormButtonDelegate {
             objectName: "gpa6AddAction"
@@ -158,7 +157,7 @@ ColumnLayout {
         }
         FormCard.FormTextDelegate {
             text: "Output depends on controller mode"
-            description: "Keyboard, mouse and consumer outputs depend on the controller's connection mode. Their IDs and modifier masks use the GPA6 mapping values."
+            description: "Keyboard, mouse and consumer outputs depend on the controller's connection mode."
         }
     }
 }

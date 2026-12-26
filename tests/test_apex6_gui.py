@@ -54,6 +54,7 @@ from flydigi.runtime.gpa6_jobs import Gpa6Request, Read, Switch
 from flydigi.application.gpa6_profiles import EditorWrite
 from flydigi.domain.devices import Driver
 from gui.models.gpa6_buttons import SOURCES
+from gui.models import gpa6_keyboard
 from gui.worker import DeviceThread, DeviceWorker
 from gui.jobs import reports
 from gui.jobs.base import Completion, Progress
@@ -4365,6 +4366,22 @@ class ButtonModelTests(unittest.TestCase):
                          {"type": "layer_hold", "layer_id": 3})
         self.assertEqual(self.editor.field(0)["choices"], ["Base", "Shift 3"])
         self.assertTrue(self.model.gpa6Config.mapping.activators("a", layer=3))
+
+    def test_keyboard_capture_uses_physical_keys_and_modifier_sides(self):
+        from PySide6.QtCore import Qt
+
+        capture = gpa6_keyboard.capture_key
+        for bit, scan in enumerate((37, 50, 64, 133, 105, 62, 108, 134)):
+            self.assertEqual(capture(0, scan, False), dict(usage=0, mask=1 << bit))
+        # XKB can swap Alt and Ctrl or turn Caps Lock into another Ctrl.
+        self.assertEqual(capture(Qt.Key.Key_Control, 64, False), dict(usage=0, mask=4))
+        self.assertEqual(capture(Qt.Key.Key_Control, 66, False), dict(usage=57, mask=0))
+        self.assertEqual(capture(Qt.Key.Key_Q, 38, False), dict(usage=4, mask=0))
+        self.assertEqual(capture(Qt.Key.Key_Exclam, 10, False), dict(usage=30, mask=0))
+        self.assertEqual(capture(Qt.Key.Key_A, 123, False), {})  # unsupported physical key
+        self.assertEqual(capture(Qt.Key.Key_1, 0, True), dict(usage=89, mask=0))
+        self.assertEqual(capture(Qt.Key.Key_F24, 0, False), dict(usage=115, mask=0))
+        self.assertEqual(capture(Qt.Key.Key_unknown, 0, False), {})
 
     def test_protocol_110_options_follow_the_controller_even_with_a_legacy_slot(self):
         self.load(apex_profiles.read_config(FakeApex6(versions=(25, 110, 10))))

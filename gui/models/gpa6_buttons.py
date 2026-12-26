@@ -7,10 +7,10 @@ from copy import deepcopy
 from PySide6.QtCore import QObject, Property, Signal, Slot
 from PySide6.QtQml import QmlElement
 
-from flydigi.codecs.gpa6 import actions, targets, blocks, playback, wire
+from flydigi.codecs.gpa6 import actions, blocks, playback, wire
 
 from .mapping_editor import MappingEditor
-from .gpa6_target import TargetFields, BUTTON_LABELS, TARGET_LABELS
+from .gpa6_target import TargetFields, BUTTON_LABELS
 
 QML_IMPORT_NAME = "OpenFlydigi"
 QML_IMPORT_MAJOR_VERSION = 1
@@ -146,7 +146,7 @@ class Gpa6ButtonsModel(QObject):
         entry = entries[0]
         if entry["type"] != "simple":
             label += " · " + ACTIVATOR_LABELS[actions.ACTIVATORS.index(entry["type"])]
-        return f"{label} → {self._target_label(entry['target'])}"
+        return f"{label} → {self._targets.targetLabel(entry['target'])}"
 
     @Property(int, notify=changed)
     def source(self):
@@ -190,27 +190,13 @@ class Gpa6ButtonsModel(QObject):
     def editable(self):
         return self.layerExists and all(self._editable(a) for a in self._activators() or [])
 
-    def _target_label(self, target):
-        name = target["type"]
-        if name == "btn_gamepad":
-            return self._targets.buttonLabel(target["id"])
-        if name == "turbo_gamepad":
-            return "Turbo " + self._targets.buttonLabel(target["button_id"])
-        if name in ("layer_hold", "layer_toggle"):
-            return f"{TARGET_LABELS[name]} {target['layer_id']}"
-        if name == "macro":
-            return f"Macro {target['macro_id']}"
-        if name in targets.CATALOG:
-            return TARGET_LABELS.get(name, name)
-        return "Unknown target " + target.get("hex", "")
-
     @Property("QStringList", notify=changed)
     def actionNames(self):
         result = []
         for i, entry in enumerate(self._activators() or []):
             kind = entry["type"]
             label = ACTIVATOR_LABELS[actions.ACTIVATORS.index(kind)] if kind in actions.ACTIVATORS else f"Unknown press {kind}"
-            result.append(f"{i + 1}. {label} → {self._target_label(entry['target'])}")
+            result.append(f"{i + 1}. {label} → {self._targets.targetLabel(entry['target'])}")
         return result
 
     @Property(int, notify=changed)

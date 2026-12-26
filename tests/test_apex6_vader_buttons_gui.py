@@ -398,10 +398,60 @@ class VaderButtonTests(MockBusTests):
                 editor.setField(1, 2)
                 editor.setField(0, 0)
                 self.assertEqual([f["value"] for f in editor.fields], [0, 2])
+                fields = editor.targetFields
+                self.assertEqual(fields.keyboardKey, "No key")
+                fields.setKeyboard(0, 0)
+                self.assertTrue(editor.error)
+                self.assertEqual([f["value"] for f in editor.fields], [0, 2])
+                fields.setKeyboard(40, 0)
+                self.assertEqual(fields.keyboardKey, "Enter")
+                self.assertEqual([f["value"] for f in editor.fields], [40, 0])
+                fields.setKeyboard(255, 0)
+                self.assertTrue(editor.error)
+                self.assertEqual([f["value"] for f in editor.fields], [40, 0])
                 editor.target = editor.targetNames.index("Consumer key")
+                fields.setKeyboard(4, 2)
+                self.assertEqual(fields.keyboardKey, "")
                 self.assertEqual(editor.fields[0]["choices"], [str(i) for i in (*range(13), *range(100, 113))])
                 editor.setField(0, 13)
                 self.assertEqual(editor.fields[0]["value"], 100)
+
+    def test_keyboard_bindings_survive_save_reload_and_an_unrelated_change(self):
+        mapping = self.editor.gpa6Config.mapping.copy()
+        unknown = dict(type="btn_keyboard", key_id=241, modifier=0xa5)
+        mapping.set_activators("c", [dict(type="simple", target=unknown)])
+        self.load_mapping(mapping)
+        b = self.buttons
+        b.source = b.sourceNames.index("C")
+        self.assertEqual(b.targetFields.keyboardKey, "Usage 241")
+        self.assertIn("Left Ctrl + Left Alt + Right Shift + Right Meta + Usage 241", b.actionNames[0])
+        self.assertFalse(self.owner.dirty)
+        b.source = b.sourceNames.index("M1")
+        b.addAction()
+        b.target = b.targetNames.index("Keyboard key")
+        b.targetFields.setKeyboard(4, 2)
+        for zone in (self.editor.gpa6.sticks, self.editor.gpa6.triggers):
+            zone.addZone()
+            zone.target = zone.targetNames.index("Keyboard key")
+            zone.targetFields.setKeyboard(89, 0x40)
+            self.assertIn("Right Alt + Numpad 1", zone.zoneNames[0])
+        for unrelated_edit in (False, True):
+            if unrelated_edit:
+                b.source = b.sourceNames.index("M2")
+                b.addAction()
+                self.assertTrue(self.owner.dirty)
+            self.owner.write(lighting=False, save=True, revision=self.owner.revision)
+            until(lambda: not self.editor.busy)
+            saved = xmul.MappingConfig(self.pad.stored_configs[0][5])
+            self.assertEqual(saved.activators("c")[0]["target"], unknown)
+            self.assertEqual(saved.activators("m1")[0]["target"], dict(type="btn_keyboard", key_id=4, modifier=2))
+            for zone in (saved.stick_zones("left")["zones"][0], saved.trigger_zones("left")[0]):
+                self.assertEqual(zone["target"], dict(type="btn_keyboard", key_id=89, modifier=0x40))
+            self.load_mapping(saved)
+            b.source = b.sourceNames.index("M1")
+            self.assertEqual(b.sourceLabels[b.source], "M1 → Keyboard · Left Shift + A")
+            self.assertEqual([f["value"] for f in b.fields], [4, 2])
+            self.assertFalse(self.owner.dirty)
 
     def test_switching_paired_outputs_preserves_shift_and_analog_values_on_save(self):
         b, sticks, triggers = self.buttons, self.editor.gpa6.sticks, self.editor.gpa6.triggers

@@ -154,6 +154,118 @@ TestCase {
         compare(Fixture.gpa6Actions(0, "a").length, 0);
     }
 
+    function test_capture_and_choose_keyboard_steps() {
+        const page = createTemporaryObject(macros, suite);
+        const dialog = openEditor(page, "gpa6MacroCreate");
+        const editor = App.profile.gpa6Macros;
+        choose(dialog, "gpa6MacroTarget", 1);
+        waitForRendering(page, 100);
+        const capture = findChild(dialog, "gpa6CaptureKey");
+        const key = findChild(dialog, "gpa6ChooseKey");
+        const shift = findChild(dialog.contentItem, "gpa6Modifier1");
+        verify(!findChild(dialog, "gpa6FieldValue0").visible);
+        mouseClick(capture);
+        verify(capture.listening && capture.activeFocus);
+        keyClick(Qt.Key_A, Qt.ShiftModifier);
+        verify(!capture.listening);
+        compare(key.text, "A");
+        verify(shift.checked);
+        compare(editor.stepRows[0].target, "Keyboard · Left Shift + A");
+        compare(editor.fields[0].value, 4);
+        compare(editor.fields[1].value, 2);
+        mouseClick(capture);
+        keyClick(Qt.Key_Escape);
+        verify(!capture.listening && dialog.visible);
+        compare(editor.stepRows[0].target, "Keyboard · Left Shift + A");
+
+        selectStep(dialog, 1);
+        choose(dialog, "gpa6MacroTarget", 1);
+        waitForRendering(page, 100);
+        verify(!shift.checked);
+        mouseClick(key);
+        const picker = findChild(dialog, "gpa6KeyPicker");
+        const results = findChild(picker.contentItem, "gpa6KeyResults");
+        keyClick(Qt.Key_P);
+        keyClick(Qt.Key_A);
+        keyClick(Qt.Key_G);
+        tryCompare(picker, "opened", true);
+        compare(results.count, 2);
+        keyClick(Qt.Key_Down);
+        keyClick(Qt.Key_Return);
+        tryCompare(picker, "visible", false);
+        compare(key.text, "Page Down");
+        compare(editor.fields[0].value, 78);
+        mouseClick(findChild(dialog.contentItem, "gpa6Modifier5"));
+        compare(editor.fields[1].value, 32);
+        mouseClick(key);
+        tryCompare(picker, "opened", true);
+        keyClick(Qt.Key_A);
+        tryVerify(() => results.currentItem && results.currentItem.text === "A");
+        mouseClick(results.currentItem);
+        tryCompare(picker, "visible", false);
+        compare(editor.stepRows[1].target, "Keyboard · Right Shift + A");
+        mouseClick(shift);
+        compare(editor.fields[1].value, 34);
+        mouseClick(findChild(dialog.contentItem, "gpa6Modifier5"));
+        compare(editor.stepRows[1].target, editor.stepRows[0].target);
+        compare(editor.validation, "");
+        finish(dialog, "gpa6MacroCommit");
+        findChild(page, "saveButton").clicked();
+        tryCompare(App.profile, "writing", false, 5000);
+        const steps = Fixture.gpa6Macros(0)[0].steps;
+        for (const step of steps) {
+            compare(step.target.key_id, 4);
+            compare(step.target.modifier, 2);
+        }
+    }
+
+    function test_keyboard_capture_rejects_ambiguous_shortcuts() {
+        const page = createTemporaryObject(macros, suite);
+        const dialog = openEditor(page, "gpa6MacroCreate");
+        const editor = App.profile.gpa6Macros;
+        choose(dialog, "gpa6MacroTarget", 1);
+        waitForRendering(page, 100);
+        const capture = findChild(dialog, "gpa6CaptureKey");
+        const message = findChild(dialog, "gpa6CaptureMessage");
+        mouseClick(capture);
+        keyClick(Qt.Key_B, Qt.ShiftModifier);
+        compare(editor.stepRows[0].target, "Keyboard · Left Shift + B");
+
+        mouseClick(capture);
+        keyPress(Qt.Key_A);
+        keyClick(Qt.Key_C);
+        keyRelease(Qt.Key_A);
+        verify(!capture.listening && message.visible && message.text.includes("one key"));
+        compare(editor.stepRows[0].target, "Keyboard · Left Shift + B");
+
+        mouseClick(capture);
+        keyPress(Qt.Key_A);
+        keyClick(Qt.Key_VolumeUp);
+        keyRelease(Qt.Key_A);
+        verify(!capture.listening && message.visible && message.text.includes("not recognized"));
+        compare(editor.stepRows[0].target, "Keyboard · Left Shift + B");
+
+        mouseClick(capture);
+        keyPress(Qt.Key_A);
+        keyPress(Qt.Key_Control);
+        keyPress(Qt.Key_Shift);
+        keyRelease(Qt.Key_A);
+        keyRelease(Qt.Key_Shift);
+        keyRelease(Qt.Key_Control);
+        verify(!capture.listening && !message.visible);
+        compare(editor.stepRows[0].target, "Keyboard · Left Ctrl + Left Shift + A");
+
+        mouseClick(capture);
+        keyPress(Qt.Key_Control);
+        keyPress(Qt.Key_Shift);
+        keyPress(Qt.Key_Alt);
+        keyRelease(Qt.Key_Shift);
+        keyRelease(Qt.Key_Control);
+        keyRelease(Qt.Key_Alt);
+        compare(editor.stepRows[0].target, "Keyboard · Left Ctrl + Left Shift + Left Alt");
+        finish(dialog, "gpa6MacroDiscard");
+    }
+
     function test_step_controls_layers_copy_and_discard() {
         let page = createTemporaryObject(macros, suite);
         verify(page);
@@ -165,6 +277,8 @@ TestCase {
         let editor = App.profile.gpa6Macros;
         compare(editor.macroId, 7);
         choose(dialog, "gpa6MacroTarget", 1); // Keyboard
+        findChild(dialog, "gpa6KeyboardNumbers").click();
+        verify(findChild(dialog, "gpa6FieldValue0").visible);
         number(dialog, "gpa6FieldValue0", 4);
         number(dialog, "gpa6FieldValue1", 2);
         selectStep(dialog, 1);

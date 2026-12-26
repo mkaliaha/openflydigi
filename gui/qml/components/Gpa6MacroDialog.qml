@@ -257,8 +257,7 @@ Kirigami.Dialog {
                             onActivated: (index) => root.editor.target = index
                         }
                     }
-                    Gpa6ActionField { editor: root.editor.targetFields; fieldIndex: 0; Layout.fillWidth: true }
-                    Gpa6ActionField { editor: root.editor.targetFields; fieldIndex: 1; Layout.fillWidth: true }
+                    Gpa6ActionFields { editor: root.editor.targetFields; Layout.fillWidth: true }
                     RowLayout {
                         Controls.Label { text: "Delay before step (ms)"; Layout.fillWidth: true; wrapMode: Text.WordWrap }
                         EditorSpinBox {

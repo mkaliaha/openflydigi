@@ -98,9 +98,11 @@ Copying a macro puts an unbound copy at that ID in the open profile.
    30 seconds. Check the final releases if you reach the 32-step limit.
 2. Select a step in **Sequence** to change its event, output or delay. The
    delay is the wait before that step. A press and a release count as two
-   steps. Outputs include gamepad, keyboard, mouse and consumer buttons,
-   trigger positions and stick movement. You can also change playback,
-   the repeat gap and, on compatible profiles, the name.
+   steps. Outputs include gamepad buttons,
+   [keyboard shortcuts](controllers.md#button-actions-shift-and-zones),
+   mouse and consumer buttons, trigger positions and stick movement.
+   You can also change playback, the repeat gap and, on compatible
+   profiles, the name.
 3. **Update macro** puts the sequence in the open profile. Assign it on
    **Buttons**, **Sticks** or **Triggers** in the same layer, then choose
    **Save profile** to send the changes to the controller.
