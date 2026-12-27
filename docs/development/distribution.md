@@ -67,8 +67,10 @@ RPM with each Leap binary. [ONNX Runtime release](https://github.com/microsoft/o
 
 The test installs the binary in a fresh container using only required
 dependencies. It checks simulated controller discovery, the installed desktop
-and its QML pages, D-Bus helper activation, and removal with
-user settings present. A second phase installs the package’s recommendations and
+and its QML pages, D-Bus helper activation, and removal with user settings
+present. The RPM and DEB tests use `gio launch` on the generated Autostart
+entry and check that the tray icon starts with the window hidden.
+A second phase installs the package’s recommendations and
 suggestions, then checks speech filtering, image conversion and audio tool availability. To exercise an upgrade, pass two packages built for the
 same target, older first.
 
@@ -209,9 +211,10 @@ The guest receives the image on a read-only disk and has its own home, kernel,
 systemd, D-Bus and a Polkit rule that authorizes the test user inside this VM.
 It exercises a FUSE launch, the relay script in the same mount, a real
 Qt window on Xvfb, every QML settings page and the Setup actions for
-the menu entry, device rules and host helper. It opens the installed launcher
-after the first window exits, checks D-Bus activation and game detection,
-and runs the voice renderer from the persistent helper installation.
+the menu entry, device rules and host helper. It opens the menu entry to
+migrate a legacy login registration, then launches the generated Autostart
+entry with detection off and on. It checks D-Bus activation and runs the
+voice renderer from the persistent helper installation.
 The guest tests USB/IP attachment without passing through a physical controller.
 Check physical input, audio routing and haptic feedback on a desktop with the
 controller connected.

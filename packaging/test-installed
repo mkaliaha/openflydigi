@@ -105,7 +105,7 @@ def check_window():
             from gui.main import DesktopTray, app_singleton
             app = app_singleton(engine)
             assert app is not None, "OpenFlydigi.App was not registered"
-            login = "TEST_LOGIN_TRAY" in os.environ
+            login = "TEST_LOGIN_RESULT" in os.environ
             assert window.isVisible() != login
             assert window.findChild(DesktopTray).icon.isVisible() == login
             assert not app.setup.startOnLaunch and not app.setup.changingService
@@ -122,11 +122,20 @@ def check_window():
             print(f"Installed Qt singleton and {len(pages)} pages passed")
             QApplication.exit(0)
     QTimer.singleShot(0, check_pages)
-    return _original()
+    status = _original()
+    if "TEST_LOGIN_RESULT" in os.environ:
+        Path(os.environ["TEST_LOGIN_RESULT"]).write_text(f"{status}\n")
+    return status
 
 QApplication.exec = staticmethod(check_window)
 PY
 PYTHONPATH="$scratch" timeout 30 openflydigi
-TEST_LOGIN_TRAY=1 PYTHONPATH="$scratch" timeout 30 openflydigi --login-tray
+result="$scratch/login-result"
+TEST_LOGIN_RESULT="$result" PYTHONPATH="$scratch" gio launch "$login"
+for ((i=0; i<300; i++)); do
+    [[ ! -s "$result" ]] || break
+    sleep 0.1
+done
+grep -Fx 0 "$result"
 apex5-setup disable
 test ! -e "$login"

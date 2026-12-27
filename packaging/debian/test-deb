@@ -21,7 +21,7 @@ export DEBIAN_FRONTEND=noninteractive
 cd /tmp
 apt-get update -qq
 apt-get install -y --no-install-recommends /packages/first.deb
-apt-get install -y --no-install-recommends dbus-daemon
+apt-get install -y --no-install-recommends dbus-daemon libglib2.0-bin
 useradd -m tester
 runuser -u tester -- bash -c 'mkdir -p ~/.config/openflydigi; touch ~/.config/openflydigi/keep'
 if [[ -f /packages/upgrade.deb ]]; then

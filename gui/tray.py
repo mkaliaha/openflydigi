@@ -31,7 +31,7 @@ def game_detection(*, stop):
             raise
         # A checkout can have standalone relays and no detector installed.
         # An older detector may still be running without a D-Bus helper.
-        running = services.detector_state("is-active")
+        running = services.detector_active()
         if stop and running:
             raise
         return running

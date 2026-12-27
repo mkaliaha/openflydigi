@@ -48,29 +48,10 @@ def _helper() -> readiness.Helper:
     return replace(helper, running=running)
 
 
-def autostart() -> bool:
-    """Read the actual XDG entry, including opt-outs written by the desktop."""
+def _desktop_entry(content: bytes) -> configparser.SectionProxy:
     data = configparser.ConfigParser(interpolation=None)
-    try:
-        with environment.TRAY_PATH.open() as stream:
-            data.read_file(stream)
-        entry = data["Desktop Entry"]
-        return (entry.get("Type") == "Application" and bool(entry.get("Exec"))
-                and not entry.getboolean("Hidden", False)
-                and entry.getboolean("X-GNOME-Autostart-enabled", True))
-    except (OSError, ValueError, KeyError, configparser.Error):
-        return False
-
-
-def _desktop_exec_line(path: str) -> str:
-    try:
-        with open(path) as fh:
-            for line in fh:
-                if line.startswith("Exec="):
-                    return line[len("Exec="):].strip()
-    except (OSError, UnicodeError):
-        pass
-    return ""
+    data.read_string(content.decode())
+    return data["Desktop Entry"]
 
 
 def _container_exists(name: str) -> bool:
@@ -82,22 +63,48 @@ def _container_exists(name: str) -> bool:
     return proc.returncode == 0
 
 
+def _launcher(path: str, line: str, *, tray: bool) -> readiness.Desktop:
+    if environment.PACKAGED or environment.APPIMAGE:
+        current = line == environment.desktop_exec(tray=tray) and desktop_target_runs_the_app()
+        return readiness.Desktop(path, True, current)
+    command = environment.shell_command(tray=tray)
+    if line == command:
+        return readiness.Desktop(path, True, True)
+    box = templates.named_container(line)
+    if not box or not any(line == f"{prefix} {command}" for prefix in templates.container_commands(box)):
+        return readiness.Desktop(path, True, False)
+    here = environment.container_name()
+    matches = box == here if here is not None else _container_exists(box)
+    return readiness.Desktop(path, True, matches, None if matches else box)
+
+
 def desktop() -> readiness.Desktop:
     path = environment.DESKTOP_PATH
     if environment.PACKAGED and not os.path.lexists(path):
         path = templates.PACKAGE_DESKTOP
-    line = _desktop_exec_line(path)
-    exists = os.path.exists(path)
-    if environment.PACKAGED or environment.APPIMAGE:
-        return readiness.Desktop(path, exists, line == environment.desktop_exec())
-    if not line.endswith(environment.shell_command()):
-        return readiness.Desktop(path, exists, False)
-    box = templates.named_container(line)
-    if box is None:
-        return readiness.Desktop(path, exists, True)
-    here = environment.container_name()
-    matches = box == here if here is not None else _container_exists(box)
-    return readiness.Desktop(path, exists, matches, None if matches else box)
+    try:
+        line = _desktop_entry(Path(path).read_bytes())["Exec"]
+    except (OSError, ValueError, KeyError, configparser.Error):
+        return readiness.Desktop(path, os.path.exists(path), False)
+    return _launcher(path, line, tray=False)
+
+
+def autostart() -> readiness.Autostart:
+    """Respect desktop opt-outs and check the same target as the menu entry."""
+    path = environment.TRAY_PATH
+    if not os.path.lexists(path):
+        return readiness.Autostart()
+    managed = False
+    try:
+        content = path.read_bytes() if path.is_file() else b""
+        managed = not path.is_symlink() and content.startswith(templates.TRAY_HEADER.encode())
+        entry = _desktop_entry(content)
+        if entry.getboolean("Hidden", False) or not entry.getboolean("X-GNOME-Autostart-enabled", True):
+            return readiness.Autostart(managed=managed)
+        line = entry["Exec"] if entry.get("Type") == "Application" else ""
+    except (OSError, ValueError, KeyError, configparser.Error):
+        line = ""
+    return readiness.Autostart(_launcher(str(path), line, tray=True), managed)
 
 
 def desktop_installed() -> bool:
@@ -106,7 +113,9 @@ def desktop_installed() -> bool:
 
 def desktop_target_runs_the_app() -> bool:
     """Check native PySide6 availability. Named boxes skip the import probe."""
-    if environment.APPIMAGE or environment.container_name():
+    if environment.APPIMAGE:
+        return os.path.isfile(environment.APPIMAGE) and os.access(environment.APPIMAGE, os.X_OK)
+    if environment.PACKAGED or environment.container_name():
         return True
     try:
         subprocess.run((shutil.which("python3") or environment.host_python(), "-c", "import PySide6"),

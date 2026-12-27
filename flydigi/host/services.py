@@ -5,10 +5,12 @@
 """Adapters for the host systemd user manager and D-Bus activation table."""
 from __future__ import annotations
 
+from contextlib import suppress
 import os
+from pathlib import Path
 import subprocess
 
-from .templates import SERVICE
+from . import environment, templates
 
 
 def _systemctl(*args: str) -> tuple[int | None, str]:
@@ -32,13 +34,39 @@ def systemctl(*args: str) -> None:
         raise RuntimeError(f"systemctl --user {' '.join(args)}: {detail or 'failed'}")
 
 
-def detector_state(query: str) -> bool:
-    rc, detail = _systemctl(query, SERVICE)
-    if detail in ("active", "enabled"):
+def detector_active() -> bool:
+    rc, detail = _systemctl("is-active", templates.SERVICE)
+    if detail == "active":
         return True
-    if detail in ("inactive", "failed", "activating", "deactivating", "disabled", "static"):
+    if detail in ("inactive", "failed", "activating", "deactivating"):
         return False
-    raise RuntimeError(f"Could not read {SERVICE}: {detail or rc}")
+    raise RuntimeError(f"Could not read {templates.SERVICE}: {detail or rc}")
+
+
+def legacy_login_link() -> Path | None:
+    """Recognize only the registration created by the old WantedBy directive."""
+    link = environment.legacy_login_link()
+    if not link.is_symlink():
+        return None
+    target = Path(os.path.abspath(link.parent / link.readlink()))
+    if target == templates.PACKAGE_UNIT:
+        target = Path(environment.host_path(str(target)))
+    elif target != environment.UNIT_PATH:
+        return None
+    if target.is_symlink() or not target.is_file():
+        return None
+    with target.open("rb") as unit:
+        return link if unit.readline().startswith(templates.GENERATED.encode()) else None
+
+
+def remove_legacy_login() -> None:
+    # systemctl disable also removes aliases and other targets' dependencies.
+    link = legacy_login_link()
+    if link is not None:
+        link.unlink()
+        # The next session reads the new state even if the manager is offline.
+        with suppress(RuntimeError):
+            systemctl("daemon-reload")
 
 
 def reload_activation() -> None:

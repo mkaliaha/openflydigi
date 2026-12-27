@@ -30,20 +30,14 @@ QML_IMPORT_NAME = "OpenFlydigi"
 QML_IMPORT_MAJOR_VERSION = 1
 
 
-def start_detection():
-    if not host_client.set_detection(True):
-        raise RuntimeError("Game detection did not start.")
-
-
 # What each action does, off the UI thread. Kept as data so the worker has no
 # opinions of its own and the set of things a view may ask for is one list.
 ACTIONS = {
     "refresh": lambda: None,
     "installUnit": install.install_unit,
     "removeUnit": install.remove_unit,
-    "start": start_detection,
-    "launch": start_detection,
-    "migrateLogin": install.migrate_login,
+    "start": install.start_detection,
+    "launch": install.apply_launch_preference,
     "stop": lambda: host_client.set_detection(False),
     "enable": lambda: install.set_login(True),
     "disable": lambda: install.set_login(False),
@@ -72,25 +66,20 @@ class SetupWorker(QThread):
 
     done = Signal(str, object, str, str)   # action, checks, error, rules message
 
-    def __init__(self, action, parent=None):
+    def __init__(self, action, *args, parent=None):
         super().__init__(parent)
         self.action = action
+        self.args = args
 
     def run(self):
         error = message = ""
         try:
-            result = ACTIONS[self.action]()
+            result = ACTIONS[self.action](*self.args)
             if self.action in ("removeRules", "usePackagedRules"):
                 message = result
         except Exception as exc:                  # subprocess, permissions, OS
             error = str(exc)
         if self.action == "launch":
-            # A migration error and a detector start failure are independent.
-            try:
-                install.migrate_login()
-            except (OSError, RuntimeError) as exc:
-                error = " ".join(filter(None, (error, f"Could not migrate desktop autostart: {exc}")))
-        if self.action in ("launch", "migrateLogin"):
             # Opening the app should not probe every controller a second time.
             self.done.emit(self.action, None, error, message)
             return
@@ -235,7 +224,8 @@ class SetupModel(QObject):
 
     @property
     def changingService(self):
-        return self.busy and self._thread.action in ("launch", "start", "stop", "installUnit", "removeUnit")
+        return self.busy and (self._thread.action in ("start", "stop", "installUnit", "removeUnit")
+                              or (self._thread.action == "launch" and self.startOnLaunch))
 
     @Property(bool, notify=changed)
     def loaded(self):
@@ -253,6 +243,10 @@ class SetupModel(QObject):
     @Property(bool, notify=changed)
     def startAtLogin(self):
         return self._checks.state("enabled") == readiness.OK
+
+    @Property(bool, notify=changed)
+    def canManageLogin(self):
+        return self._checks.has_fix("enabled", "enable")
 
     @Property(bool, constant=True)
     def packaged(self):
@@ -319,15 +313,12 @@ class SetupModel(QObject):
     # -- actions -----------------------------------------------------------
 
     def apply_launch_preference(self):
-        if self.startOnLaunch:
-            self._run("launch")
-        elif environment.legacy_login_link().is_symlink():
-            self._run("migrateLogin")
+        self._run("launch", self.startOnLaunch)
 
     @Slot()
     def refresh(self):
         # Setup can open while the launch request is still in flight.
-        if self.busy and self._thread.action in ("launch", "migrateLogin"):
+        if self.busy and self._thread.action == "launch":
             self._refresh_after_launch = True
             return
         self._run("refresh")
@@ -370,7 +361,7 @@ class SetupModel(QObject):
     def removeDesktop(self):
         self._run("removeDesktop")
 
-    def _run(self, action):
+    def _run(self, action, *args):
         if self._thread is not None:
             return
         # Join the previous one before letting go of it. It has emitted `done`
@@ -386,7 +377,7 @@ class SetupModel(QObject):
         # reference but the parent kept the object, so one dead QThread stayed
         # on the model per reading -- and the page takes a reading every time it
         # is opened and again on every "Check again".
-        self._thread = SetupWorker(action)
+        self._thread = SetupWorker(action, *args)
         self._thread.done.connect(self._finished)
         self._thread.start()
         self.busyChanged.emit()

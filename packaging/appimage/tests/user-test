@@ -21,13 +21,30 @@ fi
 grep -Fx 'mounted desktop and Setup passed' "$APPIMAGE_TEST_RESULT"
 entry="$HOME/.local/share/applications/openflydigi.desktop"
 grep -F "$image" "$entry"
-rm -f "$APPIMAGE_TEST_RESULT"
-gio launch "$entry"
-for ((i=0; i<900; i++)); do
-    [[ ! -f "$APPIMAGE_TEST_RESULT" ]] || break
-    sleep 0.1
-done
-grep -Fx 'mounted desktop passed' "$APPIMAGE_TEST_RESULT"
+launch_entry() {
+    local i
+    rm -f "$APPIMAGE_TEST_RESULT"
+    PYTHONPATH=/opt/test gio launch "$1"
+    for ((i=0; i<900; i++)); do
+        [[ ! -s "$APPIMAGE_TEST_RESULT" ]] || break
+        sleep 0.1
+    done
+    grep -Fx "$2" "$APPIMAGE_TEST_RESULT"
+}
+# Simulate the first normal menu launch after upgrading. Only the old
+# default.target link belongs to the login setting.
+units="$HOME/.config/systemd/user"
+legacy="$units/default.target.wants/flydigid.service"
+custom="$units/custom.target.wants/flydigid.service"
+mkdir -p "$(dirname "$legacy")" "$(dirname "$custom")"
+ln -s ../flydigid.service "$legacy"
+ln -s ../flydigid.service "$custom"
+launch_entry "$entry" 'mounted desktop passed'
+test ! -L "$legacy"
+test -L "$custom"
+rm "$custom"
+login="$HOME/.config/autostart/openflydigi-tray.desktop"
+grep -F "$image" "$login" | grep -F -- --login-tray
 unset PYTHONPATH
 # Discovery failures must not prompt. A saved UUID can start a session
 # without discovery, so use one to exercise real Polkit and vhci-hcd.
@@ -59,20 +76,14 @@ helper="$HOME/.local/lib/openflydigi/current"
 systemctl --user stop openflydigi-host
 busctl --user call org.openflydigi.HostHelper /org/openflydigi/HostHelper org.openflydigi.HostHelper GetInfo
 "$image" apex5-setup sessions
-"$image" apex5-setup enable
-login="$HOME/.config/autostart/openflydigi-tray.desktop"
-grep -F "$image" "$login" | grep -F -- --login-tray
+# Launch the migrated entry, then the entry recreated by the CLI.
+# The GUI starts hidden in both cases. Only the second launch starts detection.
+APPIMAGE_TEST_LOGIN=off launch_entry "$login" 'mounted tray login passed'
 "$image" apex5-setup disable
 test ! -e "$login"
-# Simulate an upgrade with the old per-user login registration still present.
-legacy="$HOME/.config/systemd/user/default.target.wants/flydigid.service"
-mkdir -p "$(dirname "$legacy")"
-ln -s ../flydigid.service "$legacy"
-# The GUI starts hidden in both cases. Only the second launch starts detection.
-APPIMAGE_TEST_LOGIN=off PYTHONPATH=/opt/test timeout 60 "$image" --login-tray
-test ! -L "$legacy"
+"$image" apex5-setup enable
 grep -F "$image" "$login" | grep -F -- --login-tray
-APPIMAGE_TEST_LOGIN=on PYTHONPATH=/opt/test timeout 60 "$image" --login-tray
+APPIMAGE_TEST_LOGIN=on launch_entry "$login" 'mounted tray login passed'
 systemctl --user is-active flydigid
 "$image" apex5-setup install-unit
 test "$(systemctl --user is-enabled flydigid)" = static

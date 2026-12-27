@@ -445,8 +445,9 @@ last request finishes. The separate `flydigid.service` watches
 for games. `start` and `stop` control detection for this session. Run
 `tools/apex5-setup enable` or `tools/apex5-setup disable` in the environment
 where you run the GUI to add or remove the desktop Autostart entry.
-After moving an AppImage or checkout, run `enable` again from its new
-location or turn the login switch off and back on.
+After moving an AppImage or checkout, Setup flags the old login entry.
+Turn the switch on again or run `enable` from the new location to update it.
+If the desktop manages the entry, change it in the desktop’s Autostart settings.
 
 ```bash
 tools/apex5-setup stop

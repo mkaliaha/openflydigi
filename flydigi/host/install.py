@@ -94,7 +94,7 @@ def install_unit() -> str:
                 # its replacement. Only restore a confirmed running predecessor.
                 if before[environment.UNIT_PATH] is not None:
                     with suppress(OSError, RuntimeError):
-                        restart_detector = services.detector_state("is-active")
+                        restart_detector = services.detector_active()
                 services.systemctl("try-restart", templates.SERVICE)
         except BaseException:
             if changed:
@@ -121,14 +121,20 @@ def remove_unit() -> None:
         runtime.remove(previous)
 
 
-def install_desktop() -> str:
-    """Write a launcher in the shared home only if its interpreter can run Qt."""
-    environment.require_source_install()
+def _launcher_command(*, tray: bool) -> str:
     if not probes.desktop_target_runs_the_app():
+        if environment.APPIMAGE:
+            raise RuntimeError(f"Cannot launch the AppImage at {environment.APPIMAGE}. Check its path and permissions.")
         raise RuntimeError(
             "Cannot install the launcher because python3 could not import PySide6. "
             "Install the GUI dependencies here or run setup where the app runs.")
-    command = environment.desktop_exec()
+    return environment.desktop_exec(tray=tray)
+
+
+def install_desktop() -> str:
+    """Write a launcher in the shared home only if its interpreter can run Qt."""
+    environment.require_source_install()
+    command = _launcher_command(tray=False)
     text = templates.desktop_text(command, templates.named_container(command))
     _write(Path(environment.DESKTOP_PATH), text.encode(), 0o755)
     if environment.STALE_DESKTOP != environment.DESKTOP_PATH:
@@ -140,35 +146,60 @@ def install_desktop() -> str:
     return environment.DESKTOP_PATH
 
 
-def _disable_legacy_login() -> None:
-    if environment.legacy_login_link().is_symlink():
-        # Leave the current session alone. Only future logins change.
-        services.systemctl("disable", templates.SERVICE)
-
-
 def set_login(enabled: bool) -> bool:
     """Manage desktop autostart independently of the detector and menu."""
     path = environment.TRAY_PATH
     if path.is_symlink() or (path.exists() and not path.is_file()):
         raise RuntimeError(f"Cannot manage the login entry at {path}.")
-    if path.exists() and not path.read_bytes().startswith(templates.TRAY_HEADER.encode()):
+    before = path.read_bytes() if path.exists() else None
+    if before is not None and not before.startswith(templates.TRAY_HEADER.encode()):
         raise RuntimeError(f"Use your desktop's Autostart settings to manage {path}.")
     if enabled:
-        text = templates.tray_text(environment.desktop_exec(tray=True))
-        _write(path, text.encode(), 0o644)
+        content = templates.tray_text(_launcher_command(tray=True)).encode()
+        _write(path, content, 0o644)
+        try:
+            services.remove_legacy_login()
+        except (OSError, RuntimeError):
+            if before is None:
+                path.unlink(missing_ok=True)
+            else:
+                _write(path, before, 0o644)
+            raise
     else:
+        # A surviving legacy link would recreate the entry on the next launch.
+        services.remove_legacy_login()
         path.unlink(missing_ok=True)
-    _disable_legacy_login()
-    return probes.autostart()
+    return probes.autostart().current
 
 
 def migrate_login() -> None:
     """Replace the old systemd login link once. Respect desktop overrides."""
-    if environment.legacy_login_link().is_symlink():
+    if services.legacy_login_link() is not None:
         if os.path.lexists(environment.TRAY_PATH):
-            _disable_legacy_login()
+            services.remove_legacy_login()
         else:
             set_login(True)
+
+
+def start_detection() -> None:
+    if not host_client.set_detection(True):
+        raise RuntimeError("Game detection did not start.")
+
+
+def apply_launch_preference(start_on_launch: bool) -> None:
+    """Attempt both independent startup actions, reporting either or both errors."""
+    errors = []
+    if start_on_launch:
+        try:
+            start_detection()
+        except (OSError, RuntimeError, ValueError) as exc:
+            errors.append(str(exc))
+    try:
+        migrate_login()
+    except (OSError, RuntimeError, ValueError) as exc:
+        errors.append(f"Could not migrate desktop autostart: {exc}")
+    if errors:
+        raise RuntimeError(" ".join(errors))
 
 
 def remove_desktop() -> None:

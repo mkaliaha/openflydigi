@@ -34,18 +34,19 @@ def serve(directory, *, short_idle=False):
         from flydigi.host import service
         service.IDLE_MS = 500
     ds5_session._directory = lambda: directory
-    state = {"is-active": "inactive", "is-enabled": "disabled"}
+    active = "inactive"
 
-    def systemctl(command, service):
+    def systemctl(command, service=None):
+        nonlocal active
+        if command == "daemon-reload":
+            return 0, ""
         assert service == templates.SERVICE
         if short_idle and command == "is-active":
             time.sleep(0.75)
-        if command in state:
-            return 0, state[command]
+        if command == "is-active":
+            return 0, active
         if command in ("start", "stop"):
-            state["is-active"] = "active" if command == "start" else "inactive"
-        elif command in ("enable", "disable"):
-            state["is-enabled"] = "enabled" if command == "enable" else "disabled"
+            active = "active" if command == "start" else "inactive"
         else:
             raise ValueError(command)
         return 0, ""
@@ -132,6 +133,22 @@ class HostHelperTests(unittest.TestCase):
         self.assertEqual(service.wait(timeout=3), 0)
         with self.assertRaises(host_client.MissingHelper):
             host_client.info()
+
+    def test_legacy_client_only_clears_the_old_default_target_link(self):
+        units = self.config / "systemd/user"
+        legacy = units / "default.target.wants" / templates.SERVICE
+        custom = units / "custom.target.wants" / templates.SERVICE
+        for link in (legacy, custom):
+            link.parent.mkdir(parents=True)
+            link.symlink_to(units / templates.SERVICE)
+        (units / templates.SERVICE).write_text(templates.unit_text("python3", "flydigid"))
+        service = self.process(sys.executable, __file__, "serve", self.directory)
+        self.wait_for_helper(service)
+        self.assertEqual(host_client.detection(), [False, True])
+        self.assertFalse(host_client.set_login(False))
+        self.assertFalse(legacy.is_symlink())
+        self.assertTrue(custom.is_symlink())
+        self.assertEqual(host_client.detection(), [False, False])
 
     def test_waiting_proxy_reports_a_failed_controller_until_replacement(self):
         service = self.process(sys.executable, __file__, "serve", self.directory)

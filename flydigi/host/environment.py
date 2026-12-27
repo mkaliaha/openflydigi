@@ -125,9 +125,10 @@ def enter_command(box: str) -> str:
     it is built from is a toolbox one. What distrobox does leave inside is its
     own helper, so that is what is asked about.
     """
+    distrobox, toolbox = templates.container_commands(box)
     if shutil.which("distrobox-host-exec") or os.path.exists("/usr/bin/distrobox-enter"):
-        return f"distrobox enter -n {box} --"
-    return f"toolbox run -c {box}"
+        return distrobox
+    return toolbox
 
 
 def legacy_login_link() -> Path:

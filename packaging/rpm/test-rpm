@@ -24,11 +24,11 @@ if [[ $1 == opensuse ]]; then
     zypper -n --gpg-auto-import-keys refresh
     install_rpm() { zypper -n install --no-recommends --allow-unsigned-rpm "$@"; }
     install_rpm /rpms/first.rpm
-    zypper -n install --no-recommends dbus-1-daemon util-linux shadow
+    zypper -n install --no-recommends dbus-1-daemon util-linux shadow glib2-tools
 else
     install_rpm() { dnf -y --setopt=install_weak_deps=False install "$@"; }
     install_rpm /rpms/first.rpm
-    install_rpm dbus-daemon util-linux
+    install_rpm dbus-daemon util-linux glib2
 fi
 # Exercise normal user paths without a controller, checkout or host session.
 useradd -m tester

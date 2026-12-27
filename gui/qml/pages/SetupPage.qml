@@ -188,7 +188,7 @@ Kirigami.ScrollablePage {
                 objectName: "startAtLoginSwitch"
                 text: "Start OpenFlydigi in the tray at login"
                 checked: App.setup.startAtLogin
-                enabled: App.setup.loaded && !App.setup.busy
+                enabled: App.setup.canManageLogin && !App.setup.busy
                 onToggled: App.setup.setStartAtLogin(checked)
             }
 

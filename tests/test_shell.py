@@ -67,7 +67,7 @@ except ImportError:
     sys.exit(0)
 
 from flydigi import gpa6, host_client, mock, prefs
-from flydigi.host import probes, readiness
+from flydigi.host import install, probes, readiness
 from flydigi.codecs.gpa6 import blocks, migration, profile as xmul
 from gui import app as gui_app
 from gui.coordinators import selection as polling
@@ -3757,6 +3757,11 @@ def test_packaged_rules_action(qt_app):
 
 
 def test_detection_at_launch(qt_app):
+    migrations = []
+
+    def migrate():
+        migrations.append(QThread.currentThread() != qt_app.thread())
+
     def wait_for_setup():
         deadline = time.monotonic() + 5
         while app.setup.busy and time.monotonic() < deadline:
@@ -3769,6 +3774,7 @@ def test_detection_at_launch(qt_app):
           patch("gui.models.setup.QSettings", side_effect=lambda *_: QSettings(
               os.path.join(directory, "desktop.ini"), QSettings.IniFormat)),
           patch.object(probes, "checks", return_value=installed) as checks,
+          patch.object(install, "migrate_login", side_effect=migrate),
           patch.object(host_client, "set_detection", return_value=True) as change,
           patch.object(host_client, "set_login") as login):
         app, engine, root = load_shell(qt_app)
@@ -3778,6 +3784,7 @@ def test_detection_at_launch(qt_app):
             switch = root.findChild(QObject, "startOnLaunchSwitch")
             check("launch detection defaults off even with login enabled",
                   app.setup.startAtLogin and not switch.property("checked") and not change.called)
+            check("startup checks migration once off the GUI thread even with detection off", migrations == [True])
             switch.click()
             check("opting in leaves the current session alone",
                   app.setup.startOnLaunch and not change.called)
@@ -3808,6 +3815,7 @@ def test_detection_at_launch(qt_app):
             switch = root.findChild(QObject, "startOnLaunchSwitch")
             check("a failed launch reports the error and still loads Setup",
                   "did not start" in app.device.error and app.setup.loaded)
+            check("migration runs once per startup even on detection failure", migrations == [True] * 3)
             switch.click()
             check("opting out works even if the helper is gone",
                   not gui_app.SetupModel().startOnLaunch and change.call_count == 2 and not login.called)
@@ -3865,8 +3873,7 @@ def test_desktop_autostart_switch(qt_app):
     from flydigi.host import environment
 
     def checks():
-        state = readiness.OK if probes.autostart() else readiness.SKIP
-        return [readiness.Check("enabled", "Login", state, "")]
+        return [readiness.autostart_check(probes.autostart())]
 
     def wait_for_setup():
         deadline = time.monotonic() + 5
@@ -3896,6 +3903,11 @@ def test_desktop_autostart_switch(qt_app):
             wait_for_setup()
             check("removing the entry in the desktop turns the switch off",
                   not switch.property("checked") and not app.setup.startAtLogin)
+            environment.TRAY_PATH.write_text("[Desktop Entry]\nType=Application\nExec=/bin/true\n")
+            app.setup.refresh()
+            wait_for_setup()
+            check("a foreign entry is never presented as a working or editable login launcher",
+                  not switch.property("checked") and not switch.isEnabled())
         finally:
             app.shutdown()
 

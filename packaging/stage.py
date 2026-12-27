@@ -57,9 +57,9 @@ def stage(dest, *, renderer_source=None):
     write(dest / templates.PACKAGE_DESKTOP.lstrip("/"), templates.desktop_text(templates.PACKAGE_LAUNCHER))
     python = "/usr/bin/python3"
     helper = runtime / "tools" / inventory.SERVICE
-    units = dest / "usr/lib/systemd/user"
-    write(units / templates.SERVICE, templates.unit_text(python, runtime / "tools" / inventory.DAEMON))
-    write(units / templates.HELPER_SERVICE, templates.helper_unit_text(python, helper))
+    detector = dest / templates.PACKAGE_UNIT.relative_to("/")
+    write(detector, templates.unit_text(python, runtime / "tools" / inventory.DAEMON))
+    write(detector.with_name(templates.HELPER_SERVICE), templates.helper_unit_text(python, helper))
     write(dest / "usr/share/dbus-1/services" / templates.ACTIVATION_NAME, templates.activation_text(python, helper))
 
 
