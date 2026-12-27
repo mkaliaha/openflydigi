@@ -11,6 +11,7 @@ Only the detector's systemd commands are replaced in this isolated session.
 from contextlib import ExitStack
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -106,6 +107,22 @@ class HostHelperTests(unittest.TestCase):
                     self.assertIsNone(service.poll())
                 self.assertLess(time.monotonic(), deadline)
                 time.sleep(.025)
+
+    def test_sessions_wait_for_slow_dbus_activation(self):
+        # A cold start in the emulated Arch guest can take over three seconds.
+        command = shlex.join([sys.executable, str(Path(__file__).resolve()), "serve",
+                              str(self.directory), "slow-start"])
+        activation = self.data / "dbus-1/services" / templates.ACTIVATION_NAME
+        activation.write_text(f"[D-BUS Service]\nName={host_client.NAME}\nExec={command}\n")
+        with patch.object(ds5_session, "_directory", return_value=self.directory), ds5_session.claim(FIRST):
+            self.assertEqual(host_client.sessions()[FIRST]["pid"], os.getpid())
+
+    def test_bus_timeout_identifies_the_call_without_repeating_it(self):
+        timeout = subprocess.CompletedProcess([], 1, "", "Call failed: Connection timed out\n")
+        with patch.object(subprocess, "run", return_value=timeout) as run:
+            with self.assertRaisesRegex(host_client.HelperError, "timed out.*StopRelay"):
+                host_client.stop_relay(FIRST)
+            run.assert_called_once()
 
     def test_idle_helper_finishes_the_request_before_exiting(self):
         service = self.process(sys.executable, __file__, "serve", self.directory, "short-idle")
@@ -318,6 +335,8 @@ class HostHelperTests(unittest.TestCase):
 
 if __name__ == "__main__":
     if sys.argv[1:2] == ["serve"]:
+        if "slow-start" in sys.argv:
+            time.sleep(3.5)
         serve(Path(sys.argv[2]), short_idle="short-idle" in sys.argv)
     elif sys.argv[1:2] == ["claim"]:
         claim(Path(sys.argv[2]), sys.argv[3])
