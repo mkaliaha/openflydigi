@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import shutil
 
+from ..storage import paths
 from . import commands, templates
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -19,10 +20,10 @@ APPIMAGE = None
 if _appdir and Path(ROOT) == Path(_appdir) / templates.PACKAGE_ROOT.relative_to("/"):
     APPIMAGE = os.environ.get("APPIMAGE") or str(Path(_appdir) / "AppRun")
 
-UNIT_DIR = Path(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")) / "systemd/user"
+UNIT_DIR = paths.config_home() / "systemd/user"
 UNIT_PATH = UNIT_DIR / templates.SERVICE
 HELPER_UNIT = UNIT_DIR / templates.HELPER_SERVICE
-DATA_HOME = Path(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"))
+DATA_HOME = paths.data_home()
 ACTIVATION = DATA_HOME / "dbus-1/services" / templates.ACTIVATION_NAME
 DESKTOP_DIR = str(DATA_HOME / "applications")
 DESKTOP_PATH = os.path.join(DESKTOP_DIR, templates.DESKTOP_NAME)

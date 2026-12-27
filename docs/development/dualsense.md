@@ -400,7 +400,7 @@ with a burst of 4,096 alternating trigger changes on the same host.
 See [test instructions](testing.md#architecture-checks).
 
 The relay writes a per-run log to
-`$XDG_STATE_HOME/flydigi/ds5-relay-<uuid>.log` when the desktop starts it.
+`$XDG_STATE_HOME/openflydigi/ds5-relay-<uuid>.log` when the desktop starts it.
 The default state directory is `~/.local/state`. Terminal launches write to
 stdout. Every ten seconds the bundled client publishes the counters below
 in its locked `.client` record. The [desktop](../../gui/models/dsmode.py)

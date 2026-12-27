@@ -168,7 +168,7 @@ picker allows selection of another device even if it is the only one listed.
 Opening the dock leaves the pad session intact.
 
 **Devices → Game daemon controller** sets `primary_pad` in
-`flydigi/games.json` for eligible Apex 5 helpers. It shares preferences
+`$XDG_CONFIG_HOME/openflydigi/games.json` for eligible Apex 5 helpers. It shares preferences
 with Games. [xHaptics Auto](../docs/development/xhaptics.md#automatic-playback)
 uses its own per-controller configuration.
 

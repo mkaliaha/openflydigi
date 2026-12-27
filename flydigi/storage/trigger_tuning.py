@@ -4,18 +4,17 @@
 """One per-user file shared by Apex 5 clients, independent of controller profiles."""
 from __future__ import annotations
 
-import os
 from pathlib import Path
 
 from ..domain.trigger_tuning import DEFAULTS, Tuning, document, parse
-from . import files
+from . import files, paths
 
 LIMIT = 32768
 LABEL = "Apex 5 trigger tuning"
 
 
 def path() -> Path:
-    return Path(os.getenv("XDG_CONFIG_HOME") or Path.home() / ".config") / "flydigi" / "apex5-triggers.json"
+    return paths.settings_dir() / "apex5-triggers.json"
 
 
 def load() -> Tuning:

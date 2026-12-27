@@ -3,17 +3,16 @@
 # SPDX-License-Identifier: MIT
 
 """Adaptive-trigger game list and shared download policy for both catalogs."""
-import os
 from pathlib import Path
 
 from . import downloads
 from .runtime.processes import executable
-from .storage import files
+from .storage import files, paths
 
 API_URL = "https://api.flydigi.com/pc/adapter_trigger/list"
 DESKTOP_VERSION = "4.2.3.1"
 SOURCE_DIR = Path(__file__).resolve().parents[1]
-DATA_DIR = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "openflydigi"
+DATA_DIR = paths.data_dir()
 MAX_CATALOG = 4 << 20
 
 

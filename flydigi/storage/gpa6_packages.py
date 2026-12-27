@@ -11,7 +11,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import hashlib
-import os
 from pathlib import Path
 from typing import Any, Callable, Generic, TypeVar
 import uuid
@@ -20,7 +19,7 @@ from ..codecs.gpa6.blocks import RAM_BLOCKS, global_config
 from ..codecs.gpa6.profiles import Gpa6Config, ProfileConfig, integer, validate_name
 from ..codecs.gpa6.wire import MAX_RAM_SIZE
 from ..domain.gpa6_profile import Package, RestoreScope, Snapshot, validate_provenance
-from . import packages
+from . import packages, paths
 
 PROFILE_SCHEMA = "openflydigi.gpa6.profile.v2"
 BACKUP_SCHEMA = "openflydigi.gpa6.backup.v2"
@@ -129,8 +128,7 @@ def decode(raw: bytes | str) -> Document:
 
 
 def folder(family: str, kind: str) -> Path:
-    data = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
-    return data / "openflydigi" / family / kind
+    return paths.data_dir() / family / kind
 
 
 def recovery_path(family: str) -> Path:

@@ -135,7 +135,7 @@ class AutoModeTests(unittest.TestCase):
         (configs / "monitor" / (Path(name).stem + ".json")).write_text(
             json.dumps({"process_name": name, "vDefines": [{"name": "sample", "offset": [0]}], "vFilters": []}))
         shutil.copyfile(ROOT / "tests/fixtures/synthetic-forza.json", configs / "forza.json")
-        settings = prefs.Prefs(str(self.directory / "flydigi/games.json"))
+        settings = prefs.Prefs(str(self.directory / "openflydigi/games.json"))
         game = {"id": 1, "enGameName": "Test game", "processGameName": name,
                 "modDownLoadUrl": "test"}
         settings.set_auto(game, True)
@@ -163,6 +163,22 @@ class AutoModeTests(unittest.TestCase):
                     self.stop(self.daemon)
                 if "controller: " not in expected:
                     self.assertNotIn("[dsx] controller:", self.log.read_text())
+
+    def test_old_opt_out_survives_first_launch_and_cli_edits(self):
+        name = f"upgrade-{self.directory.name}.exe"
+        self.write_catalog([{"id": 42, "enGameName": "Upgrade", "processGameName": name,
+                             "isVibration": True, "vibParams": "10,20,30,40"}])
+        old = self.directory / "flydigi/games.json"
+        files.write_atomic(old, b'{"games":{"42":{"auto":false}}}')
+        self.start_game(name)
+        self.launch(DAEMON, "--engine", "apex5", "--interval", "0.05")
+        self.await_log("Upgrade: auto mode off")
+        self.assertNotIn("applied for Upgrade", self.log.read_text())
+        self.assertFalse(old.exists())
+        subprocess.run([sys.executable, ROOT / "tools/flydigi-auto", "on", "Upgrade"],
+                       env=self.env, cwd=self.directory, check=True, stdout=subprocess.PIPE)
+        self.await_log("applied for Upgrade")
+        self.assertFalse(old.exists())
 
     def test_running_engine_reloads_shared_catalog(self):
         unique = self.directory.name
@@ -192,7 +208,7 @@ class AutoModeTests(unittest.TestCase):
 
         # With the file missing, the last good index must still recognize
         # the alias and use the newly saved preference.
-        settings = prefs.Prefs(str(self.directory / "flydigi/games.json"))
+        settings = prefs.Prefs(str(self.directory / "openflydigi/games.json"))
         settings.set_auto(added, False)
         settings.save()
         self.await_log("preferences reloaded")
