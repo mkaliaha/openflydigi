@@ -32,7 +32,7 @@ spawn a process, read another process's memory, or take the controller over
 default to off, because starting those unasked is not a preference, it is a
 surprise. Either way one toggle per game overrides it.
 
-The file is ~/.config/flydigi/games.json. It is rewritten atomically because
+The file is ~/.config/openflydigi/games.json. It is rewritten atomically because
 the daemon re-reads it while the app is editing it.
 """
 from copy import deepcopy
@@ -41,11 +41,7 @@ from typing import Optional
 import os
 
 from . import games
-from .storage import preferences as store
-
-DEFAULT_PATH = os.path.join(
-    os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"),
-    "flydigi", "games.json")
+from .storage import paths, preferences as store
 
 VERSION = store.VERSION
 
@@ -110,14 +106,19 @@ class Prefs:
     version does not know about does not lose it on the next toggle here.
     """
 
-    def __init__(self, path=DEFAULT_PATH):
-        self.path = path
-        # Sample before opening. If the file changes between here and the
-        # first poll, the worst case is one redundant reload.
-        self._loaded_stamp = self._stamp()
+    def __init__(self, path=None):
+        self._root = paths.config_dir() if path is None else None
+        self.path = str(self._root / "games.json") if self._root is not None else path
         self.error = None
         try:
-            self.data = store.read(Path(path))
+            if self._root is not None:
+                paths.migrate_config(self._root)
+        except OSError as exc:
+            self.error = exc
+        # Sample before opening, even if a concurrent edit repairs a bad file.
+        self._loaded_stamp = self._stamp()
+        try:
+            self.data = store.read(Path(self.path)) if self.error is None else store.empty()
         except OSError as exc:
             self.error = exc
             self.data = store.empty()
@@ -217,6 +218,9 @@ class Prefs:
         """
         changes, self._changes = self._changes, []
         try:
+            if self._root is not None:
+                # Never save defaults over an opt-out we could not migrate.
+                paths.migrate_config(self._root)
             self.data = store.update(Path(self.path), changes)
         except BaseException:
             self.data = deepcopy(self._published)

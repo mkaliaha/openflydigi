@@ -75,6 +75,7 @@ models tests/test_navigation_gui.py
 models tests/test_models.py
 backend tests/test_monitor.py
 backend tests/test_pad_mask.py
+backend tests/test_paths.py
 backend tests/test_playback_workload.py
 backend tests/test_prefs.py
 backend tests/test_privilege.py

@@ -270,6 +270,27 @@ there and add the entry again. The CLI equivalent in the same environment is
 `tools/apex5-setup install-desktop`. The [host helper](#host-helper) has a separate
 installation step.
 
+### User settings and upgrades
+
+The desktop, CLI and game detector use the same directories. If you set
+`XDG_CONFIG_HOME`, `XDG_STATE_HOME` or `XDG_DATA_HOME`, each replaces the
+corresponding base directory below.
+
+| Default directory | Contents |
+|---|---|
+| `~/.config/openflydigi/` | Desktop preferences in `openflydigi.conf`, per-game choices in `games.json`, Apex 5 tuning in `apex5-triggers.json` and xHaptics settings in `xhaptics/` |
+| `~/.local/state/openflydigi/` | DualSense relay logs and xHaptics diagnostics |
+| `~/.local/share/openflydigi/` | Downloads, profile libraries and recovery files |
+
+When upgrading from Beta 6 or earlier, stop game detection and quit the old
+desktop before launching the new version. The old detector reads the previous
+paths and can revert to defaults after the files move. For a checkout or
+AppImage, [reinstall the host helper](#host-helper) before restarting detection.
+
+On first use, OpenFlydigi moves its settings and relay logs from the sibling
+`flydigi/` directories. If a file already exists under `openflydigi/`, that
+file wins and the old copy stays in place. Unrelated files stay where they are.
+
 ## Select a device
 
 In the desktop app, open **Devices** and select your controller or dock. Use

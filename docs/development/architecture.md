@@ -91,6 +91,9 @@ changes each editor can submit and how readback resolves a draft.
 
 ## Files, screens and CD2
 
+- The [paths module](../../flydigi/storage/paths.py) resolves XDG directories and
+  migrates settings and logs on first use. Importing the backend or looking
+  up systemd and desktop installation paths leaves user files untouched.
 - The [file layer](../../flydigi/storage/files.py) handles bounded regular files
   and portable JSON. The [package layer](../../flydigi/storage/packages.py)
   adds fingerprints and prevents overwrites. The [catalog](../../flydigi/storage/catalog.py)

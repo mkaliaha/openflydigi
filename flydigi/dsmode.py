@@ -36,16 +36,10 @@ import subprocess
 from . import ds5_session, pad_mask, usbip
 from .host import commands, environment, privilege
 from .ds5_usbip import feature_reports
+from .storage import paths
 
 ROOT = environment.ROOT
 RELAY = os.path.join(ROOT, "tools", commands.RELAY)
-
-# Where the relay's own output goes. State rather than cache or config: it is
-# reproducible only by running the thing again, and it is what a failure has to
-# be read out of.
-LOG_PATH = os.path.join(
-    os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"),
-    "flydigi", "ds5-relay.log")
 
 # Set both SDL hints for the physical gamepad IDs. SDL2 uses the
 # GAMECONTROLLER name and SDL3 uses JOYSTICK. The filter applies to every
@@ -65,10 +59,12 @@ IGNORE_DEVICES = ignore_devices()
 STOP_GRACE = 5.0
 
 
-def log_path(device):
+def log_path(device=None):
+    if device is None:
+        return str(paths.state_dir() / "ds5-relay.log")
     if not ds5_session.full_selector(device):
         raise ValueError("A relay log needs a full controller UUID")
-    return os.path.join(os.path.dirname(LOG_PATH), f"ds5-relay-{device[4:].lower()}.log")
+    return str(paths.state_dir() / f"ds5-relay-{device[4:].lower()}.log")
 
 
 @contextmanager
@@ -167,7 +163,7 @@ def start(log=_DEFAULT_LOG, **kwargs):
     """
     device = kwargs.get("device")
     if log is _DEFAULT_LOG:
-        log = log_path(device) if device else LOG_PATH
+        log = log_path(device)
     if device and log == log_path(device):
         kwargs["extra"] = [*kwargs.get("extra", ()), "--desktop-log"]
     argv = start_argv(**kwargs)
@@ -189,13 +185,15 @@ def start(log=_DEFAULT_LOG, **kwargs):
     return subprocess.Popen(argv)
 
 
-def tail(count=40, log=LOG_PATH):
+def tail(count=40, log=_DEFAULT_LOG):
     """The last lines the relay wrote, oldest first. [] when it has not run.
 
     Small enough to read whole: the file is truncated at every start and the
     relay writes a few lines a minute.
     """
     try:
+        if log is _DEFAULT_LOG:
+            log = log_path()
         with open(log) as handle:
             lines = handle.read().splitlines()
     except OSError:

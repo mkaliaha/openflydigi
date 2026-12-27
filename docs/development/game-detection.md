@@ -231,7 +231,7 @@ with multiple routes, both the original tier and the selected route must
 qualify for the default. An explicit toggle overrides it.
 
 [Preferences](../../flydigi/prefs.py) are written atomically to
-`$XDG_CONFIG_HOME/flydigi/games.json` (normally `~/.config/flydigi/games.json`).
+`$XDG_CONFIG_HOME/openflydigi/games.json` (normally `~/.config/openflydigi/games.json`).
 
 The version-1 file contains a `games` object keyed by game-list ID and may also
 contain `primary_pad`. Per-game entries contain optional `auto` and `route`
@@ -433,7 +433,7 @@ controller UUID independently of either selection.
 ### Shared game preferences
 
 The desktop and `flydigi-auto` update individual fields of
-`$XDG_CONFIG_HOME/flydigi/games.json` under a sidecar lock. A game reset
+`$XDG_CONFIG_HOME/openflydigi/games.json` under a sidecar lock. A game reset
 clears its route and Auto override. Other fields, including unknown fields,
 survive. A missing file uses the usual defaults. When an existing file
 cannot be read or validated, Apex 5 Auto pauses and edits fail without

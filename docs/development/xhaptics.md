@@ -259,8 +259,8 @@ including inherited values. Saving the same name replaces that snapshot.
 Restore can apply it to a different game or to `default`. The destination
 keeps its identity and stores the differences from its current baseline.
 
-User files live under `$XDG_CONFIG_HOME/flydigi/xhaptics` (normally
-`~/.config/flydigi/xhaptics`). The global file is `global.json`, with
+User files live under `$XDG_CONFIG_HOME/openflydigi/xhaptics` (normally
+`~/.config/openflydigi/xhaptics`). The global file is `global.json`, with
 separate `games/`, `custom/` and `saved/` directories. Refreshing downloaded
 presets leaves this directory alone. Direct renderer calls can pass
 `-settings FILE` repeatedly in order, global first and game last.
@@ -780,7 +780,7 @@ can opt in with `fusion-play --diagnostics Manual`.
 
 **Auto on this controller** starts off for every game and pad. It stores the
 catalog ID or custom name under the full pad UUID in
-`$XDG_CONFIG_HOME/flydigi/xhaptics/auto.json`. Enable game detection in
+`$XDG_CONFIG_HOME/openflydigi/xhaptics/auto.json`. Enable game detection in
 **Setup** to run [the Apex 6 engine](game-detection.md#automatic-daemon).
 A native package supplies the helper and renderer together. With an AppImage,
 choose **Setup → Host helper → Install** on first use and **Reinstall** after

@@ -5,17 +5,15 @@
 from contextlib import contextmanager
 import fcntl
 import json
-import os
 from pathlib import Path
 import re
 
 from . import xhaptics_games as catalog, xhaptics_presets as presets
-from .storage import files
+from .storage import files, paths
 
 
 def directory():
-    root = os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config"
-    return Path(root) / "flydigi" / "xhaptics"
+    return paths.settings_dir() / "xhaptics"
 
 
 def _named(folder, name):

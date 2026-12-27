@@ -1732,7 +1732,7 @@ GAMES = [
 def make_games():
     """Always against a throwaway preferences file.
 
-    The model's default is the real ~/.config/flydigi/games.json, so a test
+    The model's default is the real ~/.config/openflydigi/games.json, so a test
     that toggled anything would rewrite the preferences of whoever ran it.
     """
     settings = prefs.Prefs(os.path.join(tempfile.mkdtemp(), "games.json"))

@@ -8,12 +8,11 @@ import json
 import logging
 from logging.handlers import RotatingFileHandler
 import os
-from pathlib import Path
 import sys
 import time
 
 from . import ds5_session
-from .storage import files
+from .storage import files, paths
 
 
 def report(line: str) -> None:
@@ -25,8 +24,7 @@ def report(line: str) -> None:
 
 
 def directory():
-    root = os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state"
-    return Path(root) / "openflydigi/xhaptics"
+    return paths.state_dir() / "xhaptics"
 
 
 def latest(selector):

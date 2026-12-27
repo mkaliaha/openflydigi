@@ -396,8 +396,8 @@ to leave the motor in its native mode. The switch defaults to on for
 Weapon only. Other zones use the same offsets from their own break.
 These settings do not control when a game accepts another shot.
 
-The desktop and CLI use `$XDG_CONFIG_HOME/flydigi/apex5-triggers.json`,
-normally `~/.config/flydigi/apex5-triggers.json`. A partial file is valid.
+The desktop and CLI use `$XDG_CONFIG_HOME/openflydigi/apex5-triggers.json`,
+normally `~/.config/openflydigi/apex5-triggers.json`. A partial file is valid.
 Set `l2_delay_ms` and `r2_delay_ms` at the top level. An omitted delay
 defaults to zero, including in files saved before delay controls were added.
 This example delays R2 by 8 ms, moves the re-engagement point from 72 to 67
