@@ -27,6 +27,7 @@ DATA_HOME = paths.data_home()
 ACTIVATION = DATA_HOME / "dbus-1/services" / templates.ACTIVATION_NAME
 DESKTOP_DIR = str(DATA_HOME / "applications")
 DESKTOP_PATH = os.path.join(DESKTOP_DIR, templates.DESKTOP_NAME)
+TRAY_PATH = paths.config_home() / "autostart" / templates.TRAY_NAME
 STALE_DESKTOP = os.path.join(DESKTOP_DIR, "flydigi-apex5.desktop")
 RULES_SOURCE = os.path.join(ROOT, "udev", templates.RULES_NAME)
 RULES_TARGET = os.path.join("/etc/udev/rules.d", templates.RULES_NAME)
@@ -129,15 +130,19 @@ def enter_command(box: str) -> str:
     return f"toolbox run -c {box}"
 
 
-def shell_command() -> str:
-    return templates.shell_command(ROOT, APPIMAGE)
+def legacy_login_link() -> Path:
+    return UNIT_DIR / "default.target.wants" / templates.SERVICE
 
 
-def desktop_exec() -> str:
+def shell_command(*, tray: bool = False) -> str:
+    return templates.shell_command(ROOT, APPIMAGE, tray=tray)
+
+
+def desktop_exec(*, tray: bool = False) -> str:
     """Re-enter a named box before changing directory and launching the GUI."""
     if PACKAGED:
-        return templates.PACKAGE_LAUNCHER
-    command = shell_command()
+        return templates.PACKAGE_LAUNCHER + (" " + templates.TRAY_ARG if tray else "")
+    command = shell_command(tray=tray)
     box = None if APPIMAGE else container_name()
     return f"{enter_command(box)} {command}" if box else command
 

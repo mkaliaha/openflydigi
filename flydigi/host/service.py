@@ -58,7 +58,11 @@ def reply(method, args):
             services.systemctl("start" if wanted else "stop", templates.SERVICE)
             state = services.detector_state("is-active")
         else:
-            services.systemctl("enable" if wanted else "disable", templates.SERVICE)
+            # API v1 clients can still clear an old detector login link.
+            # Only the desktop knows the GUI launcher for this installation.
+            if wanted:
+                raise ValueError("Update OpenFlydigi to configure desktop autostart.")
+            services.systemctl("disable", templates.SERVICE)
             state = services.detector_state("is-enabled")
         return GLib.Variant("(b)", (state,))
     if method == "StopRelay":

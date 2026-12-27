@@ -14,8 +14,8 @@ authentication prompt is the worst possible moment to look broken. Each action
 runs on a short-lived thread, the way `FetchThread` handles the game-list
 download.
 
-Running now and starting at login are separate systemd states. Starting on
-app launch is a local desktop preference, like keeping the window in the tray.
+Game detection runs as a user service. Desktop autostart starts the GUI,
+which applies its own detection preference on every fresh launch.
 """
 
 from PySide6.QtCore import (Property, QAbstractListModel, QModelIndex, QObject,
@@ -43,9 +43,10 @@ ACTIONS = {
     "removeUnit": install.remove_unit,
     "start": start_detection,
     "launch": start_detection,
+    "migrateLogin": install.migrate_login,
     "stop": lambda: host_client.set_detection(False),
-    "enable": lambda: host_client.set_login(True),
-    "disable": lambda: host_client.set_login(False),
+    "enable": lambda: install.set_login(True),
+    "disable": lambda: install.set_login(False),
     "installDesktop": install.install_desktop,
     "removeDesktop": install.remove_desktop,
 }
@@ -84,6 +85,12 @@ class SetupWorker(QThread):
         except Exception as exc:                  # subprocess, permissions, OS
             error = str(exc)
         if self.action == "launch":
+            # A migration error and a detector start failure are independent.
+            try:
+                install.migrate_login()
+            except (OSError, RuntimeError) as exc:
+                error = " ".join(filter(None, (error, f"Could not migrate desktop autostart: {exc}")))
+        if self.action in ("launch", "migrateLogin"):
             # Opening the app should not probe every controller a second time.
             self.done.emit(self.action, None, error, message)
             return
@@ -314,11 +321,13 @@ class SetupModel(QObject):
     def apply_launch_preference(self):
         if self.startOnLaunch:
             self._run("launch")
+        elif environment.legacy_login_link().is_symlink():
+            self._run("migrateLogin")
 
     @Slot()
     def refresh(self):
         # Setup can open while the launch request is still in flight.
-        if self.busy and self._thread.action == "launch":
+        if self.busy and self._thread.action in ("launch", "migrateLogin"):
             self._refresh_after_launch = True
             return
         self._run("refresh")

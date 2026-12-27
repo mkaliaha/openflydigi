@@ -40,7 +40,7 @@ if test -f /rpms/upgrade.rpm; then
     test "$(rpm -q openflydigi)" = "$(rpm -qp /rpms/upgrade.rpm)"
 fi
 rpm -V openflydigi
-test "$(systemctl --global is-enabled flydigid.service)" = disabled
+test "$(systemctl --global is-enabled flydigid.service)" = static
 runuser -u tester -- dbus-run-session -- bash < /rpms/test-installed
 mapfile -t extras < <(rpm -q --recommends openflydigi; rpm -q --suggests openflydigi)
 install_rpm "${extras[@]}"

@@ -15,7 +15,7 @@ python="$appdir/usr/bin/python3"
 unset PYTHONHOME QT_PLUGIN_PATH QT_QPA_PLATFORM_PLUGIN_PATH QML_IMPORT_PATH QML2_IMPORT_PATH
 export XDG_DATA_DIRS="$appdir/usr/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
 case "${1:-}" in
-    '') exec "$python" -s "$root/desktop.py" ;;
+    ''|--login-tray) exec "$python" -s "$root/desktop.py" "$@" ;;
     --version) cat "$root/version"; exit ;;
     --help)
         echo 'Run without arguments for the desktop, or choose a command:'

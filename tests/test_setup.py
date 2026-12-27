@@ -53,9 +53,10 @@ class ChecklistTests(unittest.TestCase):
         rows = checklist(helper=helper)
         self.assertEqual(rows["unit"].state, readiness.OK)
         self.assertEqual(rows["detection"].state, readiness.FAIL)
-        self.assertEqual(rows["enabled"].state, readiness.UNKNOWN)
+        self.assertEqual(rows["enabled"].state, readiness.SKIP)
+        self.assertEqual(checklist(autostart=True)["enabled"].state, readiness.OK)
         self.assertEqual(rows["running"].state, readiness.UNKNOWN)
-        rows = checklist(helper=replace(helper, detection_error=None, enabled=False, running=True))
+        rows = checklist(helper=replace(helper, detection_error=None, running=True))
         self.assertEqual((rows["enabled"].state, rows["running"].state), (readiness.SKIP, readiness.OK))
 
     def test_bootloader_rules_are_independent_of_full_rules(self):
@@ -106,6 +107,35 @@ class ChecklistTests(unittest.TestCase):
 
 
 class EnvironmentTests(unittest.TestCase):
+    def test_login_entry_launches_the_image_with_a_literal_path(self):
+        from gi.repository import GLib
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            image = root / "Pad's $HOME 10%.AppImage"
+            image.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$LOG"\n')
+            image.chmod(0o755)
+            entry = GLib.KeyFile()
+            with patch.object(environment, "APPIMAGE", str(image)):
+                text = templates.tray_text(environment.desktop_exec(tray=True))
+            entry.load_from_data(text, len(text.encode()), GLib.KeyFileFlags.NONE)
+            command = entry.get_string("Desktop Entry", "Exec").replace("%%", "%")
+            _, argv = GLib.shell_parse_argv(command)
+            log = root / "launch"
+            env = {"HOME": directory, "PATH": f"{root}:/usr/bin", "LOG": str(log)}
+            subprocess.run(argv, env=env, check=True, timeout=5)
+            self.assertEqual(log.read_text(), "--login-tray\n")
+
+    def test_tray_entry_follows_the_desktop_installation(self):
+        with patch.object(environment, "PACKAGED", True):
+            self.assertEqual(environment.desktop_exec(tray=True), "/usr/bin/openflydigi --login-tray")
+        with patch.object(environment, "container_name", return_value="games"), \
+                patch.object(environment, "enter_command", return_value="toolbox run -c games"):
+            text = templates.tray_text(environment.desktop_exec(tray=True))
+            self.assertIn("Exec=toolbox run -c games bash -lc", text)
+            self.assertIn("exec python3 -m gui --login-tray", text)
+            self.assertNotIn("--login-tray", environment.desktop_exec())
+
     def test_container_mask_wins_over_packaged_rules_even_if_dangling(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -351,11 +381,12 @@ class InstallTests(unittest.TestCase):
             (self.source / "tools" / name).write_bytes(name.encode())
         self.rules = self.root / "rules" / templates.RULES_NAME
         self.desktop = self.root / "apps" / templates.DESKTOP_NAME
+        self.tray = self.root / "autostart" / templates.TRAY_NAME
         stack.enter_context(patch.multiple(
             environment, ROOT=str(self.source), PACKAGED=False, APPIMAGE=None,
-            RUNTIME_DIR=self.library, CURRENT=self.current, UNIT_PATH=self.worker,
+            RUNTIME_DIR=self.library, CURRENT=self.current, UNIT_DIR=self.units, UNIT_PATH=self.worker,
             ACTIVATION=self.activation, HELPER_UNIT=self.helper,
-            DESKTOP_DIR=str(self.desktop.parent), DESKTOP_PATH=str(self.desktop),
+            DESKTOP_DIR=str(self.desktop.parent), DESKTOP_PATH=str(self.desktop), TRAY_PATH=self.tray,
             STALE_DESKTOP=str(self.desktop.with_name("obsolete.desktop")),
             RULES_TARGET=str(self.rules), STALE_RULES=str(self.rules.with_name("obsolete.rules")),
             INTERMEDIATE_RULES=(), PACKAGE_RULES=str(self.root / "vendor.rules"), is_container=lambda: False,
@@ -565,6 +596,53 @@ class InstallTests(unittest.TestCase):
                 privileged.install_rules()
         self.assertEqual(self.rules.read_bytes(), data)
         self.run.assert_not_called()
+
+    def test_desktop_autostart_is_independent_of_the_service_and_menu(self):
+        self.assertTrue(install.set_login(True))
+        self.assertIn(str(self.source), self.tray.read_text())
+        self.assertIn("python3 -m gui --login-tray", self.tray.read_text())
+        self.assertFalse(self.desktop.exists())
+        original = self.tray.read_text()
+        for disabled in ("Hidden=true", "X-GNOME-Autostart-enabled=false"):
+            self.tray.write_text(original + disabled + "\n")
+            self.assertFalse(probes.autostart())
+            install.migrate_login()
+            self.assertEqual(self.tray.read_text(), original + disabled + "\n")
+        self.assertTrue(install.set_login(True))
+        self.assertFalse(install.set_login(False))
+        self.assertFalse(self.tray.exists())
+        install.migrate_login()
+        self.assertFalse(self.tray.exists())
+        self.ctl.assert_not_called()
+
+    def test_login_migration_installs_the_gui_before_disabling_the_old_unit(self):
+        link = environment.legacy_login_link()
+        link.parent.mkdir()
+        link.symlink_to(self.worker)
+        with patch.object(install, "_write", side_effect=PermissionError):
+            with self.assertRaises(PermissionError):
+                install.migrate_login()
+        self.ctl.assert_not_called()
+        install.migrate_login()
+        self.assertTrue(probes.autostart())
+        self.ctl.assert_called_once_with("disable", templates.SERVICE)
+        link.unlink()
+        self.tray.unlink()
+        install.migrate_login()
+        self.assertFalse(self.tray.exists())
+
+    def test_autostart_preserves_unmanaged_files(self):
+        self.tray.parent.mkdir()
+        self.tray.write_text("[Desktop Entry]\nHidden=true\n")
+        for enabled in (True, False):
+            with self.assertRaises(RuntimeError):
+                install.set_login(enabled)
+            self.assertEqual(self.tray.read_text(), "[Desktop Entry]\nHidden=true\n")
+        self.tray.unlink()
+        self.tray.symlink_to(self.desktop)
+        with self.assertRaises(RuntimeError):
+            install.set_login(True)
+        self.assertTrue(self.tray.is_symlink())
 
     def test_launcher_and_rule_changes_stay_in_requested_locations(self):
         self.run.return_value = subprocess.CompletedProcess([], 0, "", "")

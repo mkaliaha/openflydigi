@@ -25,7 +25,7 @@ from PySide6.QtQml import QQmlApplicationEngine, qmlTypeId
 from PySide6.QtQuickControls2 import QQuickStyle
 from PySide6.QtWidgets import QApplication
 
-from flydigi.host import environment
+from flydigi.host import environment, templates
 from gui import i18n, watchdog
 from .app import App  # noqa: F401  -- registers the OpenFlydigi QML module
 from .tray import DesktopTray
@@ -42,9 +42,12 @@ QML_MODULE_MINOR = 0
 SYSTEM_QML_PATHS = ("/usr/lib64/qt6/qml", "/usr/lib/qt6/qml", "/usr/lib/qml")
 
 
-def build_engine():
+def build_engine(*, login_tray=False):
     """An engine with the Kirigami import paths set and i18n available."""
     engine = QQmlApplicationEngine()
+    if login_tray:
+        # Set before Kirigami constructs the window so it never flashes.
+        engine.setInitialProperties({"visible": False})
     if not environment.APPIMAGE:
         for path in SYSTEM_QML_PATHS:
             if os.path.isdir(path) and path not in engine.importPathList():
@@ -61,7 +64,7 @@ def app_singleton(engine):
         qmlTypeId(QML_MODULE, QML_MODULE_MAJOR, QML_MODULE_MINOR, "App"))
 
 
-def _claim_desktop(launches: socket.socket) -> bool:
+def _claim_desktop(launches: socket.socket, *, activate: bool = True) -> bool:
     """Queue an activation for the existing window or become the first launch."""
     runtime = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.RuntimeLocation)
     if not runtime:
@@ -77,7 +80,11 @@ def _claim_desktop(launches: socket.socket) -> bool:
     with path.with_suffix(".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         try:
-            launches.sendto(os.environb.get(b"XDG_ACTIVATION_TOKEN", b""), str(path))
+            if activate:
+                launches.sendto(os.environb.get(b"XDG_ACTIVATION_TOKEN", b""), str(path))
+            else:
+                # A late login entry must never raise an existing window.
+                launches.connect(str(path))
         except (FileNotFoundError, ConnectionRefusedError):
             path.unlink(missing_ok=True)
             launches.bind(str(path))
@@ -88,16 +95,17 @@ def _claim_desktop(launches: socket.socket) -> bool:
 
 
 def main():
+    login_tray = templates.TRAY_ARG in sys.argv[1:]
     with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as launches:
-        if not _claim_desktop(launches):
+        if not _claim_desktop(launches, activate=not login_tray):
             return 0
         try:
-            return _run_desktop(launches)
+            return _run_desktop(launches, login_tray=login_tray)
         finally:
             Path(launches.getsockname()).unlink(missing_ok=True)
 
 
-def _run_desktop(launches: socket.socket) -> int:
+def _run_desktop(launches: socket.socket, *, login_tray: bool) -> int:
     # Must precede the first QQuickWindow, or Controls render in the default
     # style and look alien on a KDE desktop.
     QQuickStyle.setStyle("org.kde.desktop")
@@ -115,14 +123,14 @@ def _run_desktop(launches: socket.socket) -> int:
     # nothing and starts nothing unless FLYDIGI_STALL_WATCHDOG is set.
     watchdog.arm()
 
-    engine = build_engine()
+    engine = build_engine(login_tray=login_tray)
     engine.load(QUrl.fromLocalFile(os.path.join(QML_DIR, "Main.qml")))
     if not engine.rootObjects():
         print("Failed to load the QML interface", file=sys.stderr)
         return 1
 
     app = app_singleton(engine)
-    tray = DesktopTray(app, engine.rootObjects()[0])
+    tray = DesktopTray(app, engine.rootObjects()[0], login_tray=login_tray)
 
     def activate():
         try:

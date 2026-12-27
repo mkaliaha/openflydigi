@@ -60,13 +60,27 @@ systemctl --user stop openflydigi-host
 busctl --user call org.openflydigi.HostHelper /org/openflydigi/HostHelper org.openflydigi.HostHelper GetInfo
 "$image" apex5-setup sessions
 "$image" apex5-setup enable
-"$image" apex5-setup start
+login="$HOME/.config/autostart/openflydigi-tray.desktop"
+grep -F "$image" "$login" | grep -F -- --login-tray
+"$image" apex5-setup disable
+test ! -e "$login"
+# Simulate an upgrade with the old per-user login registration still present.
+legacy="$HOME/.config/systemd/user/default.target.wants/flydigid.service"
+mkdir -p "$(dirname "$legacy")"
+ln -s ../flydigid.service "$legacy"
+# The GUI starts hidden in both cases. Only the second launch starts detection.
+APPIMAGE_TEST_LOGIN=off PYTHONPATH=/opt/test timeout 60 "$image" --login-tray
+test ! -L "$legacy"
+grep -F "$image" "$login" | grep -F -- --login-tray
+APPIMAGE_TEST_LOGIN=on PYTHONPATH=/opt/test timeout 60 "$image" --login-tray
 systemctl --user is-active flydigid
 "$image" apex5-setup install-unit
-systemctl --user is-enabled flydigid
+test "$(systemctl --user is-enabled flydigid)" = static
+test -f "$login"
 systemctl --user is-active flydigid
 "$image" apex5-setup stop
 "$image" apex5-setup disable
+test ! -e "$login"
 "$image" apex5-setup remove-unit
 "$image" apex5-setup remove-desktop
 test ! -e "$helper"

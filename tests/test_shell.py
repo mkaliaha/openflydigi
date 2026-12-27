@@ -144,14 +144,14 @@ def isolated_pad_bus(*codes):
                 mock.reset()
 
 
-def load_shell(qt_app, pad=None, controller=None):
+def load_shell(qt_app, pad=None, controller=None, *, login_tray=False):
     """Bring the window up with the mock bus or a specialized fixture pad.
 
     `controller` stands in for the bus rather than for the pad: pass one that
     raises `DeviceNotFound` on demand and the pad can be taken away and put
     back, which is the only way to reach the reconnect path.
     """
-    engine = gui_main.build_engine()
+    engine = gui_main.build_engine(login_tray=login_tray)
     engine.warnings.connect(
         lambda errors: WARNINGS.extend(e.toString() for e in errors))
 
@@ -176,7 +176,7 @@ def load_shell(qt_app, pad=None, controller=None):
     engine.load(QUrl.fromLocalFile(os.path.join(gui_main.QML_DIR, "Main.qml")))
     roots = engine.rootObjects()
     if roots:
-        gui_main.DesktopTray(app_object, roots[0])
+        gui_main.DesktopTray(app_object, roots[0], login_tray=login_tray)
     return app_object, engine, (roots[0] if roots else None)
 
 
@@ -3815,6 +3815,91 @@ def test_detection_at_launch(qt_app):
             app.shutdown()
 
 
+def test_login_tray(qt_app):
+    with (tempfile.TemporaryDirectory() as directory,
+          patch("gui.models.setup.QSettings", side_effect=lambda *_: QSettings(
+              os.path.join(directory, "desktop.ini"), QSettings.IniFormat)),
+          patch.object(QSystemTrayIcon, "isSystemTrayAvailable", return_value=False) as available,
+          patch.object(host_client, "detection", return_value=(False, False)),
+          patch.object(host_client, "set_detection", return_value=True) as change,
+          patch.object(host_client, "set_login") as login):
+        app, engine, root = load_shell(qt_app, login_tray=True)
+        tray = root.findChild(gui_main.DesktopTray)
+        try:
+            pump(qt_app, 3)
+            tray.refresh()
+            check("login waits for the panel without opening the window or polling the pad",
+                  not root.isVisible() and tray.icon.isVisible() and tray._login_wait.isActive()
+                  and not app.selection.info_timer.isActive() and not app.selection.devices_timer.isActive())
+            available.return_value = True
+            tray.refresh()
+            pump(qt_app, 3)
+            check("a late tray host gets the icon with both other switches off",
+                  not root.isVisible() and tray.icon.isVisible() and not tray._login_wait.isActive()
+                  and not app.setup.keepInTray and not app.setup.startOnLaunch and not change.called)
+            tray.icon.activated.emit(QSystemTrayIcon.ActivationReason.Trigger)
+            check("opening the window restores the normal tray preference",
+                  root.isVisible() and not tray.icon.isVisible())
+            app.setup.startOnLaunch = True
+            app.setup.keepInTray = True
+        finally:
+            tray.shutdown()
+            app.shutdown()
+
+        available.return_value = False
+        app, engine, root = load_shell(qt_app, login_tray=True)
+        tray = root.findChild(gui_main.DesktopTray)
+        try:
+            tray._login_wait.start(0)
+            pump(qt_app, 3)
+            check("without a tray host the window is accessible after the grace period", root.isVisible())
+            check("only the detection preference starts the service, once",
+                  change.call_count == 1 and change.call_args.args == (True,) and not login.called)
+        finally:
+            tray.shutdown()
+            app.shutdown()
+
+
+def test_desktop_autostart_switch(qt_app):
+    from pathlib import Path
+    from flydigi.host import environment
+
+    def checks():
+        state = readiness.OK if probes.autostart() else readiness.SKIP
+        return [readiness.Check("enabled", "Login", state, "")]
+
+    def wait_for_setup():
+        deadline = time.monotonic() + 5
+        while app.setup.busy and time.monotonic() < deadline:
+            pump(qt_app, 1)
+        assert not app.setup.busy
+
+    with (tempfile.TemporaryDirectory() as directory,
+          patch.object(environment, "TRAY_PATH", Path(directory) / "autostart" / "openflydigi-tray.desktop"),
+          patch.object(probes, "checks", side_effect=checks),
+          patch.object(host_client, "set_login") as login,
+          patch.object(host_client, "set_detection") as change):
+        app, engine, root = load_shell(qt_app)
+        try:
+            root.openSection(ALL_SECTIONS.index("Setup"))
+            wait_for_setup()
+            switch = root.findChild(QObject, "startAtLoginSwitch")
+            check("desktop autostart is available without the helper",
+                  not app.setup.unitInstalled and switch.isEnabled() and not switch.property("checked"))
+            switch.click()
+            wait_for_setup()
+            check("the login switch installs only the desktop entry",
+                  app.setup.startAtLogin and not app.setup.startOnLaunch and not app.setup.keepInTray
+                  and "--login-tray" in environment.TRAY_PATH.read_text() and not login.called and not change.called)
+            environment.TRAY_PATH.unlink()
+            app.setup.refresh()
+            wait_for_setup()
+            check("removing the entry in the desktop turns the switch off",
+                  not switch.property("checked") and not app.setup.startAtLogin)
+        finally:
+            app.shutdown()
+
+
 def test_tray_controls(qt_app):
     first, second = "uid:" + "12" * 13, "uid:" + "34" * 16
     active = {uid: {"pad": {"nickname": "Desk"}, "usb": True, "native": uid == second,
@@ -4027,6 +4112,8 @@ def main():
                      test_local_rules_removal,
                      test_packaged_rules_action,
                      test_detection_at_launch,
+                     test_login_tray,
+                     test_desktop_autostart_switch,
                      test_tray_controls,
                      test_loading_the_window_is_warning_free):
             try:

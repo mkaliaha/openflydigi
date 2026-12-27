@@ -131,8 +131,11 @@ The session bus name is `org.openflydigi.HostHelper` at
 `/org/openflydigi/HostHelper`. `GetInfo` on the interface of the same name
 returns the API version and update instructions. Version 1 uses
 `org.openflydigi.HostHelper1` for `GetGameDetection`, `SetGameDetection`,
-`SetStartAtLogin`, `ListRelays` and `StopRelay`. The desktop, tray and CLI
-use the same per-controller USB/IP sessions.
+`ListRelays` and `StopRelay`. The second `GetGameDetection` result reports
+legacy systemd enablement. The v1 `SetStartAtLogin` method still permits
+disabling it. The desktop and CLI manage GUI startup through the per-user
+XDG Autostart entry. The desktop, tray and CLI use the same per-controller
+USB/IP sessions.
 
 `ListRelays` exposes the same [public fields](../../flydigi/ds5_session.py)
 as the [local fallback](../../flydigi/host_client.py). The desktop can

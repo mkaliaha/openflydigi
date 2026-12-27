@@ -36,7 +36,7 @@ def detector_state(query: str) -> bool:
     rc, detail = _systemctl(query, SERVICE)
     if detail in ("active", "enabled"):
         return True
-    if detail in ("inactive", "failed", "activating", "deactivating", "disabled"):
+    if detail in ("inactive", "failed", "activating", "deactivating", "disabled", "static"):
         return False
     raise RuntimeError(f"Could not read {SERVICE}: {detail or rc}")
 

@@ -181,8 +181,9 @@ class HostHelperTests(unittest.TestCase):
                 patch.object(ds5_session, "_directory", return_value=self.directory), \
                 patch.object(environment, "is_flatpak", return_value=False):
             self.assertEqual(host_client.sessions(), sessions)
-        self.assertTrue(host_client.set_login(True))
-        self.assertEqual(host_client.detection(), [False, True])
+        with self.assertRaisesRegex(host_client.HelperError, "desktop autostart"):
+            host_client.set_login(True)
+        self.assertEqual(host_client.detection(), [False, False])
         self.assertTrue(host_client.set_detection(True))
 
         def client(*args):
@@ -194,7 +195,7 @@ class HostHelperTests(unittest.TestCase):
                                            env=self.env if BOX else None, text=True, timeout=25)
 
         self.assertIn("stopped", client("stop"))
-        self.assertEqual(host_client.detection(), [False, True])
+        self.assertEqual(host_client.detection(), [False, False])
         summary = client("sessions")
         self.assertIn(FIRST + " Desk", summary)
         self.assertIn("triggers=OpenFlydigi adjustable triggers (experimental)", summary)

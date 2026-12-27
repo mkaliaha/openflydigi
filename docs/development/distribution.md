@@ -226,7 +226,8 @@ user profile present. A Distrobox shares home and session resources with the
 host and is convenient for development.
 
 Use a VM with a fresh KDE login to check the application menu, session-bus
-activation through systemd, optional game detection at login, and audio-stream
-discovery. With USB passthrough, check device access as a regular user after
-a reconnect. Validate timing-sensitive haptics on a physical host. These
+activation through systemd, tray autostart with **Detect games at app launch**
+both off and on, and audio-stream discovery. With USB passthrough, check
+device access as a regular user after a reconnect. Validate timing-sensitive
+haptics on a physical host. These
 checks cover integration a headless container cannot exercise.

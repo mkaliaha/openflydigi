@@ -140,6 +140,37 @@ def install_desktop() -> str:
     return environment.DESKTOP_PATH
 
 
+def _disable_legacy_login() -> None:
+    if environment.legacy_login_link().is_symlink():
+        # Leave the current session alone. Only future logins change.
+        services.systemctl("disable", templates.SERVICE)
+
+
+def set_login(enabled: bool) -> bool:
+    """Manage desktop autostart independently of the detector and menu."""
+    path = environment.TRAY_PATH
+    if path.is_symlink() or (path.exists() and not path.is_file()):
+        raise RuntimeError(f"Cannot manage the login entry at {path}.")
+    if path.exists() and not path.read_bytes().startswith(templates.TRAY_HEADER.encode()):
+        raise RuntimeError(f"Use your desktop's Autostart settings to manage {path}.")
+    if enabled:
+        text = templates.tray_text(environment.desktop_exec(tray=True))
+        _write(path, text.encode(), 0o644)
+    else:
+        path.unlink(missing_ok=True)
+    _disable_legacy_login()
+    return probes.autostart()
+
+
+def migrate_login() -> None:
+    """Replace the old systemd login link once. Respect desktop overrides."""
+    if environment.legacy_login_link().is_symlink():
+        if os.path.lexists(environment.TRAY_PATH):
+            _disable_legacy_login()
+        else:
+            set_login(True)
+
+
 def remove_desktop() -> None:
     environment.require_source_install()
     for path in (environment.DESKTOP_PATH, environment.STALE_DESKTOP):

@@ -91,7 +91,6 @@ class Helper:
     error: str | None = None
     detection_error: str | None = None
     running: bool | None = None
-    enabled: bool | None = None
 
     @property
     def missing(self) -> bool:
@@ -116,6 +115,7 @@ class Snapshot:
     events: tuple[tuple[str, bool], ...]
     helper: Helper
     desktop: Desktop
+    autostart: bool = False
 
 
 def _access(key: str, label: str, access: Access) -> Check:
@@ -243,13 +243,12 @@ def checks(snapshot: Snapshot) -> list[Check]:
     if helper.detection_error is not None:
         out.append(Check("detection", "Game detection", FAIL, helper.detection_error))
     out.append(_desktop(snapshot.desktop, snapshot.packaged))
-    for key, label, state, on, off, action in (
-        ("enabled", "Game detection at login", helper.enabled, "enabled", "off", "enable"),
-        ("running", "Game detection now", helper.running, "active", "stopped", "start"),
-    ):
-        if state is None:
-            out.append(Check(key, label, SKIP if helper.missing else UNKNOWN,
-                             "Helper required" if helper.missing else "Status unavailable"))
-        else:
-            out.append(Check(key, label, OK if state else SKIP, on if state else off, action))
+    out.append(Check("enabled", "OpenFlydigi at login", OK if snapshot.autostart else SKIP,
+                     "start in tray" if snapshot.autostart else "off", "enable"))
+    if helper.running is None:
+        out.append(Check("running", "Game detection now", SKIP if helper.missing else UNKNOWN,
+                         "Helper required" if helper.missing else "Status unavailable"))
+    else:
+        out.append(Check("running", "Game detection now", OK if helper.running else SKIP,
+                         "active" if helper.running else "stopped", "start"))
     return out

@@ -4,6 +4,7 @@
 """Read host and hardware facts without changing setup or starting a detector."""
 from __future__ import annotations
 
+import configparser
 from dataclasses import replace
 import glob
 import hashlib
@@ -41,10 +42,24 @@ def _helper() -> readiness.Helper:
         return replace(helper, error=str(exc))
     helper = replace(helper, owner=owner, current=local and not environment.PACKAGED and _unit_installed())
     try:
-        running, enabled = host_client.detection()
+        running, _ = host_client.detection()
     except host_client.HelperError as exc:
         return replace(helper, detection_error=str(exc))
-    return replace(helper, running=running, enabled=enabled)
+    return replace(helper, running=running)
+
+
+def autostart() -> bool:
+    """Read the actual XDG entry, including opt-outs written by the desktop."""
+    data = configparser.ConfigParser(interpolation=None)
+    try:
+        with environment.TRAY_PATH.open() as stream:
+            data.read_file(stream)
+        entry = data["Desktop Entry"]
+        return (entry.get("Type") == "Application" and bool(entry.get("Exec"))
+                and not entry.getboolean("Hidden", False)
+                and entry.getboolean("X-GNOME-Autostart-enabled", True))
+    except (OSError, ValueError, KeyError, configparser.Error):
+        return False
 
 
 def _desktop_exec_line(path: str) -> str:
@@ -220,6 +235,7 @@ def collect() -> readiness.Snapshot:
         events=tuple(_events()),
         helper=_helper(),
         desktop=desktop(),
+        autostart=autostart(),
     )
 
 
