@@ -25,7 +25,9 @@ class MissingHelper(HelperError):
     pass
 
 
-def _call(interface, method, *args, timeout=3):
+def _call(interface, method, *args, timeout=8):
+    # The first call after an idle exit includes D-Bus activation. Starting
+    # the helper alone can take over three seconds in a software-emulated VM.
     # Using busctl keeps the client independent of Python GI bindings.
     # An explicit address also works with private session buses.
     address = os.environ.get("DBUS_SESSION_BUS_ADDRESS")
@@ -36,7 +38,7 @@ def _call(interface, method, *args, timeout=3):
         proc = subprocess.run(argv, capture_output=True, text=True, timeout=timeout + 1,
                               env={**os.environ, "LC_ALL": "C"})
     except (OSError, subprocess.TimeoutExpired) as exc:
-        raise HelperError(f"Could not contact the OpenFlydigi host helper: {exc}") from exc
+        raise HelperError(f"Could not contact the OpenFlydigi host helper for {method}: {exc}") from exc
     if proc.returncode:
         reason = proc.stderr.strip()
         if ("was not provided by any .service files" in reason
@@ -45,7 +47,7 @@ def _call(interface, method, *args, timeout=3):
         if any(text in reason.lower() for text in
                ("unknown method", "no such interface", "unknown interface", "no such method")):
             raise HelperError(info() if interface != NAME else UPDATE)
-        raise HelperError(reason or "The host helper call failed.")
+        raise HelperError(f"{reason} ({method})" if reason else f"Host helper call {method} failed.")
     return json.loads(proc.stdout)["data"] if proc.stdout.strip() else []
 
 
@@ -100,7 +102,7 @@ def stop_relay(selector):
     if not ds5_session.full_selector(selector):
         raise ValueError("Choose a full controller UUID (uid: followed by its hex digits).")
     try:
-        return _call(INTERFACE, "StopRelay", "s", selector.lower(), timeout=8)[0]
+        return _call(INTERFACE, "StopRelay", "s", selector.lower())[0]
     except MissingHelper:
         from . import dsmode
         if environment.is_flatpak():
