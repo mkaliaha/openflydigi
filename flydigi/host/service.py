@@ -50,16 +50,19 @@ def reply(method, args):
     if method == "GetInfo":
         return GLib.Variant("(us)", (api.VERSION, environment.HELPER_UPDATE))
     if method == "GetGameDetection":
-        return GLib.Variant("(bb)", (services.detector_state("is-active"),
-                                     services.detector_state("is-enabled")))
+        return GLib.Variant("(bb)", (services.detector_active(), services.legacy_login_link() is not None))
     if method in ("SetGameDetection", "SetStartAtLogin"):
         wanted, = args
         if method == "SetGameDetection":
             services.systemctl("start" if wanted else "stop", templates.SERVICE)
-            state = services.detector_state("is-active")
+            state = services.detector_active()
         else:
-            services.systemctl("enable" if wanted else "disable", templates.SERVICE)
-            state = services.detector_state("is-enabled")
+            # API v1 clients can still clear an old detector login link.
+            # Only the desktop knows the GUI launcher for this installation.
+            if wanted:
+                raise ValueError("Update OpenFlydigi to configure desktop autostart.")
+            services.remove_legacy_login()
+            state = services.legacy_login_link() is not None
         return GLib.Variant("(b)", (state,))
     if method == "StopRelay":
         uid, = args

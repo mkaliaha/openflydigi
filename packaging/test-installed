@@ -18,6 +18,7 @@ if [[ ${1:-} == --optional ]]; then
     exit 0
 fi
 export FLYDIGI_MOCK_BUS="$scratch/bus.json"
+export XDG_CONFIG_HOME="$scratch/config"
 echo '{"hide_real":true,"devices":[{"kind":"pad","code":"k5","nickname":"PackageTest"}]}' > "$FLYDIGI_MOCK_BUS"
 flydigi-devices list | grep -F PackageTest
 # The settings tool prints the subsequent readback from its mock handle.
@@ -80,8 +81,14 @@ with ds5_session.claim(selector, route=ds5_session.APEX6) as proxy, ds5_session.
             bus.wait(timeout=5)
 print("Installed commands, service activation and private bus fallback passed")
 PY
+# Desktop autostart works on the private bus without a systemd user manager.
+login="$XDG_CONFIG_HOME/autostart/openflydigi-tray.desktop"
+apex5-setup enable
+grep -Fx 'Exec=/usr/bin/openflydigi --login-tray' "$login"
+test ! -L "$XDG_CONFIG_HOME/systemd/user/default.target.wants/flydigid.service"
 # Quit the actual launcher once its QML window has been created.
 cat > "$scratch/sitecustomize.py" <<'PY'
+import os
 from pathlib import Path
 import sys
 from PySide6.QtCore import QTimer, QUrl
@@ -93,10 +100,15 @@ def check_window():
     def check_pages():
         # Several settings pages are loaded only after selecting a controller.
         try:
-            window = next(w for w in QApplication.topLevelWindows() if qmlEngine(w))
+            window = next(w for w in QApplication.topLevelWindows() if w.objectName() == "mainWindow")
             engine = qmlEngine(window)
-            from gui.main import app_singleton
-            assert app_singleton(engine) is not None, "OpenFlydigi.App was not registered"
+            from gui.main import DesktopTray, app_singleton
+            app = app_singleton(engine)
+            assert app is not None, "OpenFlydigi.App was not registered"
+            login = "TEST_LOGIN_RESULT" in os.environ
+            assert window.isVisible() != login
+            assert window.findChild(DesktopTray).icon.isVisible() == login
+            assert not app.setup.startOnLaunch and not app.setup.changingService
             pages = sorted(Path("/usr/libexec/openflydigi/gui/qml/pages").glob("*.qml"))
             assert pages, "no installed QML pages"
             for page in pages:
@@ -110,8 +122,20 @@ def check_window():
             print(f"Installed Qt singleton and {len(pages)} pages passed")
             QApplication.exit(0)
     QTimer.singleShot(0, check_pages)
-    return _original()
+    status = _original()
+    if "TEST_LOGIN_RESULT" in os.environ:
+        Path(os.environ["TEST_LOGIN_RESULT"]).write_text(f"{status}\n")
+    return status
 
 QApplication.exec = staticmethod(check_window)
 PY
 PYTHONPATH="$scratch" timeout 30 openflydigi
+result="$scratch/login-result"
+TEST_LOGIN_RESULT="$result" PYTHONPATH="$scratch" gio launch "$login"
+for ((i=0; i<300; i++)); do
+    [[ ! -s "$result" ]] || break
+    sleep 0.1
+done
+grep -Fx 0 "$result"
+apex5-setup disable
+test ! -e "$login"

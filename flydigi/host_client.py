@@ -59,7 +59,7 @@ def info():
 
 
 def detection():
-    """Runtime state and login preference, in that order."""
+    """Runtime state and legacy detector enablement, in that order."""
     return _call(INTERFACE, "GetGameDetection")
 
 
@@ -68,6 +68,7 @@ def set_detection(running):
 
 
 def set_login(enabled):
+    """Legacy v1 call. New helpers only support clearing old enablement."""
     return _call(INTERFACE, "SetStartAtLogin", "b", str(bool(enabled)).lower(), timeout=20)[0]
 
 

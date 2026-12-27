@@ -166,17 +166,6 @@ Kirigami.ScrollablePage {
             }
 
             Controls.Switch {
-                objectName: "startAtLoginSwitch"
-                Kirigami.FormData.label: "Detect games at login:"
-                checked: App.setup.startAtLogin
-                enabled: !App.setup.busy && App.setup.unitInstalled
-                // Separate from "running now" on purpose: turning this on does
-                // not start it, and starting it does not sign you up for every
-                // login afterwards. systemd keeps the two apart and so does this.
-                onToggled: App.setup.setStartAtLogin(checked)
-            }
-
-            Controls.Switch {
                 objectName: "startOnLaunchSwitch"
                 Kirigami.FormData.label: "Detect games at app launch:"
                 checked: App.setup.startOnLaunch
@@ -193,6 +182,14 @@ Kirigami.ScrollablePage {
                 text: "Releases and changelog"
                 icon.name: "internet-services"
                 onClicked: Qt.openUrlExternally("https://github.com/mkaliaha/openflydigi/releases")
+            }
+
+            Controls.Switch {
+                objectName: "startAtLoginSwitch"
+                text: "Start OpenFlydigi in the tray at login"
+                checked: App.setup.startAtLogin
+                enabled: App.setup.canManageLogin && !App.setup.busy
+                onToggled: App.setup.setStartAtLogin(checked)
             }
 
             Controls.Switch {

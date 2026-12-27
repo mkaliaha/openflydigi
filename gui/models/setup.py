@@ -14,8 +14,8 @@ authentication prompt is the worst possible moment to look broken. Each action
 runs on a short-lived thread, the way `FetchThread` handles the game-list
 download.
 
-Running now and starting at login are separate systemd states. Starting on
-app launch is a local desktop preference, like keeping the window in the tray.
+Game detection runs as a user service. Desktop autostart starts the GUI,
+which applies its own detection preference on every fresh launch.
 """
 
 from PySide6.QtCore import (Property, QAbstractListModel, QModelIndex, QObject,
@@ -30,22 +30,17 @@ QML_IMPORT_NAME = "OpenFlydigi"
 QML_IMPORT_MAJOR_VERSION = 1
 
 
-def start_detection():
-    if not host_client.set_detection(True):
-        raise RuntimeError("Game detection did not start.")
-
-
 # What each action does, off the UI thread. Kept as data so the worker has no
 # opinions of its own and the set of things a view may ask for is one list.
 ACTIONS = {
     "refresh": lambda: None,
     "installUnit": install.install_unit,
     "removeUnit": install.remove_unit,
-    "start": start_detection,
-    "launch": start_detection,
+    "start": install.start_detection,
+    "launch": install.apply_launch_preference,
     "stop": lambda: host_client.set_detection(False),
-    "enable": lambda: host_client.set_login(True),
-    "disable": lambda: host_client.set_login(False),
+    "enable": lambda: install.set_login(True),
+    "disable": lambda: install.set_login(False),
     "installDesktop": install.install_desktop,
     "removeDesktop": install.remove_desktop,
 }
@@ -71,14 +66,15 @@ class SetupWorker(QThread):
 
     done = Signal(str, object, str, str)   # action, checks, error, rules message
 
-    def __init__(self, action, parent=None):
+    def __init__(self, action, *args, parent=None):
         super().__init__(parent)
         self.action = action
+        self.args = args
 
     def run(self):
         error = message = ""
         try:
-            result = ACTIONS[self.action]()
+            result = ACTIONS[self.action](*self.args)
             if self.action in ("removeRules", "usePackagedRules"):
                 message = result
         except Exception as exc:                  # subprocess, permissions, OS
@@ -228,7 +224,8 @@ class SetupModel(QObject):
 
     @property
     def changingService(self):
-        return self.busy and self._thread.action in ("launch", "start", "stop", "installUnit", "removeUnit")
+        return self.busy and (self._thread.action in ("start", "stop", "installUnit", "removeUnit")
+                              or (self._thread.action == "launch" and self.startOnLaunch))
 
     @Property(bool, notify=changed)
     def loaded(self):
@@ -246,6 +243,10 @@ class SetupModel(QObject):
     @Property(bool, notify=changed)
     def startAtLogin(self):
         return self._checks.state("enabled") == readiness.OK
+
+    @Property(bool, notify=changed)
+    def canManageLogin(self):
+        return self._checks.has_fix("enabled", "enable")
 
     @Property(bool, constant=True)
     def packaged(self):
@@ -312,8 +313,7 @@ class SetupModel(QObject):
     # -- actions -----------------------------------------------------------
 
     def apply_launch_preference(self):
-        if self.startOnLaunch:
-            self._run("launch")
+        self._run("launch", self.startOnLaunch)
 
     @Slot()
     def refresh(self):
@@ -361,7 +361,7 @@ class SetupModel(QObject):
     def removeDesktop(self):
         self._run("removeDesktop")
 
-    def _run(self, action):
+    def _run(self, action, *args):
         if self._thread is not None:
             return
         # Join the previous one before letting go of it. It has emitted `done`
@@ -377,7 +377,7 @@ class SetupModel(QObject):
         # reference but the parent kept the object, so one dead QThread stayed
         # on the model per reading -- and the page takes a reading every time it
         # is opened and again on every "Check again".
-        self._thread = SetupWorker(action)
+        self._thread = SetupWorker(action, *args)
         self._thread.done.connect(self._finished)
         self._thread.start()
         self.busyChanged.emit()

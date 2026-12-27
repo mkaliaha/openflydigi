@@ -91,7 +91,6 @@ class Helper:
     error: str | None = None
     detection_error: str | None = None
     running: bool | None = None
-    enabled: bool | None = None
 
     @property
     def missing(self) -> bool:
@@ -107,6 +106,17 @@ class Desktop:
 
 
 @dataclass(frozen=True)
+class Autostart:
+    # A missing entry or an explicit desktop opt-out has no active launcher.
+    launcher: Desktop | None = None
+    managed: bool = True
+
+    @property
+    def current(self) -> bool:
+        return self.launcher is not None and self.launcher.current
+
+
+@dataclass(frozen=True)
 class Snapshot:
     packaged: bool
     rules: Rules
@@ -116,6 +126,7 @@ class Snapshot:
     events: tuple[tuple[str, bool], ...]
     helper: Helper
     desktop: Desktop
+    autostart: Autostart = Autostart()
 
 
 def _access(key: str, label: str, access: Access) -> Check:
@@ -217,6 +228,11 @@ def _unit(helper: Helper, packaged: bool) -> Check:
     return Check("unit", "Host helper", OK, f"API {helper.version}. {helper.owner}", fix)
 
 
+def _stale_target(entry: Desktop) -> str:
+    return (f"points at the '{entry.stale_box}' container, which is not there any more"
+            if entry.stale_box else "points somewhere else")
+
+
 def _desktop(entry: Desktop, packaged: bool) -> Check:
     if entry.current:
         return Check("desktop", "Menu entry", OK, entry.path)
@@ -225,10 +241,21 @@ def _desktop(entry: Desktop, packaged: bool) -> Check:
     if not entry.exists:
         return Check("desktop", "Menu entry", SKIP, "not installed — start it from a terminal instead",
                      "install-desktop")
-    detail = (f"points at the '{entry.stale_box}' container, which is not there any more"
-              if entry.stale_box else "points somewhere else")
-    return Check("desktop", "Menu entry", FAIL, detail + " — reinstall it from where the app runs",
+    return Check("desktop", "Menu entry", FAIL, _stale_target(entry) + " — reinstall it from where the app runs",
                  "install-desktop")
+
+
+def autostart_check(entry: Autostart) -> Check:
+    label = "OpenFlydigi at login"
+    fix = "enable" if entry.managed else None
+    if entry.launcher is not None and not entry.current:
+        repair = ("enable it again from this installation" if entry.managed
+                  else "check your desktop’s Autostart settings")
+        return Check("enabled", label, FAIL, _stale_target(entry.launcher) + " — " + repair, fix)
+    detail = "start in tray" if entry.current else "off"
+    if not entry.managed:
+        detail += " — managed in your desktop’s Autostart settings"
+    return Check("enabled", label, OK if entry.current else SKIP, detail, fix)
 
 
 def checks(snapshot: Snapshot) -> list[Check]:
@@ -243,13 +270,11 @@ def checks(snapshot: Snapshot) -> list[Check]:
     if helper.detection_error is not None:
         out.append(Check("detection", "Game detection", FAIL, helper.detection_error))
     out.append(_desktop(snapshot.desktop, snapshot.packaged))
-    for key, label, state, on, off, action in (
-        ("enabled", "Game detection at login", helper.enabled, "enabled", "off", "enable"),
-        ("running", "Game detection now", helper.running, "active", "stopped", "start"),
-    ):
-        if state is None:
-            out.append(Check(key, label, SKIP if helper.missing else UNKNOWN,
-                             "Helper required" if helper.missing else "Status unavailable"))
-        else:
-            out.append(Check(key, label, OK if state else SKIP, on if state else off, action))
+    out.append(autostart_check(snapshot.autostart))
+    if helper.running is None:
+        out.append(Check("running", "Game detection now", SKIP if helper.missing else UNKNOWN,
+                         "Helper required" if helper.missing else "Status unavailable"))
+    else:
+        out.append(Check("running", "Game detection now", OK if helper.running else SKIP,
+                         "active" if helper.running else "stopped", "start"))
     return out

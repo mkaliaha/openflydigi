@@ -26,8 +26,9 @@ class DesktopLaunch(unittest.TestCase):
         self.addCleanup(environment.stop)
         os.environ.pop("XDG_ACTIVATION_TOKEN", None)
 
-    def launch(self, token=""):
-        subprocess.run([sys.executable, "-m", "gui"], cwd=Path(__file__).resolve().parents[1],
+    def launch(self, token="", *, login=False):
+        args = ["--login-tray"] if login else []
+        subprocess.run([sys.executable, "-m", "gui", *args], cwd=Path(__file__).resolve().parents[1],
                        env=dict(os.environ, XDG_ACTIVATION_TOKEN=token), check=True, timeout=10)
 
     def test_relaunch_activates_the_same_window(self):
@@ -66,6 +67,8 @@ class DesktopLaunch(unittest.TestCase):
                     root.showNormal()
                     tray.app.setup.keepInTray = True
                     root.close()
+                    self.launch(login=True)
+                    pump(qt, 2)
                     self.assertFalse(root.isVisible())
                     tokens = []
                     root.visibleChanged.connect(

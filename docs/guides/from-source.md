@@ -198,10 +198,11 @@ git pull --ff-only
 ~~~
 
 To remove a source setup, open **Setup** in the app you ran from that checkout.
-If you added a launcher, choose **Desktop → Menu entry → Remove**. If you
-installed the source helper, choose **Host helper → Remove helper**. This also
-stops game detection and disables it at login. If the GUI is unavailable, the
-corresponding CLI commands are `tools/apex5-setup remove-desktop` and
+Turn off **Desktop → Start OpenFlydigi in the tray at login**. If you added
+a launcher, choose **Desktop → Menu entry → Remove**. If you installed the
+source helper, choose **Host helper → Remove helper** to stop detection and
+remove the service. If the GUI is unavailable, the corresponding CLI commands
+are `tools/apex5-setup disable`, `tools/apex5-setup remove-desktop` and
 `tools/apex5-setup remove-unit`. If no one else needs the [local device rules](setup.md#removing-local-device-rules),
 choose **Device access → Remove local rules…** or run `tools/apex5-setup remove-rules`.
 Close the app before deleting the checkout.

@@ -31,7 +31,7 @@ def game_detection(*, stop):
             raise
         # A checkout can have standalone relays and no detector installed.
         # An older detector may still be running without a D-Bus helper.
-        running = services.detector_state("is-active")
+        running = services.detector_active()
         if stop and running:
             raise
         return running
@@ -83,7 +83,7 @@ class DesktopTray(QObject):
     _finished = Signal(str, str)
     _sessions = Signal(object, str, object)
 
-    def __init__(self, app, window):
+    def __init__(self, app, window, *, login_tray=False):
         super().__init__(window)
         self.app = app
         self.window = window
@@ -125,11 +125,18 @@ class DesktopTray(QObject):
         app.setup.keepInTrayChanged.connect(self._apply_preference)
         app.setup.busyChanged.connect(self._setup_busy_changed)
         window.installEventFilter(self)
-        self._apply_preference()
+        # Autostart needs an icon even if the user normally quits on close.
+        # The panel may still be starting. Qt registers the icon when it appears.
+        self._login_wait = QTimer(self)
+        self._login_wait.setSingleShot(True)
+        self._login_wait.timeout.connect(self.refresh)
+        if login_tray:
+            self._login_wait.start(30_000)
+        self._apply_preference(login_tray)
 
-    def _apply_preference(self):
-        self.icon.setVisible(self.app.setup.keepInTray)
-        if self.app.setup.keepInTray:
+    def _apply_preference(self, login_tray=False):
+        self.icon.setVisible(login_tray or self.app.setup.keepInTray)
+        if self.icon.isVisible():
             self._watch.start()
             self.refresh()
         else:
@@ -156,12 +163,13 @@ class DesktopTray(QObject):
         return False
 
     def refresh(self):
-        if not self.app.setup.keepInTray:
+        if not self.icon.isVisible():
             return
         if not self.icon.isSystemTrayAvailable():
-            if not self.window.isVisible():
+            if not self.window.isVisible() and not self._login_wait.isActive():
                 self.show_window()
             return
+        self._login_wait.stop()
         if self._refreshing or self._busy or self._quitting or self.app.setup.changingService:
             return
         self._refreshing = True
@@ -187,10 +195,13 @@ class DesktopTray(QObject):
             self.show_window()
 
     def show_window(self):
+        self._login_wait.stop()
         if self.window.windowState() == Qt.WindowState.WindowMinimized:
             self.window.setWindowStates(self._restore_state)
         # QWindow.show() can reset a maximized window to its normal size.
         self.window.setVisible(True)
+        if not self.app.setup.keepInTray:
+            self._apply_preference()
         self.window.raise_()
         self.window.requestActivate()
 
@@ -216,7 +227,7 @@ class DesktopTray(QObject):
     @Slot(object, str, object)
     def _update_sessions(self, sessions, error, running):
         self._refreshing = False
-        if not self.app.setup.keepInTray:
+        if not self.icon.isVisible():
             return
         if not self._busy:
             self._show_detection(running)
@@ -306,6 +317,7 @@ class DesktopTray(QObject):
                 self.icon.showMessage("OpenFlydigi", message)
 
     def shutdown(self):
+        self._login_wait.stop()
         self._watch.stop()
         self.icon.hide()
         self._pool.waitForDone()

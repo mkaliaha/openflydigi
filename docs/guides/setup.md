@@ -96,7 +96,8 @@ Launch **OpenFlydigi** from the menu or run `openflydigi`. Reconnect devices
 after installation to apply the udev rules. The package supplies the host helper
 on demand and includes the xHaptics renderer with voice filtering. To enable
 game detection now, turn on **Game detection** under **Setup → Host helper**.
-Use **Detect games at login** or **Detect games at app launch** to start it automatically.
+Turn on **Detect games at app launch** for automatic detection. To launch the
+app when you sign in, enable **Desktop → Start OpenFlydigi in the tray at login**.
 For Apex 6, fetch the shared presets in **xHaptics → Downloads**.
 
 For the CLI examples in these guides, omit `tools/` from installed commands.
@@ -105,11 +106,11 @@ for `bin/xhaptics-render`. The package stores optional mod archives in
 `$XDG_DATA_HOME/openflydigi/mods` (normally `~/.local/share/openflydigi/mods`).
 
 **Moving from a checkout or AppImage.** Stop any active relay. In the old app’s **Setup**
-page, remove any helper or launcher you installed using **Host helper → Remove
-helper** and **Desktop → Menu entry → Remove**. Close the app, then install
-the package. Per-user files take precedence over packaged files. Removing the
-per-user helper also turns off game detection at login.
-Re-enable it in Setup if desired. In the packaged app, open **Setup** and
+page, turn off **Start OpenFlydigi in the tray at login** and remove any helper
+or launcher you installed using **Host helper → Remove helper** and
+**Desktop → Menu entry → Remove**. Close the app, then install the package.
+Per-user files take precedence over packaged files. In the packaged app,
+open **Setup**, re-enable desktop autostart if desired and
 check for [local device rules](#updating-local-device-rules) that override the package.
 
 **Updates.** Open **Setup → Desktop → Releases and changelog** to see published releases.
@@ -413,11 +414,22 @@ For automatic game detection, open **Setup → Host helper**.
   **Reinstall** after a renderer, local speech library or daemon change. The
   checkout CLI equivalent is `tools/apex5-setup install-unit`.
 
-**Detect games at login** starts detection when you sign in, even if you
-never open OpenFlydigi. **Detect games at app launch** starts it each time
-you launch OpenFlydigi. This option is off by default. You can enable either
-or both without changing whether detection is running now.
+**Detect games at app launch** starts the detector each time OpenFlydigi
+launches, including a launch from desktop Autostart. It defaults to off.
+Changing it leaves the current session alone.
 [Game detection and per-game settings](gaming.md#optional-game-detection)
+
+**Setup → Desktop → Start OpenFlydigi in the tray at login** adds OpenFlydigi
+to your desktop's Autostart settings. It works without the host helper.
+Enable both switches to start game detection and show the tray icon at login.
+If the desktop has no tray after 30 seconds, the app opens its window.
+After opening the window, **Keep OpenFlydigi in the system tray** controls
+whether the icon stays and closing the window hides the app.
+
+On the first launch after upgrading, OpenFlydigi moves the old **Detect
+games at login** registration to desktop Autostart. Your **Detect games at
+app launch** preference stays unchanged. If it was off, turn it on to
+continue automatic detection at login.
 
 To check audio capture, run the [installed renderer](#apex-6-xhaptics)
 with `-list` while game audio is playing.
@@ -430,8 +442,12 @@ can list and stop relays using local session records. This fallback needs
 The GUI and CLI share one helper per user. D-Bus activates
 `openflydigi-host.service` on demand. The helper exits ten seconds after its
 last request finishes. The separate `flydigid.service` watches
-for games. `start` and `stop` control detection for this session. `enable` and
-`disable` set the login preference. Reinstalling preserves that preference.
+for games. `start` and `stop` control detection for this session. Run
+`tools/apex5-setup enable` or `tools/apex5-setup disable` in the environment
+where you run the GUI to add or remove the desktop Autostart entry.
+After moving an AppImage or checkout, Setup flags the old login entry.
+Turn the switch on again or run `enable` from the new location to update it.
+If the desktop manages the entry, change it in the desktop’s Autostart settings.
 
 ```bash
 tools/apex5-setup stop

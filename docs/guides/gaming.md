@@ -22,13 +22,15 @@ With a source checkout, [build the renderer](setup.md#build-the-renderer-from-a-
 for Apex 6 Auto before choosing **Install**.
 
 Turn on **Game detection** to start watching for games now. Turn it off to
-stop. **Detect games at login** starts detection when you sign in.
-**Detect games at app launch** starts it when you launch OpenFlydigi, including
-after **Stop everything and quit**. You can set these preferences independently.
+stop. **Detect games at app launch** starts detection when you launch
+OpenFlydigi, including after **Stop everything and quit**. To launch the app
+when you sign in, turn on **Desktop → Start OpenFlydigi in the tray at login**.
+Enable both options for automatic detection at login.
 
 From the source CLI, `tools/apex5-setup install-unit` installs the helper.
 Use `tools/apex5-setup start` or `tools/apex5-setup stop` for the current
-session and `tools/apex5-setup enable` or `tools/apex5-setup disable` for login.
+session and `tools/apex5-setup enable` or `tools/apex5-setup disable` for
+desktop autostart.
 
 ## Fetch game data
 

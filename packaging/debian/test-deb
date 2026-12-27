@@ -21,7 +21,7 @@ export DEBIAN_FRONTEND=noninteractive
 cd /tmp
 apt-get update -qq
 apt-get install -y --no-install-recommends /packages/first.deb
-apt-get install -y --no-install-recommends dbus-daemon
+apt-get install -y --no-install-recommends dbus-daemon libglib2.0-bin
 useradd -m tester
 runuser -u tester -- bash -c 'mkdir -p ~/.config/openflydigi; touch ~/.config/openflydigi/keep'
 if [[ -f /packages/upgrade.deb ]]; then
@@ -33,7 +33,7 @@ if [[ -f /packages/upgrade.deb ]]; then
 fi
 dpkg --verify openflydigi | tee /tmp/verify-openflydigi
 test ! -s /tmp/verify-openflydigi
-test "$(systemctl --global is-enabled flydigid.service)" = disabled
+test "$(systemctl --global is-enabled flydigid.service)" = static
 runuser -u tester -- dbus-run-session -- bash < /packages/test-installed
 extras=$(dpkg-query -W -f='${Recommends}, ${Suggests}' openflydigi)
 apt-get satisfy -y --no-install-recommends "$extras"

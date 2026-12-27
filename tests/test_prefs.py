@@ -405,8 +405,8 @@ def main():
                          os.path.exists(environment.host_path(interpreter)),
                          interpreter))
     results.append(check("unit points at flydigid", "tools/flydigid" in unit))
-    results.append(check("unit starts at login when enabled",
-                         "WantedBy=default.target" in unit))
+    results.append(check("only the desktop has a login setting",
+                         "[Install]" not in unit))
 
     # The launcher is written into the shared home but run by the host's menu,
     # so from inside a container it has to re-enter that container by name.

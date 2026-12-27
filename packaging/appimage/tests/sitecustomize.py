@@ -18,12 +18,29 @@ def watch_window():
 
     def check():
         try:
-            from gui.main import QML_DIR, app_singleton
+            from gui.main import DesktopTray, QML_DIR, app_singleton
 
             appdir = Path(os.environ["APPDIR"])
             assert appdir.is_mount()
-            window = next(w for w in QApplication.topLevelWindows() if w.isVisible() and qmlEngine(w))
+            window = next(w for w in QApplication.topLevelWindows() if w.objectName() == "mainWindow")
             engine = qmlEngine(window)
+            result = Path(os.environ["APPIMAGE_TEST_RESULT"])
+            setup = app_singleton(engine).setup
+            if setup.busy:
+                QTimer.singleShot(100, check)
+                return
+            if "APPIMAGE_TEST_LOGIN" in os.environ:
+                assert not window.isVisible() and window.findChild(DesktopTray).icon.isVisible()
+                from flydigi import host_client
+                expected = os.environ["APPIMAGE_TEST_LOGIN"] == "on"
+                assert setup.startOnLaunch == expected
+                assert host_client.detection() == [expected, False]
+                # Exercise the other preference on the next fresh launch.
+                setup.startOnLaunch = not expected
+                result.write_text("mounted tray login passed\n")
+                QApplication.quit()
+                return
+            assert window.isVisible()
             pages = sorted((Path(QML_DIR) / "pages").glob("*.qml"))
             assert pages and QFontDatabase.families() and QIcon.hasThemeIcon("list-add")
             for icon in ("security-high", "input-gaming", "dialog-warning"):
@@ -33,7 +50,6 @@ def watch_window():
                 if not component.isReady():
                     raise RuntimeError(component.errorString())
 
-            result = Path(os.environ["APPIMAGE_TEST_RESULT"])
             if "APPIMAGE_TEST_SETUP" not in os.environ:
                 from flydigi import dsmode
                 # Exercise the desktop's actual subprocess path while its mount is live.
@@ -43,7 +59,6 @@ def watch_window():
                 result.write_text("mounted desktop passed\n")
                 QApplication.quit()
                 return
-            setup = app_singleton(engine).setup
             actions = iter([setup.installDesktop, setup.installRules, setup.installUnit])
 
             def advance():

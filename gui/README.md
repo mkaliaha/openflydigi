@@ -46,8 +46,13 @@ The application, organisation and desktop file IDs are `openflydigi`.
 The display name is OpenFlydigi and the theme icon is `input-gaming`.
 Installation removes `flydigi-apex5.desktop` to avoid duplicate launchers.
 
+Desktop autostart uses `$XDG_CONFIG_HOME/autostart/openflydigi-tray.desktop`
+and passes `--login-tray` to the GUI. The window starts hidden even when
+**Keep OpenFlydigi in the system tray** is off. Opening the window restores
+the usual close behavior. A duplicate login launch leaves the window alone.
+
 The first launch listens on a private Unix socket in the user's runtime
-directory. Later launches on the same display restore and focus the existing
+directory. Later manual launches on the same display restore and focus the existing
 window, even if the tray is disabled. Only the first launch loads
 QML, starts the device worker and applies the game detection preference.
 Different `FLYDIGI_MOCK_BUS` values keep test desktops separate.

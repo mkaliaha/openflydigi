@@ -58,8 +58,8 @@ def command(argv, context):
             ("remove-unit", remove_unit, "stop, disable and delete the unit"),
             ("install-desktop", install_desktop, "add the app to the application menu"),
             ("remove-desktop", remove_desktop, "remove it from the application menu"),
-            ("enable", set_enabled, "start the daemon at login"),
-            ("disable", set_enabled, "stop starting the daemon at login"),
+            ("enable", set_enabled, "start OpenFlydigi in the tray at login"),
+            ("disable", set_enabled, "remove OpenFlydigi from desktop autostart"),
             ("start", set_running, "start game detection now"),
             ("stop", set_running, "stop game detection and keep the host helper available"),
             ("install-rules", change_rules, "copy the udev rules into /etc (needs root)"),
@@ -124,8 +124,8 @@ def remove_desktop(args):
 
 
 def set_enabled(args):
-    state = host_client.set_login(args.cmd == "enable")
-    print("start at login: " + ("on" if state else "off"))
+    state = install.set_login(args.cmd == "enable")
+    print("start OpenFlydigi at login: " + ("on" if state else "off"))
     return 0 if state == (args.cmd == "enable") else 1
 
 

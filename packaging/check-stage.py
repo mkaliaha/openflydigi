@@ -100,6 +100,9 @@ Path("dirname").symlink_to(shutil.which("dirname"))
 os.environ["PATH"] = os.pathsep.join((str(Path.cwd()), str(commands)))
 
 assert run(image, "--help").splitlines()[1:] == list(inventory.INSTALLED)
+(tree / "desktop.py").write_text("import sys\nprint(sys.argv[1:])\n")
+assert run(image).strip() == "[]"
+assert run(image, "--login-tray").strip() == "['--login-tray']"
 assert "StagePad" in run(image, "flydigi-devices", "list")
 assert "usage:" in run(image, "openflydigi-fetch-configs", "--help").lower()
 requests = []
