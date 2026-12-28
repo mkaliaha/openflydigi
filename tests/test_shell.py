@@ -846,6 +846,45 @@ def test_the_sidebar_follows_the_selected_device(qt_app):
     app_object.shutdown()
 
 
+def test_offline_profile_does_not_disable_devices_or_dock(qt_app):
+    with isolated_pad_bus("k6", dict(kind="dock", type=0)):
+        app, engine, window = load_shell(qt_app)
+        try:
+            window.show()
+            window.requestActivate()
+            pump(qt_app, 25)
+            controller = app.profile.gpa6Controller
+            check("Apex and dock both available before unplug",
+                  controller.loaded and app.dock.present and not app.devices.currentIsDock)
+            # A verification and the incoming snapshot can both retire
+            # gestures before the next editor state notification.
+            controller.profileReplacing.emit()
+            controller.profileReplacing.emit()
+            controller.stateChanged.emit()
+            mock.entry_for("mock:pad0")["present"] = False
+            app.devices.refresh()
+            pump(qt_app, 20)
+            window.openSection(ALL_SECTIONS.index("Devices"))
+            pump(qt_app, 20)
+            page = window.property("openPage")
+            cards = page.findChild(QObject, "deviceCards")
+            dock, = [item for item in cards.childItems() if item.property("kind") == "dock"]
+            button = dock.findChild(QObject, "selectDevice")
+            check("Devices remains interactive with the selected Apex offline",
+                  app.devices.padCount == 0 and page.isEnabled() and button.isEnabled() and button.isVisible())
+            QTest.mouseClick(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, scene_point(button))
+            pump(qt_app, 20)
+            check("the remaining dock opens with an interactive page",
+                  app.devices.currentIsDock and window.property("openPageTitle") == "Dock"
+                  and window.property("openPage").isEnabled())
+            window.openSection(ALL_SECTIONS.index("Devices"))
+            pump(qt_app, 15)
+            check("Devices remains interactive with the dock selected",
+                  window.property("openPage").isEnabled() and app.devices.currentIsDock)
+        finally:
+            app.shutdown()
+
+
 def test_dock_reload_follows_worker_order(qt_app):
     from io import StringIO
     from flydigi.cli import charger
@@ -4072,6 +4111,7 @@ def main():
                      test_profile_library_without_a_selected_pad,
                      test_profile_library_follows_the_selected_controller,
                      test_the_sidebar_follows_the_selected_device,
+                     test_offline_profile_does_not_disable_devices_or_dock,
                      test_dock_reload_follows_worker_order,
                      test_background_removal_defers_the_replacement_dock_read,
                      test_dock_swatch_closes_when_discovery_replaces_the_dock,

@@ -84,24 +84,7 @@ Kirigami.ApplicationWindow {
     // file and draft, even while a previous dialog is still closing.
     Connections {
         target: App.profile
-        property bool replacing: false
         function onFilesChanged() { macroImport.sync() }
-        function onProfileReplacing() {
-            // A gesture or unfinished number must stay on the old slot.
-            const field = root.activeFocusItem?.parent as EditorSpinBox
-            field?.cancelEdit()
-            if (root.activeFocusItem)
-                root.activeFocusItem.focus = false
-            replacing = root.pageStack.enabled
-            if (replacing)
-                root.pageStack.enabled = false
-        }
-        function onCfgIdChanged() {
-            if (replacing) {
-                replacing = false
-                root.pageStack.enabled = true
-            }
-        }
     }
 
     Kirigami.PromptDialog {
