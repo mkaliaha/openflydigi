@@ -3146,6 +3146,39 @@ def test_apex6_uncertain_save_disables_both_editors(qt_app):
         app.shutdown()
 
 
+def test_offline_controller_keeps_its_model_specific_page(qt_app):
+    for code in ("k5", "k6", dict(kind="pad", code="f5", dialect="gpa6")):
+        with isolated_pad_bus(code, dict(kind="dock", type=0)):
+            app, engine, window = load_shell(qt_app)
+            try:
+                window.show()
+                window.requestActivate()
+                pump(qt_app, 25)
+                window.openSection(ALL_SECTIONS.index("Triggers"))
+                pump(qt_app, 12)
+                page = window.property("openPage")
+                owner = app.navigation.currentGpa6
+                routes = window.property("drawerSections").toVariant()
+                mock.entry_for("mock:pad0")["present"] = False
+                app.devices.refresh()
+                pump(qt_app, 20)
+                check(f"{code} keeps Triggers visible and read-only when only the dock remains",
+                      app.devices.currentIndex == -1 and window.property("openPage") == page
+                      and window.property("openPageTitle") == "Triggers" and app.dock.present
+                      and routes == window.property("drawerSections").toVariant()
+                      and not app.devices.selected_target() and not app.devices.capabilities
+                      and (not page.findChild(QObject, "leftTrigger").isEnabled() if code == "k5"
+                           else owner is not None and owner is app.navigation.currentGpa6 and not owner.editable))
+                mock.entry_for("mock:pad0")["present"] = True
+                QMetaObject.invokeMethod(window.findChild(QObject, "reloadButton"), "click")
+                pump(qt_app, 25)
+                check(f"{code} reconnects without leaving Triggers",
+                      app.devices.currentIndex == 0 and window.property("openPage") == page
+                      and (page.findChild(QObject, "leftTrigger").isEnabled() if code == "k5" else owner.editable))
+            finally:
+                app.shutdown()
+
+
 def test_controller_switch_blocks_old_editors(qt_app):
     for code, section, control in (("k6", "Buttons", "gpa6AddAction"), ("k5", "Controller", "profileName")):
         with isolated_pad_bus(code, code):
@@ -4237,6 +4270,7 @@ def main():
                      test_apex6_library_playback_preview,
                      test_apex6_uncertain_save_disables_both_editors,
                      test_controller_switch_blocks_old_editors,
+                     test_offline_controller_keeps_its_model_specific_page,
                      test_apex6_controller_selection_guards_drafts,
                      test_vader5_controller_selection_guards_drafts,
                      test_vader5_node_change_checks_the_active_slot_without_an_offline_scan,

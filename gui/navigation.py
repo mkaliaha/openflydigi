@@ -31,6 +31,7 @@ class Navigation(QObject):
         self._select_device = select_device
         self._number = 0
         self._review = self._quit = None
+        self._pad_pages: tuple[str, Selection] | None = None
         self._selection = self._selected()
         self._window_active = False
         for owner in controllers:
@@ -57,10 +58,18 @@ class Navigation(QObject):
 
     def _selected(self):
         devices = self.app.devices
+        # A missing row has no live capabilities. Preserve the routes of
+        # the same pad for viewing, never its eligibility for device jobs.
+        if (not devices.currentIsDock and devices.currentIndex < 0 and self._pad_pages
+                and devices.pad == self._pad_pages[0]):
+            return self._pad_pages[1]
         owner = self.currentGpa6
         features = controller_features(owner.driver if owner else Driver.LEGACY, devices.capabilities,
                                        panel=self.app.screen.reportedPanel, playing=self.app.xhaptics.running)
-        return Selection(devices.currentKind, features)
+        selected = Selection(devices.currentKind, features)
+        if not devices.currentIsDock and devices.currentIndex >= 0 and devices.pad:
+            self._pad_pages = (devices.pad, selected)
+        return selected
 
     def _refresh(self):
         selected = self._selected()
