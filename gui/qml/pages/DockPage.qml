@@ -47,7 +47,7 @@ Kirigami.ScrollablePage {
     // frame and remembers it, so a second time round the loop costs nothing.
     Timer {
         objectName: "dockPreviewTimer"
-        running: App.dock.isPicture && App.dock.animated && page.visible
+        running: App.dock.present && App.dock.isPicture && App.dock.animated && page.visible
         // Floored, because the spin box goes below what a QML timer honours.
         interval: Math.max(20, App.dock.intervalMs)
         repeat: true
@@ -60,7 +60,7 @@ Kirigami.ScrollablePage {
         currentLabel: "This dock"
         editions: App.dock.stockEditions
         onAboutToShow: App.dock.refreshStockCache()
-        onPicked: (sku, allowDownload) => App.dock.pickStock(sku, allowDownload)
+        onPicked: (sku, allowDownload) => { if (App.dock.present) App.dock.pickStock(sku, allowDownload) }
     }
 
     Dialogs.FileDialog {
@@ -70,7 +70,7 @@ Kirigami.ScrollablePage {
         nameFilters: ["Images and animations (*.png *.jpg *.jpeg *.gif *.bmp *.webp *.dat)",
                       "Flydigi CD2 stock animations (*.dat)",
                       "All files (*)"]
-        onAccepted: App.dock.openImage(selectedFile)
+        onAccepted: if (App.dock.present) App.dock.openImage(selectedFile)
     }
 
     ColumnLayout {
@@ -81,7 +81,7 @@ Kirigami.ScrollablePage {
             objectName: "noDock"
             Layout.fillWidth: true
             Layout.topMargin: Kirigami.Units.gridUnit * 3
-            visible: App.devices.dockCount === 0
+            visible: !App.dock.loaded && App.devices.dockCount === 0
             icon.name: "battery-full-charging"
             text: "No charging dock"
             explanation: "A CD2 has to be plugged into the computer, not only "
@@ -92,28 +92,35 @@ Kirigami.ScrollablePage {
             objectName: "dockNotSelected"
             Layout.fillWidth: true
             Layout.topMargin: Kirigami.Units.gridUnit * 3
-            visible: App.devices.dockCount > 0 && !App.dock.present
+            visible: App.devices.dockCount > 0 && !App.dock.loaded
             icon.name: "battery-full-charging"
-            text: "Reading the dock…"
+            text: App.devices.currentIndex < 0 ? "Selected dock offline" : "Reading the dock…"
             explanation: App.dock.error !== "" ? App.dock.error : ""
         }
 
         Kirigami.InlineMessage {
             Layout.fillWidth: true
-            visible: App.dock.present && App.dock.error !== ""
+            visible: App.dock.loaded && !App.dock.present
+            type: Kirigami.MessageType.Information
+            text: "Dock offline. Reconnect it to edit these settings."
+        }
+
+        Kirigami.InlineMessage {
+            Layout.fillWidth: true
+            visible: App.dock.loaded && App.dock.error !== ""
             type: Kirigami.MessageType.Error
             text: App.dock.error
         }
 
         FormCard.FormHeader {
             Layout.fillWidth: true
-            visible: App.dock.present
+            visible: App.dock.loaded
             title: "Device"
         }
 
         FormCard.FormCard {
             Layout.fillWidth: true
-            visible: App.dock.present
+            visible: App.dock.loaded
 
             FormCard.FormTextDelegate {
                 objectName: "dockModel"
@@ -124,7 +131,8 @@ Kirigami.ScrollablePage {
                         bits.push("named “" + App.dock.nickname + "”");
                     if (App.dock.firmware !== "")
                         bits.push("firmware " + App.dock.firmware);
-                    bits.push(App.dock.dockedState);
+                    if (App.dock.present)
+                        bits.push(App.dock.dockedState);
                     return bits.join(" · ");
                 }
             }
@@ -142,7 +150,7 @@ Kirigami.ScrollablePage {
 
         FormCard.FormHeader {
             Layout.fillWidth: true
-            visible: App.dock.present
+            visible: App.dock.loaded
             title: "Switches"
         }
 
@@ -157,7 +165,7 @@ Kirigami.ScrollablePage {
             Layout.fillWidth: true
             Layout.leftMargin: Kirigami.Units.largeSpacing
             Layout.rightMargin: Kirigami.Units.largeSpacing
-            visible: App.dock.present
+            visible: App.dock.loaded
             wrapMode: Text.WordWrap
             font: Kirigami.Theme.smallFont
             color: Kirigami.Theme.disabledTextColor
@@ -189,7 +197,7 @@ Kirigami.ScrollablePage {
 
         FormCard.FormCard {
             Layout.fillWidth: true
-            visible: App.dock.present
+            visible: App.dock.loaded
 
             ModelSwitch {
                 objectName: "dockSleepWhenCharging"
@@ -238,13 +246,13 @@ Kirigami.ScrollablePage {
 
         FormCard.FormHeader {
             Layout.fillWidth: true
-            visible: App.dock.present
+            visible: App.dock.loaded
             title: "Lighting"
         }
 
         FormCard.FormCard {
             Layout.fillWidth: true
-            visible: App.dock.present
+            visible: App.dock.loaded
 
             FormComboBox {
                 objectName: "dockModeBox"
@@ -451,13 +459,13 @@ Kirigami.ScrollablePage {
 
         FormCard.FormHeader {
             Layout.fillWidth: true
-            visible: App.dock.present && App.dock.isPicture
+            visible: App.dock.loaded && App.dock.isPicture
             title: App.dock.hasStock ? "Stock animation" : "Picture"
         }
 
         FormCard.FormCard {
             Layout.fillWidth: true
-            visible: App.dock.present && App.dock.isPicture
+            visible: App.dock.loaded && App.dock.isPicture
 
             FormCard.FormTextDelegate {
                 objectName: "dockStockReview"
@@ -824,7 +832,7 @@ Kirigami.ScrollablePage {
         objectName: "dockColourDialog"
         title: "Dock lighting colour"
         onAccepted: {
-            if (page.editingColour >= 0)
+            if (App.dock.present && page.editingColour >= 0)
                 App.dock.setColour(page.editingColour, selectedColor);
             page.editingColour = -1;
         }

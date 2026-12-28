@@ -5,11 +5,10 @@
 from __future__ import annotations
 
 import errno
-from pathlib import Path
 import re
 from threading import Event
 
-from flydigi import blobs, device, identity
+from flydigi import blobs, device, identity, registry
 from flydigi.application import legacy_profiles as profiles
 from flydigi.domain.devices import Driver, OperationCancelled
 from flydigi.drivers.legacy_sessions import LegacyProfiles
@@ -89,22 +88,21 @@ class DeviceExecutor:
                 pass
             self._ctrl = None
 
-    def _pad_gone(self, exc):
+    def node_gone(self, exc, kind, selector):
         if missing_hid_node(exc):
             return True
-        # A retry may see no candidate at all. Never assume that an
-        # ambiguous selection or a non-responsive receiver means unplug.
-        if self._selected_target and (isinstance(exc, device.DeviceNotFound)
-                                      or isinstance(exc, OSError) and exc.errno == errno.EIO):
-            path = self._selected_target.observation.path
-            if re.fullmatch(r"/dev/hidraw[0-9]+", path):
-                try:
-                    Path(path).stat()
-                except FileNotFoundError:
-                    return True
-                except OSError:
-                    pass
-        return False
+        # DeviceNotFound also covers mismatched identities. Require evidence
+        # that this device's own previously identified node disappeared.
+        if not (isinstance(exc, device.DeviceNotFound) or isinstance(exc, OSError) and exc.errno == errno.EIO):
+            return False
+        paths = [entry["path"] for entry in self.nodes.entries
+                 if entry["kind"] == kind and registry.key(entry) == selector]
+        if len(paths) != 1:
+            return False
+        try:
+            return paths[0] not in registry.nodes(kind)
+        except OSError:
+            return False
 
     def _attempt(self, work, what, *, retry=False, poll=False):
         """Reconnect once for reads. Avoid replaying a partially completed write."""
@@ -129,7 +127,7 @@ class DeviceExecutor:
             except (OSError, device.DeviceNotFound, device.DeviceBusy,
                     blobs.ProtocolError) as exc:
                 self._drop()
-                if poll and self._pad_gone(exc):
+                if poll and self.node_gone(exc, registry.KIND_PAD, self._selector):
                     self.publish(reports.PadUnavailable())
                     return None
                 if not retry or attempt == 2 or self.stopping.is_set():
@@ -207,7 +205,7 @@ class DeviceExecutor:
             raise
         except Exception as exc:
             self.gpa6_failure(exc, probe=task.probe)
-            if not (task.poll and self._pad_gone(exc)):
+            if not (task.poll and self.node_gone(exc, registry.KIND_PAD, self._selector)):
                 self.publish(reports.Failed(f"{task.label}: {exc}"))
             task.reject(self.publish)
         return True

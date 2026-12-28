@@ -199,6 +199,7 @@ class DockModel(QObject):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.session = DockSession(DockSelection(""), INITIAL_LIGHTS)
+        self._retained: DockTarget | None = None
         self._present = False
         self._info = {}
         self._uid = ""
@@ -308,31 +309,40 @@ class DockModel(QObject):
     # -- which dock --------------------------------------------------------
 
     @Slot(str)
-    def setSelector(self, selector):
-        """Point this model at a dock and read it. A no-op for the same one.
-
-        Re-reading on every selection change rather than caching per dock: two
-        docks are two devices with their own state, and showing the last one's
-        lighting under the new one's name for a second is the kind of wrong a
-        person acts on.
-        """
+    def setSelector(self, selector, *, wanted=""):
+        """Only a live selector authorizes a read. The wanted UID owns the draft."""
         selector = str(selector or "")
-        if selector == self.session.selector:
+        target = self.session.target or self._retained
+        retain = target if target and (selector or wanted) == "uid:" + target.uid else None
+        if selector == self.session.selector and (selector or retain == self._retained):
             return
-        self._reset_selection(selector)
+        self._reset_selection(selector, retain=retain)
         self.reload()
 
-    def _reset_selection(self, selector):
-        self._discard_stock()
-        self.session = DockSession(DockSelection(selector), INITIAL_LIGHTS)
-        self._submitted_picture = self._confirmed_picture = None
-        self.picture.clear()
-        self.selectionChanged.emit(self.session.selection)
+    def _reset_selection(self, selector, *, retain=None):
+        # Revoke the write target, pending requests and queued switch intents
+        # on every unplug. Keep only the last verified display and local edits.
+        self._retained = retain
+        if retain is not None:
+            self._loading = self._awaiting_stock = None
+            self._download.cancel()
+            self._pool.clear()
+            old = self.session
+            self.session = DockSession(DockSelection(selector), old.draft, old.observed,
+                                       confirmed=old.confirmed.copy())
+        else:
+            self._discard_stock()
+            self.session = DockSession(DockSelection(selector), INITIAL_LIGHTS)
+            self._confirmed_picture = None
+            self.picture.clear()
+            self._nickname = self._uid = ""
+            self._info = {}
+        self._submitted_picture = None
         self._present = False
         self._progress = 0.0
-        self._error = self._nickname = self._uid = ""
-        self._info = {}
+        self._error = ""
         self._docked, self._dock_battery = None, -1
+        self.selectionChanged.emit(self.session.selection)
         self.busyChanged.emit()
         self._restated()
         self._new_picture()
@@ -346,6 +356,10 @@ class DockModel(QObject):
     def present(self):
         """Whether the selected dock has answered. False before the first read."""
         return self._present
+
+    @Property(bool, notify=changed)
+    def loaded(self):
+        return self._present or self._retained is not None
 
     @Slot()
     def reload(self):
@@ -378,8 +392,10 @@ class DockModel(QObject):
                 target = DockTarget(uid, info["device_type"], info.get("usb_product"))
             except ValueError:
                 pass  # Partial diagnostic states cannot authorize a stock upload.
-        if self.session.target is not None and target != self.session.target:
+        previous = self.session.target or self._retained
+        if previous is not None and target != previous:
             self._reset_selection(self.session.selector)
+        self._retained = None
         target_changed = target != self.session.target
         self.session.target = target
         self._present = True
@@ -429,9 +445,7 @@ class DockModel(QObject):
     @Slot(object)
     def unavailable(self, request):
         if request is self.session.read:
-            # Retire pending actions and dismiss popups just as discovery
-            # would. Keep the selector so a manual reload can retry.
-            self._reset_selection(self.session.selector)
+            self.setSelector("", wanted=request.selector)
 
     @Slot(object, str)
     def failed(self, request, message):
@@ -485,7 +499,7 @@ class DockModel(QObject):
     @Slot(str, bool)
     def setSwitch(self, name, value):
         """Show the latest intent, with at most one write in flight per switch."""
-        if not self.session.selector or name not in SWITCH_LABELS:
+        if not self.session.selector or self._retained is not None or name not in SWITCH_LABELS:
             return
         self._emit_switch(self.session.toggle(name, bool(value)))
         self._restated()
@@ -1248,7 +1262,7 @@ class DockModel(QObject):
         value Qt cannot marshal makes a cross-thread call vanish with no error
         at all.
         """
-        if self.busy or self.loadingStock or not self.session.selector:
+        if self.busy or self.loadingStock or not self.session.selector or self._retained is not None:
             return
         draft = self.session.draft
         if self._stock is not None:

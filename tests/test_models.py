@@ -2681,6 +2681,16 @@ def test_a_dock_nobody_picked_is_still_read():
     model.devicesReceived([dock_entry(6, "Shelf"), dock_entry(8, "Desk")])
     check("and a poll does not drag it back to the first",
           model.dock == "uid:" + "08" * 13, model.dock)
+    model.devicesReceived([dock_entry(6, "Shelf"), pad_entry(2, "Desk")])
+    check("another dock and a pad cannot replace the offline dock",
+          model.currentIsDock and model.currentIndex == -1 and model.dock == "uid:" + "08" * 13
+          and not model.available_dock)
+    model.devicesReceived([])
+    check("even an empty bus keeps the dock selected",
+          model.currentIsDock and model.currentIndex == -1 and model.dock == "uid:" + "08" * 13)
+    model.devicesReceived([dict(dock_entry(8, "Desk"), path="/dev/hidraw17"), dock_entry(6, "Shelf")])
+    check("the same returning dock is available on its new node",
+          model.currentIsDock and model.currentIndex == 0 and model.available_dock == "uid:" + "08" * 13)
 
 
 def test_the_selection_survives_a_pad_moving_to_another_node():
@@ -5528,7 +5538,8 @@ def test_dock_errors_never_disconnect_a_pad():
     dock = FakeDock()
     model.switchRequested.connect(worker.set_dock_switch)
     worker.dock_switch.connect(model.switchFinished)
-    with patch("flydigi.registry.open_dock", return_value=dock), \
+    with patch("flydigi.registry.nodes", return_value=[]), \
+         patch("flydigi.registry.open_dock", return_value=dock), \
          patch("flydigi.charger.set_switch") as setter:
         model.ledSync = True
         check("a failed initial read cannot authorize a write",

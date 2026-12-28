@@ -162,10 +162,9 @@ class Selection(QObject):
             self.requestNodes.emit()
 
     def select_dock(self, selector):
-        # Removing a dock can make the picker adopt a second one. Retire
-        # the old session immediately, but wait for discovery to read its replacement.
+        # A missing dock keeps its editor but loses all pending requests.
         self._deferred_dock = selector if not self._active or self._resume_info else ""
-        self._dock.setSelector("" if self._deferred_dock else selector)
+        self._dock.setSelector("" if self._deferred_dock else selector, wanted=self._devices.dock)
 
     def scan_devices(self, *, explicit=False):
         # A legacy timeout followed by a GPA6 receiver probe can take
@@ -201,6 +200,10 @@ class Selection(QObject):
                 self.select_dock(self._deferred_dock)
             if self.requested_pad and not self.pending_selections:
                 self.poll_pad()
+        # A dock read can see an unplug and replug between two identical
+        # snapshots. Reopen only the still-selected, unambiguous dock.
+        if not self._dock.selector and self._devices.available_dock:
+            self.select_dock(self._devices.available_dock)
         if before and before == self._devices.selected_target():
             self.poll_profile(full=True)
 

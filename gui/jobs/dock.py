@@ -14,7 +14,7 @@ from flydigi.drivers.dock import CD2
 
 from . import reports
 from .base import Task
-from .executor import DeviceExecutor, missing_hid_node
+from .executor import DeviceExecutor
 
 
 def _with_dock(io, request, work, what):
@@ -32,8 +32,7 @@ def _with_dock(io, request, work, what):
             io.check_cancelled()
             return work(port)
     except Exception as exc:
-        if isinstance(request, DockRefresh) and (missing_hid_node(exc) or (
-                isinstance(exc, device.DeviceNotFound) and not registry.nodes(registry.KIND_DOCK))):
+        if isinstance(request, DockRefresh) and io.node_gone(exc, registry.KIND_DOCK, request.selector):
             io.publish(reports.DockUnavailable(request))
             return None
         # Keep even unexpected failures scoped to this dock. A controller

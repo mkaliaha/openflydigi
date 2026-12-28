@@ -92,6 +92,8 @@ ColumnLayout {
                     text: {
                         if (App.devices.currentLabel !== "")
                             return App.devices.currentLabel;
+                        if (root.showingDock)
+                            return "Selected dock offline";
                         return App.devices.pad ? "Selected controller offline" : "No controller";
                     }
                     elide: Text.ElideRight
@@ -104,6 +106,8 @@ ColumnLayout {
                 Controls.Label {
                     objectName: "batteryLabel"
                     text: {
+                        if (root.showingDock && App.devices.currentIndex < 0)
+                            return "Reconnect the dock";
                         if (root.showingDock)
                             return App.dock.present ? App.dock.dockedState
                                                     : "reading the dock…";
@@ -199,7 +203,7 @@ ColumnLayout {
             ? root.controller.canReload
             : !discard.busy && !App.profile.refreshing)
         icon.name: "view-refresh"
-        text: root.showingDock ? "Reload from dock"
+        text: root.showingDock ? (App.dock.present ? "Reload from dock" : "Look again")
             : root.checkProfile ? "Check again" : "Reload from pad"
         onClicked: {
             // Resolve focused input before reading the draft or its revision.
