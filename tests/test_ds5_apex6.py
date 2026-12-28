@@ -1257,11 +1257,33 @@ class WiringTests(unittest.TestCase):
                 self.assertEqual(routes, expected)
                 self.assertFalse(any(cmd == 0x1c for cmd, _ in pad.history))
 
+    def test_motion_probe_can_miss_the_first_status_after_replug(self):
+        for active in (False, True):
+            with self.subTest(active=active):
+                pad = FakeApex6()
+                feedback = bridge.Feedback(pad.uid, open_pad=lambda _: pad, motion=True)
+                try:
+                    feedback.set_connected(True)
+                    feedback.step()
+                    feedback.set_connected(False)
+                    feedback.step()
+                    pad.history.clear()
+                    pad.raw_motion = active
+                    pad.faults[0x10] = deque(["drop", "drop"])
+                    feedback.set_connected(True)
+                    feedback.step()
+                    self.assertTrue(feedback.accepting and pad.raw_motion)
+                    self.assertEqual(feedback.session.owns_raw_motion, not active)
+                    self.assertEqual([cmd for cmd, _ in pad.history if cmd == 0x11], [] if active else [0x11])
+                finally:
+                    feedback.close()
+                self.assertEqual(pad.raw_motion, active)
+
     def test_motion_routing_failure_keeps_grip_feedback_available(self):
         for command, fault in ((0x10, "drop"), (0x11, "error")):
             with self.subTest(command=command):
                 pad = FakeApex6()
-                pad.faults[command] = deque([fault])
+                pad.faults[command] = deque([fault] * (3 if command == 0x10 else 1))
                 feedback = bridge.Feedback(pad.uid, open_pad=lambda _: pad, motion=True)
                 try:
                     feedback.set_connected(True)

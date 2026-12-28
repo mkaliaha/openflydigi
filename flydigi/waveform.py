@@ -9,6 +9,7 @@ Session is driven from one owning thread; feed/tick accept a fake clock for
 deterministic scheduling tests. No audio, HID or timing dependency is required.
 """
 from collections import deque
+from collections.abc import Iterable
 from contextlib import contextmanager
 import math
 import os
@@ -73,6 +74,15 @@ def rumble_reader(ctrl, *, experimental=False, expected_uid):
             os.close(fd)
 
 
+# The per-sample Python multiply loop can consume nearly a whole A53
+# core at 1 kHz. Keep the same FIR on Python versions before 3.12.
+if hasattr(math, "sumprod"):
+    from math import sumprod as _dot
+else:
+    def _dot(values: Iterable[float], taps: Iterable[float], /) -> float:
+        return sum(x * t for x, t in zip(values, taps))
+
+
 class StereoResampler:
     """48 kHz s16le PCM, stereo or DS5 four-channel, to 1 kHz stereo.
 
@@ -112,8 +122,8 @@ class StereoResampler:
             self.phase += 1
             if self.phase == 48:
                 self.phase = 0
-                result.append((sum(x * t for x, t in zip(self.left, self.taps)) * self.gain,
-                               sum(x * t for x, t in zip(self.right, self.taps)) * self.gain))
+                result.append((_dot(self.left, self.taps) * self.gain,
+                               _dot(self.right, self.taps) * self.gain))
         return result
 
 
@@ -141,7 +151,7 @@ class GripSession:
         self.stream_grips = stream_grips
         self.period = PERIOD
         self.capacity = int(max_latency * RATE)
-        self.queue = deque()
+        self.queue: deque[tuple[float, float, float]] = deque()
         self.active = self.dirty = False
         self._claim = None
         self.sent = self.dropped = self.underruns = 0

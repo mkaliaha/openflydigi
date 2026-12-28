@@ -32,6 +32,7 @@
 | Work on the desktop | [Qt and QML](../gui/README.md) · [Desktop save behavior](development/desktop.md) · [Mock desktop](../AGENTS.md#mock-desktop) |
 | Work on Apex 6 or Vader GPA6 profiles | [GPA6 editors](development/gpa6-desktop.md) · [GPA6 transactions](development/gpa6-session.md) · [Apex 6 integration](development/apex6.md) |
 | Trace live game feedback | [Game detection and routes](development/game-detection.md) · [DualSense and USB/IP](development/dualsense.md) · [xHaptics rendering and playback](development/xhaptics.md) |
+| Try an Orange Pi PC 2 as a USB gamepad adapter | [Temporary DualSense and receiver modes](development/orangepi-usb.md) |
 | Verify a change | [Test suites](development/testing.md) · [Local firmware acceptance](development/testing.md#local-firmware-acceptance) |
 | Install or release packages | [Host helper API](development/architecture.md#host-helper-api) · [Linux packaging and releases](development/distribution.md) |
 

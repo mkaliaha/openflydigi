@@ -2,6 +2,7 @@ OpenFlydigi uses per-file licenses. Check each file's SPDX header and
 REUSE.toml for annotations. The complete texts are in LICENSES/.
 
     MIT                 Most of flydigi/, tools/ and tests/, xhaptics/ source,
+                        experiments/usb_adapter/,
                         README.md, AGENTS.md, PROGRESS.md, docs/README.md,
                         docs/guides/, docs/reference/ and docs/development/
     MIT                 .github/workflows/, CI runners and dependency setup,

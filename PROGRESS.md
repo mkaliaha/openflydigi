@@ -34,6 +34,15 @@ Physical resets, pairing loss and reconnect timing remain untested on
 both firmware versions. Apex 6 Pro 9.0.6.8 has mock coverage only for this
 operation. See the [replay results](https://github.com/mkaliaha/openflydigi/issues/20).
 
+The [Orange Pi PC 2 USB experiment](docs/development/orangepi-usb.md)
+ran with an Apex 6 Pro on 9.0.8.6 and Apex 5 on 7.0.4.5. Select one pad
+for DualSense emulation or receiver pass-through including its vendor
+channel. Fedora saw each controller disconnect and return in both modes
+after a receiver replug. The Apex 5 receiver also dropped unexpectedly
+during pass-through and recovered automatically. A separate two-pad
+experiment delivered independent DualSense input with USB audio on the
+first pad. This lab setup is outside the desktop packages.
+
 ### Quick profile switching
 
 **Back up before trying a change.** Save affects the running slot. Before

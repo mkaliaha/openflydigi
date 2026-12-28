@@ -92,6 +92,7 @@ backend tests/test_settings.py
 backend tests/test_setup.py
 shell tests/test_gpa6_live_gui.py
 shell tests/test_shell.py
+backend tests/test_usb_adapter.py
 backend tests/test_vader5.py
 backend tests/test_vader5_backup.py
 models tests/test_vader5_builds_gui.py

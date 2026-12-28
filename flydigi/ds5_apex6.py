@@ -175,7 +175,16 @@ class DualSenseSession(waveform.GripSession):
 
     def _start_raw_motion(self):
         try:
-            if not self.protocol.motion_in_use():
+            # A newly reconnected receiver can answer identity before its
+            # first transport status arrives. Retry only the initial read.
+            for attempt in range(3):
+                try:
+                    in_use = self.protocol.motion_in_use()
+                    break
+                except gpa6.ReplyTimeout:
+                    if attempt == 2:
+                        raise
+            if not in_use:
                 if self.protocol.uid() != self.uid:
                     raise identity.WrongDevice("selected Apex 6 UUID changed during motion probe")
                 # The receiver can accept a command even if its caller
