@@ -170,7 +170,11 @@ The picker remembers the last explicit, unique controller choice in
 `desktop/lastPad` in QSettings. Startup can use the only available pad
 without replacing that preference. When the current pad is missing, the
 picker allows selection of another device even if it is the only one listed.
-Opening the dock leaves the pad session intact.
+Opening the dock leaves the pad session intact. An offline controller keeps
+its loaded profile and any edits read-only until reconnection. A missing
+dock disables only its own controls. Devices and Setup remain available
+even with neither device connected. A vanished HID node during polling
+is a disconnect. Permission errors and failed writes still surface.
 
 **Devices → Game daemon controller** sets `primary_pad` in
 `$XDG_CONFIG_HOME/openflydigi/games.json` for eligible Apex 5 helpers. It shares preferences

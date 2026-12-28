@@ -426,6 +426,13 @@ class DockModel(QObject):
             self.stockEditionsChanged.emit()
         return target
 
+    @Slot(object)
+    def unavailable(self, request):
+        if request is self.session.read:
+            # Retire pending actions and dismiss popups just as discovery
+            # would. Keep the selector so a manual reload can retry.
+            self._reset_selection(self.session.selector)
+
     @Slot(object, str)
     def failed(self, request, message):
         if self.session.current(request):

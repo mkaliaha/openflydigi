@@ -128,7 +128,7 @@ class Gpa6Controller(QObject):
     def editable(self):
         # A confirmed request freezes submitted bytes, not the next edit.
         # A detached mutation, live effect or preview still owns its view.
-        return (self.active and self.loaded and not self.resetting and not self.restoring and not self.live.running
+        return (self.connected and self.loaded and not self.resetting and not self.restoring and not self.live.running
                 and not isinstance(self.session.request, BackupPreview)
                 and self.session.recovery not in (Recovery.CONFLICT, Recovery.RELOAD)
                 and (not self.writing or self._writing is self.session.request)

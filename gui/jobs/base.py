@@ -17,6 +17,7 @@ if TYPE_CHECKING:
 class Task:
     needs_ready = True
     probe = False
+    poll = False
     # Resource-owning jobs (recordings, uploads and library operations)
     # release their UI guard only after the actual operation has returned.
     drain_on_retirement = False

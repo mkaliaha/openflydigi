@@ -172,6 +172,7 @@ class App(QObject):
         self._settings.status.connect(self._status)
         worker.dock_state.connect(self._dock.readFinished)
         worker.dock_failed.connect(self._dock.failed)
+        worker.dock_unavailable.connect(self._dock.unavailable)
         worker.dock_status.connect(self._dock.reportStatus)
         self._dock.status.connect(self._status)
         worker.dock_switch.connect(self._dock.switchFinished)

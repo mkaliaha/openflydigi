@@ -275,7 +275,7 @@ class Selection(QObject):
     def switching(self):
         """The picker already names a different pad, but its predecessor's
         editors must wait for the worker to drain any outstanding replies.
-        An unplug keeps the same selected UUID and still allows local edits.
+        An unplug keeps the same selected UUID and its existing draft.
         """
         return bool(self.pending_selections and self.backend_key
                     and self._devices.pad != f"uid:{self.backend_key[1]}")
@@ -295,6 +295,9 @@ class Selection(QObject):
     @Slot()
     def pad_unavailable(self):
         self.set_ready(False)
+        # A missing hidraw node is an offline transition even when no
+        # failure banner follows. Resume discovery on the short interval.
+        self._device.connected = False
 
     @Slot(str)
     def pad_requested(self, selector):

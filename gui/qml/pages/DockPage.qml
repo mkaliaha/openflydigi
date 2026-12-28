@@ -75,6 +75,7 @@ Kirigami.ScrollablePage {
 
     ColumnLayout {
         spacing: Kirigami.Units.largeSpacing
+        enabled: App.dock.present
 
         Kirigami.PlaceholderMessage {
             objectName: "noDock"

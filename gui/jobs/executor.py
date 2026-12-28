@@ -4,6 +4,9 @@
 """The open controller and all handle access live on the serialized I/O side."""
 from __future__ import annotations
 
+import errno
+from pathlib import Path
+import re
 from threading import Event
 
 from flydigi import blobs, device, identity
@@ -15,6 +18,16 @@ from flydigi.runtime.gpa6_sessions import lost_connection
 from flydigi.runtime.settings import settings_failure
 from ..apex6 import Backend as Apex6Backend
 from . import reports
+
+
+def missing_hid_node(exc: Exception) -> bool:
+    """Recognize unplug during a read without hiding permission or file errors."""
+    if not isinstance(exc, OSError):
+        return False
+    if exc.filename is None:
+        return exc.errno in (errno.ENODEV, errno.ENXIO)
+    return (exc.errno in (errno.ENOENT, errno.ENODEV, errno.ENXIO)
+            and re.fullmatch(r"/dev/hidraw[0-9]+", str(exc.filename)) is not None)
 
 
 class DeviceExecutor:
@@ -76,7 +89,24 @@ class DeviceExecutor:
                 pass
             self._ctrl = None
 
-    def _attempt(self, work, what, *, retry=False):
+    def _pad_gone(self, exc):
+        if missing_hid_node(exc):
+            return True
+        # A retry may see no candidate at all. Never assume that an
+        # ambiguous selection or a non-responsive receiver means unplug.
+        if self._selected_target and (isinstance(exc, device.DeviceNotFound)
+                                      or isinstance(exc, OSError) and exc.errno == errno.EIO):
+            path = self._selected_target.observation.path
+            if re.fullmatch(r"/dev/hidraw[0-9]+", path):
+                try:
+                    Path(path).stat()
+                except FileNotFoundError:
+                    return True
+                except OSError:
+                    pass
+        return False
+
+    def _attempt(self, work, what, *, retry=False, poll=False):
         """Reconnect once for reads. Avoid replaying a partially completed write."""
         for attempt in (1, 2):
             try:
@@ -99,6 +129,9 @@ class DeviceExecutor:
             except (OSError, device.DeviceNotFound, device.DeviceBusy,
                     blobs.ProtocolError) as exc:
                 self._drop()
+                if poll and self._pad_gone(exc):
+                    self.publish(reports.PadUnavailable())
+                    return None
                 if not retry or attempt == 2 or self.stopping.is_set():
                     self.publish(reports.PadUnavailable())
                     self.publish(reports.Failed(f"{what}: {exc}"))
@@ -174,6 +207,7 @@ class DeviceExecutor:
             raise
         except Exception as exc:
             self.gpa6_failure(exc, probe=task.probe)
-            self.publish(reports.Failed(f"{task.label}: {exc}"))
+            if not (task.poll and self._pad_gone(exc)):
+                self.publish(reports.Failed(f"{task.label}: {exc}"))
             task.reject(self.publish)
         return True

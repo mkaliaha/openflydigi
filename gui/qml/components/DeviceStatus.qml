@@ -111,6 +111,8 @@ ColumnLayout {
                             return "xHaptics active";
                         if (!App.padReady && App.dsmode.running)
                             return "DualSense active";
+                        if (App.devices.currentIndex < 0 && App.devices.pad)
+                            return "Reconnect the controller";
                         if (root.checkProfile)
                             return "GPA6 · Check controller";
                         if (root.controller?.reloadRequired)
