@@ -856,14 +856,30 @@ def test_offline_profile_does_not_disable_devices_or_dock(qt_app):
             controller = app.profile.gpa6Controller
             check("Apex and dock both available before unplug",
                   controller.loaded and app.dock.present and not app.devices.currentIsDock)
+            window.openSection(ALL_SECTIONS.index("Lighting"))
+            pump(qt_app, 15)
+            lights = window.property("openPage")
+            slider = lights.findChild(QObject, "brightness")
+            check("the online controller accepts lighting edits", controller.editable and slider.isEnabled())
             # A verification and the incoming snapshot can both retire
             # gestures before the next editor state notification.
             controller.profileReplacing.emit()
             controller.profileReplacing.emit()
             controller.stateChanged.emit()
             mock.entry_for("mock:pad0")["present"] = False
+            # The info timer can hit the vanished node before discovery.
+            with patch.object(app.thread.worker.executor, "_controller",
+                              side_effect=FileNotFoundError(2, "gone", "/dev/hidraw1")):
+                app.requestInfo.emit()
+                pump(qt_app, 15)
+            check("a missing hidraw node quietly retires only the controller",
+                  not app.padReady and not app.device.connected and not app.device.error
+                  and not controller.editable and not slider.isEnabled() and app.dock.present, app.device.error)
             app.devices.refresh()
             pump(qt_app, 20)
+            check("a clean offline profile stays read-only after discovery",
+                  not controller.editable and not slider.isEnabled() and not app.lighting.canWrite
+                  and not app.lighting.dirty and not app.profile.dirty)
             window.openSection(ALL_SECTIONS.index("Devices"))
             pump(qt_app, 20)
             page = window.property("openPage")
@@ -874,13 +890,65 @@ def test_offline_profile_does_not_disable_devices_or_dock(qt_app):
                   app.devices.padCount == 0 and page.isEnabled() and button.isEnabled() and button.isVisible())
             QTest.mouseClick(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, scene_point(button))
             pump(qt_app, 20)
+            dock_page = window.property("openPage")
             check("the remaining dock opens with an interactive page",
                   app.devices.currentIsDock and window.property("openPageTitle") == "Dock"
-                  and window.property("openPage").isEnabled())
+                  and dock_page.findChild(QObject, "dockLedSync").isEnabled())
             window.openSection(ALL_SECTIONS.index("Devices"))
             pump(qt_app, 15)
             check("Devices remains interactive with the dock selected",
                   window.property("openPage").isEnabled() and app.devices.currentIsDock)
+        finally:
+            app.shutdown()
+
+
+def test_offline_dock_does_not_disable_devices_or_controller(qt_app):
+    with isolated_pad_bus("k6", dict(kind="dock", type=0)):
+        app, engine, window = load_shell(qt_app)
+        try:
+            window.show()
+            window.requestActivate()
+            pump(qt_app, 25)
+            app.selectDevice(1, False)
+            window.openSection(ALL_SECTIONS.index("Dock"))
+            pump(qt_app, 15)
+            dock = window.property("openPage")
+            switch = dock.findChild(QObject, "dockLedSync")
+            check("the connected dock accepts edits", app.dock.present and switch.isEnabled())
+            original = app.dock.uid
+            app.dock.brightness = (app.dock.brightness + 5) % 80
+            draft = app.dock.brightness
+            mock.entry_for("mock:dock1")["present"] = False
+            app.dock.reload()
+            pump(qt_app, 15)
+            check("a dock lost during refresh quietly disables its controls",
+                  not app.dock.present and not switch.isEnabled() and not app.dock.error
+                  and app.padReady, app.dock.error)
+            app.devices.refresh()
+            pump(qt_app, 20)
+            check("the offline dock stays on screen beside a live controller",
+                  app.devices.currentIsDock and app.devices.currentIndex == -1
+                  and window.property("openPage") == dock and switch.isVisible() and not switch.isEnabled()
+                  and app.dock.uid == original and app.dock.lightingDirty and app.dock.brightness == draft
+                  and not app.dock.selector and app.dock.session.target is None)
+            window.openSection(ALL_SECTIONS.index("Devices"))
+            pump(qt_app, 15)
+            check("Devices remains interactive after the selected dock disappears",
+                  app.devices.dockCount == 0 and window.property("openPage").isEnabled())
+            app.selectDevice(0, False)
+            window.openSection(ALL_SECTIONS.index("Lighting"))
+            pump(qt_app, 15)
+            lights = window.property("openPage")
+            check("the connected controller still accepts lighting edits",
+                  app.padReady and app.profile.gpa6Controller.editable
+                  and lights.findChild(QObject, "brightness").isEnabled())
+            mock.entry_for("mock:dock1")["present"] = True
+            app.devices.refresh()
+            pump(qt_app, 25)
+            check("a returning dock recovers its draft without stealing focus",
+                  app.dock.present and app.dock.uid == original and app.dock.lightingDirty
+                  and app.dock.brightness == draft and not app.devices.currentIsDock
+                  and window.property("openPage") == lights)
         finally:
             app.shutdown()
 
@@ -941,7 +1009,7 @@ def test_dock_reload_follows_worker_order(qt_app):
             app.shutdown()
 
 
-def test_background_removal_defers_the_replacement_dock_read(qt_app):
+def test_background_removal_keeps_the_selected_dock(qt_app):
     from flydigi import registry
 
     with isolated_pad_bus("k6", dict(kind="dock", type=0), dict(kind="dock", type=1)):
@@ -967,13 +1035,17 @@ def test_background_removal_defers_the_replacement_dock_read(qt_app):
             window.show()
             window.requestActivate()
             settle()
-            check("focus refresh reads the remaining dock", app.dock.present
+            check("focus refresh never adopts another dock", not app.dock.present
+                  and app.devices.dock == first and not app.dock.selector and app.padReady)
+            app.selectDevice(1, False)
+            settle()
+            check("explicitly selecting the remaining dock reads it", app.dock.present
                   and app.dock.selector != first and app.dock.selector == app.devices.dock)
         finally:
             app.shutdown()
 
 
-def test_dock_swatch_closes_when_discovery_replaces_the_dock(qt_app):
+def test_dock_swatch_closes_without_switching_docks(qt_app):
     first, second = (dict(kind="dock", type=i) for i in (0, 1))
     with isolated_pad_bus(first, second):
         app, engine, window = load_shell(qt_app)
@@ -992,9 +1064,24 @@ def test_dock_swatch_closes_when_discovery_replaces_the_dock(qt_app):
             pump(qt_app, 4)
             check("the first dock's swatch opens the colour dialog", dialog.property("visible"))
 
-            with open(os.environ[mock.ENV], "w") as bus:
-                json.dump({"hide_real": True, "devices": [dict(first, present=False), second]}, bus)
+            mock.entry_for("mock:dock0")["present"] = False
+            app.dock.reload()
+            pump(qt_app, 15)
+            check("a missing dock is offline even when another dock is present",
+                  not app.dock.present and not app.dock.error and app.dock.uid == original, app.dock.error)
             app.devices.refresh()
+            pump(qt_app, 20)
+            check("discovery closes the swatch but keeps the selected dock read-only",
+                  not dialog.property("visible") and not app.dock.present and app.dock.uid == original
+                  and app.devices.currentIndex == -1 and app.devices.currentIsDock
+                  and app.devices.dockCount == 1 and not row.isEnabled() and row.isVisible())
+            mock.entry_for("mock:dock0")["present"] = True
+            app.devices.refresh()
+            pump(qt_app, 20)
+            check("the same returning dock becomes editable on the same page",
+                  app.dock.present and app.dock.uid == original and row.isEnabled()
+                  and app.devices.currentIndex == 0 and window.property("openPageTitle") == "Dock")
+            app.selectDevice(1, False)
             for _ in range(150):
                 pump(qt_app, 1)
                 if app.dock.present and app.dock.uid != original:
@@ -3059,6 +3146,39 @@ def test_apex6_uncertain_save_disables_both_editors(qt_app):
         app.shutdown()
 
 
+def test_offline_controller_keeps_its_model_specific_page(qt_app):
+    for code in ("k5", "k6", dict(kind="pad", code="f5", dialect="gpa6")):
+        with isolated_pad_bus(code, dict(kind="dock", type=0)):
+            app, engine, window = load_shell(qt_app)
+            try:
+                window.show()
+                window.requestActivate()
+                pump(qt_app, 25)
+                window.openSection(ALL_SECTIONS.index("Triggers"))
+                pump(qt_app, 12)
+                page = window.property("openPage")
+                owner = app.navigation.currentGpa6
+                routes = window.property("drawerSections").toVariant()
+                mock.entry_for("mock:pad0")["present"] = False
+                app.devices.refresh()
+                pump(qt_app, 20)
+                check(f"{code} keeps Triggers visible and read-only when only the dock remains",
+                      app.devices.currentIndex == -1 and window.property("openPage") == page
+                      and window.property("openPageTitle") == "Triggers" and app.dock.present
+                      and routes == window.property("drawerSections").toVariant()
+                      and not app.devices.selected_target() and not app.devices.capabilities
+                      and (not page.findChild(QObject, "leftTrigger").isEnabled() if code == "k5"
+                           else owner is not None and owner is app.navigation.currentGpa6 and not owner.editable))
+                mock.entry_for("mock:pad0")["present"] = True
+                QMetaObject.invokeMethod(window.findChild(QObject, "reloadButton"), "click")
+                pump(qt_app, 25)
+                check(f"{code} reconnects without leaving Triggers",
+                      app.devices.currentIndex == 0 and window.property("openPage") == page
+                      and (page.findChild(QObject, "leftTrigger").isEnabled() if code == "k5" else owner.editable))
+            finally:
+                app.shutdown()
+
+
 def test_controller_switch_blocks_old_editors(qt_app):
     for code, section, control in (("k6", "Buttons", "gpa6AddAction"), ("k5", "Controller", "profileName")):
         with isolated_pad_bus(code, code):
@@ -3080,8 +3200,8 @@ def test_controller_switch_blocks_old_editors(qt_app):
             # Deliver the unplug and picker change before processing either
             # worker acknowledgement. Both states have padReady=false.
             app.devices.devicesReceived([second])
-            check(f"{code} an offline controller keeps its local editor",
-                  not app.padReady and not app.switchingPad and editor.isEnabled())
+            check(f"{code} an offline controller keeps its profile read-only",
+                  not app.padReady and not app.switchingPad and app.profile.loaded and not editor.isEnabled())
             app.selectDevice(0, False)
             check(f"{code} switching immediately disables the previous controller's editor",
                   app.switchingPad and app.profile.loaded and not editor.isEnabled())
@@ -4112,9 +4232,10 @@ def main():
                      test_profile_library_follows_the_selected_controller,
                      test_the_sidebar_follows_the_selected_device,
                      test_offline_profile_does_not_disable_devices_or_dock,
+                     test_offline_dock_does_not_disable_devices_or_controller,
                      test_dock_reload_follows_worker_order,
-                     test_background_removal_defers_the_replacement_dock_read,
-                     test_dock_swatch_closes_when_discovery_replaces_the_dock,
+                     test_background_removal_keeps_the_selected_dock,
+                     test_dock_swatch_closes_without_switching_docks,
                      test_dock_lighting_notices,
                      test_choosing_another_pad_does_not_move_the_page,
                      test_the_i18n_functions_are_installed,
@@ -4149,6 +4270,7 @@ def main():
                      test_apex6_library_playback_preview,
                      test_apex6_uncertain_save_disables_both_editors,
                      test_controller_switch_blocks_old_editors,
+                     test_offline_controller_keeps_its_model_specific_page,
                      test_apex6_controller_selection_guards_drafts,
                      test_vader5_controller_selection_guards_drafts,
                      test_vader5_node_change_checks_the_active_slot_without_an_offline_scan,

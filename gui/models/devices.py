@@ -129,6 +129,8 @@ class DevicesModel(QAbstractListModel):
         self._dock_count = 0
         self._has_mock = False
         self._current = -1
+        # A missing row (-1) does not say which editor is still on screen.
+        self._showing_dock = False
         # The worker may drive only a present pad with a unique UUID. Keep its
         # target separate from the wanted pad, which survives an unplug.
         self._inventory = registry.PadInventory(())
@@ -267,7 +269,7 @@ class DevicesModel(QAbstractListModel):
             self._set_entries(entries)
             self.endResetModel()
             self.countChanged.emit()
-        self._reselect(previous[1])
+        self._reselect()
         self._first_scan = False
         choices = self._daemon_choices()
         if choices != self._daemon_pads:
@@ -325,15 +327,13 @@ class DevicesModel(QAbstractListModel):
         if tallies != (self._pad_count, self._dock_count, self._has_mock):
             self.countChanged.emit()
 
-    def _reselect(self, previous_kind):
+    def _reselect(self):
         pad_row = self._inventory.restore(self._pad, startup=self._first_scan)
         self._adopt_dock()
         dock_row = self._row_for(self._dock, registry.KIND_DOCK)
-        if dock_row >= 0 and (previous_kind == registry.KIND_DOCK
-                              or (pad_row < 0 and not self._pad)):
-            self._current = dock_row
-        else:
-            self._current = pad_row
+        if dock_row >= 0 and pad_row < 0 and not self._pad:
+            self._showing_dock = True
+        self._current = dock_row if self._showing_dock else pad_row
         self._set_pad(pad_row)
 
     def _adopt_dock(self):
@@ -343,11 +343,15 @@ class DevicesModel(QAbstractListModel):
         dock attached should load the dock page as soon as discovery ends.
         """
         wanted = self._dock
-        if not any(row[self.KindRole] == registry.KIND_DOCK and row[self.SelectorRole] == wanted
-                   for row in self._rows):
+        if not wanted:
             first = self._row_for_kind(registry.KIND_DOCK)
             if first >= 0:
                 wanted = self._rows[first][self.SelectorRole]
+        elif not wanted.startswith("uid:"):
+            # A diagnostic row may gain an identity on the next probe.
+            row = self._row_for(wanted, registry.KIND_DOCK)
+            if row >= 0:
+                wanted = self._rows[row][self.SelectorRole]
         self._set_dock(wanted)
 
     def _set_dock(self, wanted, *, explicit=False):
@@ -486,15 +490,13 @@ class DevicesModel(QAbstractListModel):
         """The selector for the dock the dock pages are showing."""
         return self._dock
 
+    @property
+    def available_dock(self):
+        return self._available_dock
+
     @Property(str, notify=currentChanged)
     def currentKind(self):
-        if 0 <= self._current < len(self._rows):
-            return self._rows[self._current][self.KindRole]
-        # An empty bus shows the pad pages: they are what the app is for, and
-        # they already say "looking for a controller" when there is none. A
-        # window that offered nothing but a device list until something was
-        # plugged in would be a worse answer to the same state.
-        return registry.KIND_PAD
+        return registry.KIND_DOCK if self._showing_dock else registry.KIND_PAD
 
     @Property(bool, notify=currentChanged)
     def currentIsDock(self):
@@ -608,7 +610,8 @@ class DevicesModel(QAbstractListModel):
         changed = row != self._current
         self._current = row
         decoded = self._rows[row]
-        if decoded[self.KindRole] == registry.KIND_DOCK:
+        self._showing_dock = decoded[self.KindRole] == registry.KIND_DOCK
+        if self._showing_dock:
             self._set_dock(decoded[self.SelectorRole], explicit=True)
         else:
             self._set_pad(row, explicit=True)

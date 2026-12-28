@@ -30,6 +30,7 @@ ColumnLayout {
     readonly property Gpa6Controller controller: App.navigation.currentGpa6
     readonly property var caps: App.devices.capabilities
     readonly property bool showingDock: App.devices.currentIsDock
+    readonly property bool offline: App.devices.currentIndex < 0 && (showingDock || App.devices.pad !== "")
     readonly property bool checkProfile: controller?.verifyRequired ?? false
     DiscardProfileDialog {
         id: discard
@@ -92,6 +93,8 @@ ColumnLayout {
                     text: {
                         if (App.devices.currentLabel !== "")
                             return App.devices.currentLabel;
+                        if (root.showingDock)
+                            return "Selected dock offline";
                         return App.devices.pad ? "Selected controller offline" : "No controller";
                     }
                     elide: Text.ElideRight
@@ -104,6 +107,8 @@ ColumnLayout {
                 Controls.Label {
                     objectName: "batteryLabel"
                     text: {
+                        if (root.offline)
+                            return root.showingDock ? "Reconnect the dock" : "Reconnect the controller";
                         if (root.showingDock)
                             return App.dock.present ? App.dock.dockedState
                                                     : "reading the dock…";
@@ -193,11 +198,11 @@ ColumnLayout {
         objectName: "reloadButton"
         Layout.fillWidth: true
         focusPolicy: Qt.TabFocus
-        enabled: root.showingDock || (root.controller
+        enabled: root.offline || root.showingDock || (root.controller
             ? root.controller.canReload
             : !discard.busy && !App.profile.refreshing)
         icon.name: "view-refresh"
-        text: root.showingDock ? "Reload from dock"
+        text: root.offline ? "Look again" : root.showingDock ? "Reload from dock"
             : root.checkProfile ? "Check again" : "Reload from pad"
         onClicked: {
             // Resolve focused input before reading the draft or its revision.
@@ -206,6 +211,10 @@ ColumnLayout {
             App.navigation.finishInput()
             if (owner !== root.controller || dock !== root.showingDock)
                 return
+            if (root.offline) {
+                App.devices.refresh()
+                return
+            }
             if (root.checkProfile) {
                 owner.checkAgain()
                 return
@@ -219,7 +228,7 @@ ColumnLayout {
         }
 
         Controls.ToolTip.visible: hovered
-        Controls.ToolTip.text: root.showingDock
+        Controls.ToolTip.text: root.offline ? "Look for the selected device again." : root.showingDock
             ? "Re-read this dock's switches and lighting"
             : root.checkProfile ? "Check the running profile without discarding edits."
             : "Read device info, the profile running on the pad and its lighting."

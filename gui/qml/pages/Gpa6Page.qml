@@ -72,7 +72,7 @@ Kirigami.ScrollablePage {
 
     footer: Controls.ToolBar {
         visible: root.controller.loaded && !root.controller.restoring && !root.settings
-        enabled: root.controller.active && !root.replacing
+        enabled: root.controller.connected && !root.replacing
         position: Controls.ToolBar.Footer
         contentItem: ColumnLayout {
             spacing: Kirigami.Units.smallSpacing
@@ -114,7 +114,7 @@ Kirigami.ScrollablePage {
 
     ColumnLayout {
         spacing: root.overview ? 0 : Kirigami.Units.largeSpacing
-        enabled: root.controller.active && !root.replacing
+        enabled: root.controller.connected && !root.replacing
 
         Kirigami.InlineMessage {
             Layout.fillWidth: true
@@ -143,7 +143,9 @@ Kirigami.ScrollablePage {
             // The profile picker already explains the mismatch on the overview.
             visible: root.recovery && !root.overview
             type: Kirigami.MessageType.Warning
-            text: root.controller.verifyRequired
+            text: !root.controller.connected
+                ? "Controller offline. Reconnect it to edit this profile."
+                : root.controller.verifyRequired
                 ? "Check again with the original profile active. Saving requires a matching profile and controller settings."
                 : "The active profile is unconfirmed. The editor shows the previous data and any local edits. "
                   + "Reload from the controller before continuing."

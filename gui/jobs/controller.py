@@ -17,11 +17,15 @@ from .base import Task
 from .executor import DeviceExecutor
 
 
+class ControllerPoll(Task):
+    needs_ready = False
+    poll = True
+
+
 @dataclass(frozen=True)
-class ReadInfo(Task):
+class ReadInfo(ControllerPoll):
     label = 'refresh info'
     probe = True
-    needs_ready = False
 
     def run(self, io: DeviceExecutor):
         if io.run_gpa6(self, lambda pad: pad.refresh_info()):
@@ -32,13 +36,13 @@ class ReadInfo(Task):
                 raise blobs.ProtocolError("no reply -- press a button to wake the pad")
             return info
 
-        info = io._attempt(work, "reading device info", retry=True)
+        info = io._attempt(work, "reading device info", retry=True, poll=True)
         if info:
             io.publish(reports.InfoChanged(info))
 
 
 @dataclass(frozen=True)
-class ReadTransport(Task):
+class ReadTransport(ControllerPoll):
     """Who holds the pad, and whether it is allowed to be held.
 
     Read rather than assumed: the holder reconfigures the transport flags
@@ -46,31 +50,29 @@ class ReadTransport(Task):
     anyone asked for.
     """
     label = 'refresh transport'
-    needs_ready = False
 
     def run(self, io: DeviceExecutor):
         if io.run_gpa6(self, lambda pad: pad.refresh_transport()):
             return
-        state = io._attempt(motion.read_transport, "reading the transport state", retry=True)
+        state = io._attempt(motion.read_transport, "reading the transport state", retry=True, poll=True)
         if state:
             io.publish(reports.TransportChanged(state))
         versions = io._attempt(lambda ctrl: read_versions(ctrl, io._code),
-                               "reading the firmware version", retry=True)
+                               "reading the firmware version", retry=True, poll=True)
         if versions:
             io.publish(reports.VersionsChanged(versions))
 
 
 @dataclass(frozen=True)
-class ReadStatus(Task):
+class ReadStatus(ControllerPoll):
     """Which profile the pad is actually on. Cheap and side-effect free."""
     label = 'refresh status'
-    needs_ready = False
 
     def run(self, io: DeviceExecutor):
         if io.run_gpa6(self, lambda pad: pad.refresh_status()):
             return
         status = io._attempt(lambda ctrl: profiles.read_status(io.legacy_profiles(ctrl)),
-                               "reading controller status", retry=True)
+                               "reading controller status", retry=True, poll=True)
         if status:
             io.publish(reports.LegacyStatus(status.raw))
 

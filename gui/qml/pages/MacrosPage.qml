@@ -28,14 +28,15 @@ Kirigami.ScrollablePage {
     objectName: "macrosPage"
     title: "Macros"
 
-    readonly property bool blocked: App.device.thirdParty || App.profile.macroWarning !== "" || App.profile.reloadRequired
+    readonly property bool blocked: !App.padReady || App.device.thirdParty
+                                    || App.profile.macroWarning !== "" || App.profile.reloadRequired
 
     actions: [
         Kirigami.Action {
             objectName: "recordAction"
             text: "Record a macro"
             icon.name: "media-record"
-            enabled: App.padReady && App.profile.loaded && !page.blocked && !App.macroRecording
+            enabled: App.profile.loaded && !page.blocked && !App.macroRecording
                      && App.profile.macros.canAdd
             onTriggered: recordDialog.open()
         },
@@ -48,7 +49,7 @@ Kirigami.ScrollablePage {
             objectName: "buildAction"
             text: "Build a macro"
             icon.name: "list-add"
-            enabled: !App.switchingPad && App.profile.loaded && App.profile.macros.canAdd
+            enabled: App.profile.loaded && App.profile.macros.canAdd
                      && App.profile.macros.canAddStep
                      && !page.blocked && !App.profile.macros.recording
             onTriggered: buildDialog.open()
@@ -59,7 +60,7 @@ Kirigami.ScrollablePage {
 
     ColumnLayout {
         spacing: 0
-        enabled: !App.switchingPad && !App.profile.reloadRequired
+        enabled: App.padReady && !App.profile.reloadRequired
 
         // Not a warning about something that might go wrong: with another
         // driver holding the pad the gamepad node stops reporting, so a

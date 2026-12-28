@@ -61,7 +61,9 @@ def bind_gpa6_views(app):
                       "For a local remap, hold Turbo, the extra button and the target together. "
                       "Omitting the target can prevent the profile from loading.")
     pad.gpa6Controller.present(Gpa6View(
-        selected=lambda: app.devices.current_driver is pad.gpa6Controller.driver,
+        selected=lambda: app.devices.current_driver is pad.gpa6Controller.driver or (
+            not app.devices.currentIsDock and app.devices.currentIndex < 0
+            and pad.gpa6Controller.loaded and app.devices.pad == "uid:" + pad.gpa6.session.uid),
         editable=lambda: pad.available,
         components=rotary,
         warning="Experimental GPA6 support for firmware 7.2.2.8. Tested in emulation only. "

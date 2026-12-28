@@ -397,6 +397,14 @@ class DockFinished:
 
 
 @dataclass(frozen=True)
+class DockUnavailable:
+    request: DockRequest
+
+    def notify(self, port: DeviceWorker) -> None:
+        port.dock_unavailable.emit(self.request)
+
+
+@dataclass(frozen=True)
 class DockFailed:
     request: DockRequest
     message: str

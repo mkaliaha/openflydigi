@@ -7,6 +7,7 @@ from collections import deque
 from contextlib import ExitStack
 from dataclasses import replace
 from functools import partial
+import errno
 from io import StringIO
 import os
 import json
@@ -234,6 +235,30 @@ class DeviceQueueTests(unittest.TestCase):
         port._complete(Completion(old, (reports.ProfileLoaded(0, b"old", ""), reports.Failed("late"))))
         port._complete(Completion(new, (reports.ProfileLoaded(0, b"latest", ""),)))
         self.assertEqual(events, [b"latest"])
+
+    def test_missing_node_is_quiet_only_for_discovery_reads(self):
+        gone = FileNotFoundError(errno.ENOENT, "gone", "/dev/hidraw1")
+        for error, operation, quiet in (
+                (gone, "refresh_info", True), (OSError(errno.ENODEV, "gone"), "refresh_status", True),
+                (gone, "refresh_transport", True), (gone, "write", False),
+                (FileNotFoundError(errno.ENOENT, "gone", "profile"), "refresh_info", False),
+                (PermissionError(errno.EACCES, "denied", "/dev/hidraw1"), "refresh_info", False)):
+            with self.subTest(error=error, operation=operation):
+                port = self.delayed()
+                errors, lost = [], []
+                port.failed.connect(errors.append)
+                port.pad_unavailable.connect(lambda: lost.append(True))
+                if operation == "write":
+                    port.set_third_party(True)
+                else:
+                    getattr(port, operation)()
+                port.set_third_party(True)
+                first, pending = self.submissions
+                with patch.object(port.executor, "_controller", side_effect=error):
+                    port._queue.execute(first)
+                self.assertEqual(lost, [True])
+                self.assertFalse(pending.eligible())
+                self.assertEqual(bool(errors), not quiet)
 
     def test_device_loss_on_io_thread_revokes_queued_write_before_gui_receives_failure(self):
         # The GUI has not yet handled the disconnected signal, so the queue

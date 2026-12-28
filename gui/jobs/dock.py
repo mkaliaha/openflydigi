@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from flydigi import device, registry
 from flydigi.application import dock as operations
 from flydigi.domain.cd2 import SwitchChange
-from flydigi.domain.dock import DockLights, DockRequest, DockUpload, SwitchRequest
+from flydigi.domain.dock import DockLights, DockRefresh, DockRequest, DockUpload, SwitchRequest
 from flydigi.drivers.dock import CD2
 
 from . import reports
@@ -32,6 +32,9 @@ def _with_dock(io, request, work, what):
             io.check_cancelled()
             return work(port)
     except Exception as exc:
+        if isinstance(request, DockRefresh) and io.node_gone(exc, registry.KIND_DOCK, request.selector):
+            io.publish(reports.DockUnavailable(request))
+            return None
         # Keep even unexpected failures scoped to this dock. A controller
         # can remain connected while a dock is unplugged or malformed.
         io.publish(reports.DockFailed(request, f"{what}: {exc}"))

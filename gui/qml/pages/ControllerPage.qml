@@ -176,7 +176,7 @@ Kirigami.ScrollablePage {
                 // would truncate on its own, the model truncates too, and the
                 // two chase each other into a binding loop. The model is the
                 // one that has to be right, so it is the only one that clips.
-                enabled: App.profile.loaded && !App.profile.reloadRequired
+                enabled: App.padReady && App.profile.loaded && !App.profile.reloadRequired
                 placeholderText: "unnamed"
 
                 // Deliberately not `text: App.profile.title`. The model caps

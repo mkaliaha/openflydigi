@@ -32,6 +32,16 @@ Kirigami.ScrollablePage {
     readonly property string firstFrame: App.screen.previewSource
     onFirstFrameChanged: previewFrame = 0
 
+    Connections {
+        target: App
+        function onPadReadyChanged() {
+            if (!App.padReady) {
+                fileDialog.close()
+                stockPicker.dismiss()
+            }
+        }
+    }
+
     Timer {
         objectName: "screenPreviewTimer"
         running: App.screen.animated && !App.screen.identicalFrames && page.visible
@@ -47,7 +57,7 @@ Kirigami.ScrollablePage {
         title: "Choose an image or animation"
         nameFilters: ["Images and animations (*.png *.jpg *.jpeg *.gif *.bmp *.webp *.bin)",
                       "All files (*)"]
-        onAccepted: App.screen.open(selectedFile)
+        onAccepted: if (App.padReady) App.screen.open(selectedFile)
     }
 
     StockPicker {
@@ -56,11 +66,12 @@ Kirigami.ScrollablePage {
         currentLabel: "This controller"
         editions: App.screen.stockEditions
         onAboutToShow: App.screen.refreshStockCache()
-        onPicked: (sku, allowDownload) => App.screen.pickStock(sku, allowDownload)
+        onPicked: (sku, allowDownload) => { if (App.padReady) App.screen.pickStock(sku, allowDownload) }
     }
 
     ColumnLayout {
         spacing: 0
+        enabled: App.padReady
 
         FormCard.FormHeader {
             objectName: "screenPictureTitle"
